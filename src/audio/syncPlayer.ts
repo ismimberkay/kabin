@@ -1,11 +1,15 @@
 import type { MixSettings } from "../types/app";
-import { computeRms, extractWaveformPeaks } from "./mixer";
+import { computeRms, extractTimelineWaveformPeaks } from "./mixer";
 
 const NORMALIZE_TARGET_RMS = 0.14;
 const MAX_NORMALIZE_GAIN = 6.0;
 const SILENCE_RMS_EPSILON = 1e-8;
+const SOLO_MIN_GAIN = 0.8;
+
+export type PreviewMonitorMode = "mix" | "original" | "translation";
 
 export interface BoothPlaybackCallbacks {
+  onStarted?: () => void;
   onProgress?: (currentSec: number, durationSec: number) => void;
   onEnded?: () => void;
 }
@@ -17,6 +21,8 @@ export interface DualTrackLoadResult {
   translationMono: Float32Array;
   originalPeaks: number[];
   translationPeaks: number[];
+  originalDurationSec: number;
+  translationDurationSec: number;
   durationSec: number;
 }
 
@@ -31,6 +37,35 @@ function computeNormalizeFactor(samples: Float32Array): number {
     return 1;
   }
   return Math.min(MAX_NORMALIZE_GAIN, NORMALIZE_TARGET_RMS / rms);
+}
+
+export function resolvePreviewGains(
+  settings: MixSettings,
+  originalNormFactor: number,
+  translationNormFactor: number,
+  monitorMode: PreviewMonitorMode = "mix"
+): { originalGain: number; translationGain: number } {
+  const origNorm = settings.normalize ? originalNormFactor : 1;
+  const transNorm = settings.normalize ? translationNormFactor : 1;
+
+  if (monitorMode === "original") {
+    return {
+      originalGain: Math.max(SOLO_MIN_GAIN, settings.originalGain) * origNorm,
+      translationGain: 0,
+    };
+  }
+
+  if (monitorMode === "translation") {
+    return {
+      originalGain: 0,
+      translationGain: Math.max(SOLO_MIN_GAIN, settings.translationGain) * transNorm,
+    };
+  }
+
+  return {
+    originalGain: settings.originalGain * origNorm,
+    translationGain: settings.translationGain * transNorm,
+  };
 }
 
 export async function decodeAudioBytes(bytes: Uint8Array): Promise<AudioBuffer> {
@@ -102,6 +137,18 @@ export class BoothPlayback {
     return this.playing;
   }
 
+  public async prepareContext(): Promise<AudioContext> {
+    if (!this.audioContext || this.audioContext.state === "closed") {
+      this.audioContext = new AudioContext();
+    }
+
+    if (this.audioContext.state === "suspended") {
+      await this.audioContext.resume();
+    }
+
+    return this.audioContext;
+  }
+
   public async play(
     playbackRate = 1,
     callbacks?: BoothPlaybackCallbacks,
@@ -113,15 +160,7 @@ export class BoothPlayback {
 
     this.stop();
 
-    if (!this.audioContext || this.audioContext.state === "closed") {
-      this.audioContext = new AudioContext();
-    }
-
-    if (this.audioContext.state === "suspended") {
-      await this.audioContext.resume();
-    }
-
-    const ctx = this.audioContext;
+    const ctx = await this.prepareContext();
     const buffer = this.audioBuffer;
     const duration = buffer.duration;
     const clampedRate = Math.max(0.25, Math.min(4, Number.isFinite(playbackRate) ? playbackRate : 1));
@@ -133,11 +172,12 @@ export class BoothPlayback {
     source.connect(ctx.destination);
 
     const token = ++this.playToken;
+    const startTime = ctx.currentTime;
     this.sourceNode = source;
     this.playing = true;
     this.stoppedManually = false;
     this.endedFired = false;
-    this.startedAtCtxTime = ctx.currentTime;
+    this.startedAtCtxTime = startTime;
     this.startOffsetSec = clampedOffset;
     this.playbackRate = clampedRate;
 
@@ -158,7 +198,8 @@ export class BoothPlayback {
       callbacks?.onEnded?.();
     };
 
-    source.start(0, clampedOffset);
+    source.start(startTime, clampedOffset);
+    callbacks?.onStarted?.();
 
     const tick = (): void => {
       if (!this.playing || token !== this.playToken || !this.audioContext) {
@@ -221,6 +262,8 @@ export class DualTrackPreview {
   private translationMono: Float32Array = new Float32Array(0);
   private originalPeaks: number[] = [];
   private translationPeaks: number[] = [];
+  private peakBuckets = 120;
+  private monitorMode: PreviewMonitorMode = "mix";
   private originalNormFactor = 1;
   private translationNormFactor = 1;
 
@@ -266,28 +309,48 @@ export class DualTrackPreview {
 
     const originalMono = audioBufferToMono(originalBuffer);
     const translationMono = audioBufferToMono(translationBuffer);
-    const originalPeaks = extractWaveformPeaks(originalMono, peakBuckets);
-    const translationPeaks = extractWaveformPeaks(translationMono, peakBuckets);
 
     this.originalBuffer = originalBuffer;
     this.translationBuffer = translationBuffer;
     this.originalMono = originalMono;
     this.translationMono = translationMono;
-    this.originalPeaks = originalPeaks;
-    this.translationPeaks = translationPeaks;
+    this.peakBuckets = peakBuckets;
     this.originalNormFactor = computeNormalizeFactor(originalMono);
     this.translationNormFactor = computeNormalizeFactor(translationMono);
     this.pausedAtSec = 0;
+    this.recomputeTimelinePeaks();
 
     return {
       originalBuffer,
       translationBuffer,
       originalMono,
       translationMono,
-      originalPeaks,
-      translationPeaks,
+      originalPeaks: this.originalPeaks,
+      translationPeaks: this.translationPeaks,
+      originalDurationSec: this.getOriginalDurationSec(),
+      translationDurationSec: this.getTranslationDurationSec(),
       durationSec: this.getDurationSec(),
     };
+  }
+
+  public getOriginalDurationSec(): number {
+    return this.originalBuffer ? this.originalBuffer.duration : 0;
+  }
+
+  public getTranslationDurationSec(): number {
+    return this.translationBuffer ? this.translationBuffer.duration : 0;
+  }
+
+  public getMonitorMode(): PreviewMonitorMode {
+    return this.monitorMode;
+  }
+
+  public setMonitorMode(mode: PreviewMonitorMode): void {
+    this.monitorMode = mode;
+    if (!this.playing || !this.audioContext) {
+      return;
+    }
+    this.applyNodesSmooth(this.audioContext.currentTime);
   }
 
   public getDurationSec(): number {
@@ -346,7 +409,11 @@ export class DualTrackPreview {
     }
 
     if (settings) {
+      const syncChanged = settings.syncOffsetMs !== this.settings.syncOffsetMs;
       this.settings = { ...settings };
+      if (syncChanged) {
+        this.recomputeTimelinePeaks();
+      }
     }
 
     if (callbacks) {
@@ -375,21 +442,31 @@ export class DualTrackPreview {
     const now = ctx.currentTime;
 
     const origGain = ctx.createGain();
-    const origPanner = ctx.createStereoPanner();
     const transGain = ctx.createGain();
-    const transPanner = ctx.createStereoPanner();
+    const hasStereoPanner = typeof ctx.createStereoPanner === "function";
+    const origPanner = hasStereoPanner ? ctx.createStereoPanner() : null;
+    const transPanner = hasStereoPanner ? ctx.createStereoPanner() : null;
 
-    origGain.connect(origPanner);
-    origPanner.connect(ctx.destination);
-    transGain.connect(transPanner);
-    transPanner.connect(ctx.destination);
+    if (origPanner) {
+      origGain.connect(origPanner);
+      origPanner.connect(ctx.destination);
+    } else {
+      origGain.connect(ctx.destination);
+    }
+
+    if (transPanner) {
+      transGain.connect(transPanner);
+      transPanner.connect(ctx.destination);
+    } else {
+      transGain.connect(ctx.destination);
+    }
 
     this.originalGainNode = origGain;
     this.originalPannerNode = origPanner;
     this.translationGainNode = transGain;
     this.translationPannerNode = transPanner;
 
-    this.applyNodesImmediate();
+    this.applyNodesImmediate(now);
 
     if (this.originalBuffer && targetSec < this.originalBuffer.duration) {
       const origSource = ctx.createBufferSource();
@@ -456,6 +533,10 @@ export class DualTrackPreview {
     const prevSyncOffsetMs = this.settings.syncOffsetMs;
     this.settings = { ...settings };
 
+    if (settings.syncOffsetMs !== prevSyncOffsetMs) {
+      this.recomputeTimelinePeaks();
+    }
+
     if (!this.playing || !this.audioContext) {
       return;
     }
@@ -466,18 +547,7 @@ export class DualTrackPreview {
       return;
     }
 
-    const now = this.audioContext.currentTime;
-    const origTargetGain =
-      this.settings.originalGain * (this.settings.normalize ? this.originalNormFactor : 1);
-    const transTargetGain =
-      this.settings.translationGain * (this.settings.normalize ? this.translationNormFactor : 1);
-    const origPan = this.settings.stereoSplit ? -0.45 : 0;
-    const transPan = this.settings.stereoSplit ? 0.25 : 0;
-
-    this.originalGainNode?.gain.setTargetAtTime(origTargetGain, now, 0.015);
-    this.translationGainNode?.gain.setTargetAtTime(transTargetGain, now, 0.015);
-    this.originalPannerNode?.pan.setTargetAtTime(origPan, now, 0.015);
-    this.translationPannerNode?.pan.setTargetAtTime(transPan, now, 0.015);
+    this.applyNodesSmooth(this.audioContext.currentTime);
   }
 
   public pause(): void {
@@ -513,24 +583,97 @@ export class DualTrackPreview {
     }
   }
 
-  private applyNodesImmediate(): void {
-    const origTargetGain =
-      this.settings.originalGain * (this.settings.normalize ? this.originalNormFactor : 1);
-    const transTargetGain =
-      this.settings.translationGain * (this.settings.normalize ? this.translationNormFactor : 1);
+  private recomputeTimelinePeaks(): void {
+    const totalDurationSec = this.getDurationSec();
+    const offsetSec = this.settings.syncOffsetMs / 1000;
+    this.originalPeaks = extractTimelineWaveformPeaks(
+      this.originalMono,
+      this.getOriginalSampleRate(),
+      totalDurationSec,
+      this.peakBuckets,
+      0
+    );
+    this.translationPeaks = extractTimelineWaveformPeaks(
+      this.translationMono,
+      this.getTranslationSampleRate(),
+      totalDurationSec,
+      this.peakBuckets,
+      offsetSec
+    );
+  }
+
+  private applyNodesSmooth(now: number): void {
+    const { originalGain, translationGain } = resolvePreviewGains(
+      this.settings,
+      this.originalNormFactor,
+      this.translationNormFactor,
+      this.monitorMode
+    );
     const origPan = this.settings.stereoSplit ? -0.45 : 0;
     const transPan = this.settings.stereoSplit ? 0.25 : 0;
 
     if (this.originalGainNode) {
-      this.originalGainNode.gain.value = origTargetGain;
+      if (typeof this.originalGainNode.gain.setTargetAtTime === "function") {
+        this.originalGainNode.gain.setTargetAtTime(originalGain, now, 0.015);
+      } else {
+        this.originalGainNode.gain.value = originalGain;
+      }
     }
     if (this.translationGainNode) {
-      this.translationGainNode.gain.value = transTargetGain;
+      if (typeof this.translationGainNode.gain.setTargetAtTime === "function") {
+        this.translationGainNode.gain.setTargetAtTime(translationGain, now, 0.015);
+      } else {
+        this.translationGainNode.gain.value = translationGain;
+      }
     }
     if (this.originalPannerNode) {
+      if (typeof this.originalPannerNode.pan.setTargetAtTime === "function") {
+        this.originalPannerNode.pan.setTargetAtTime(origPan, now, 0.015);
+      } else {
+        this.originalPannerNode.pan.value = origPan;
+      }
+    }
+    if (this.translationPannerNode) {
+      if (typeof this.translationPannerNode.pan.setTargetAtTime === "function") {
+        this.translationPannerNode.pan.setTargetAtTime(transPan, now, 0.015);
+      } else {
+        this.translationPannerNode.pan.value = transPan;
+      }
+    }
+  }
+
+  private applyNodesImmediate(now: number): void {
+    const { originalGain, translationGain } = resolvePreviewGains(
+      this.settings,
+      this.originalNormFactor,
+      this.translationNormFactor,
+      this.monitorMode
+    );
+    const origPan = this.settings.stereoSplit ? -0.45 : 0;
+    const transPan = this.settings.stereoSplit ? 0.25 : 0;
+
+    if (this.originalGainNode) {
+      if (typeof this.originalGainNode.gain.setValueAtTime === "function") {
+        this.originalGainNode.gain.setValueAtTime(originalGain, now);
+      }
+      this.originalGainNode.gain.value = originalGain;
+    }
+    if (this.translationGainNode) {
+      if (typeof this.translationGainNode.gain.setValueAtTime === "function") {
+        this.translationGainNode.gain.setValueAtTime(translationGain, now);
+      }
+      this.translationGainNode.gain.value = translationGain;
+    }
+    if (this.originalPannerNode) {
+      if (typeof this.originalPannerNode.pan.setValueAtTime === "function") {
+        this.originalPannerNode.pan.setValueAtTime(origPan, now);
+      }
       this.originalPannerNode.pan.value = origPan;
     }
     if (this.translationPannerNode) {
+      if (typeof this.translationPannerNode.pan.setValueAtTime === "function") {
+        this.translationPannerNode.pan.setValueAtTime(transPan, now);
+      }
       this.translationPannerNode.pan.value = transPan;
     }
   }

@@ -92,12 +92,23 @@ export interface SourceDocument {
   wordCount: number;
 }
 
+export interface WordTiming {
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
 export interface TextChunkMeta {
   index: number;
   text: string;
   startChar: number;
   endChar: number;
   weight: number;
+  startSec?: number;
+  durationSec?: number;
+  speechStartSec?: number;
+  speechEndSec?: number;
+  wordTimings?: WordTiming[];
 }
 
 export interface TtsRequest {

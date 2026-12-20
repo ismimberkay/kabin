@@ -14,6 +14,7 @@ import {
   Trash2,
   Upload,
   Volume2,
+  Zap,
 } from "lucide-react";
 import { pickSourceFile, readSourceFile } from "../lib/tauriApi";
 import { SPEED_PRESETS } from "../types/app";
@@ -242,7 +243,7 @@ export function SourceInputPanel({
             disabled={disabled}
             rows={10}
             placeholder="Konuşma metnini buraya yapıştır… Paragrafları boş satırla ayırman pratik sırasında aktif paragraf takibini kolaylaştırır."
-            className="studio-input studio-scrollbar h-[250px] min-h-[200px] w-full resize-y px-3.5 py-3 font-serif text-[16px] leading-[1.7] text-ink-primary placeholder:font-sans placeholder:text-sm placeholder:text-ink-muted disabled:opacity-60 xl:h-[320px]"
+            className="studio-input studio-scrollbar h-[228px] min-h-[196px] w-full resize-y px-3.5 py-3 font-serif text-[16px] leading-[1.7] text-ink-primary placeholder:font-sans placeholder:text-sm placeholder:text-ink-muted disabled:opacity-60 xl:h-[304px]"
           />
         </div>
 
@@ -380,6 +381,15 @@ export function SourceInputPanel({
             </kbd>
           </button>
         </div>
+
+        {!preparedSummary && (
+          <p className="flex items-start gap-1.5 text-[11px] leading-snug text-ink-muted">
+            <Zap className="mt-0.5 h-3 w-3 shrink-0 text-accent-amber" aria-hidden="true" />
+            <span>
+              Önceden bastığınızda konuşma sesi hazır bekler, pratiğe başlarken beklemezsiniz.
+            </span>
+          </p>
+        )}
       </div>
     </section>
   );

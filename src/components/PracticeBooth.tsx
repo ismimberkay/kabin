@@ -92,8 +92,13 @@ export function PracticeBooth({
   const progressRatio =
     speechDurationSec > 0 ? Math.max(0, Math.min(1, speechCurrentSec / speechDurationSec)) : 0;
   const activeParagraphIndex = useMemo(
-    () => computeActiveParagraphIndex(paragraphs, progressRatio),
-    [paragraphs, progressRatio],
+    () =>
+      computeActiveParagraphIndex(paragraphs, progressRatio, {
+        currentSec: speechCurrentSec,
+        durationSec: speechDurationSec,
+        chunks: ttsResult.chunks,
+      }),
+    [paragraphs, progressRatio, speechCurrentSec, speechDurationSec, ttsResult.chunks],
   );
 
   const cleanupAudio = useCallback(async () => {
@@ -176,10 +181,20 @@ export function PracticeBooth({
         return;
       }
 
+      await playback.prepareContext();
+
+      if (!mountedRef.current) {
+        await recorder.stop().catch(() => undefined);
+        return;
+      }
+
       setPhase("recording");
       onRecordingStateChange(true);
 
       await playback.play(1.0, {
+        onStarted: () => {
+          recorder.markSyncStart();
+        },
         onProgress: (currentSec, durationSec) => {
           if (mountedRef.current) {
             setSpeechCurrentSec(currentSec);
@@ -590,6 +605,9 @@ export function PracticeBooth({
             isVisible={isTextVisible}
             isPlaying={!speechEnded}
             onToggle={() => setIsTextVisible((prev) => !prev)}
+            currentSec={speechCurrentSec}
+            durationSec={speechDurationSec}
+            chunks={ttsResult.chunks}
           />
         </>
       )}

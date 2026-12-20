@@ -70,6 +70,11 @@ pub fn chunk_text(text: &str, max_chars: usize) -> Vec<TextChunkMeta> {
                 start_char,
                 end_char,
                 weight,
+                start_sec: None,
+                duration_sec: None,
+                speech_start_sec: None,
+                speech_end_sec: None,
+                word_timings: None,
             }
         })
         .collect()

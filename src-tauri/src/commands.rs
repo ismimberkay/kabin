@@ -57,10 +57,32 @@ fn edge_voice_for_language(
     }
 }
 
+fn timing_sidecar_path(cache_dir: &Path, key: &str) -> PathBuf {
+    cache_dir.join(format!("{key}.timing.json"))
+}
+
+fn read_cached_timings(cache_dir: &Path, key: &str) -> Option<Vec<tts::ChunkTiming>> {
+    let path = timing_sidecar_path(cache_dir, key);
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn write_cached_timings(cache_dir: &Path, key: &str, timings: &[tts::ChunkTiming]) {
+    if timings.is_empty() {
+        return;
+    }
+    if std::fs::create_dir_all(cache_dir).is_err() {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(timings) {
+        let _ = std::fs::write(timing_sidecar_path(cache_dir, key), json);
+    }
+}
+
 async fn synthesize_with_edge_cached(
     cache_dir: &Path,
     request: &TtsRequest,
-    chunks: Vec<crate::models::TextChunkMeta>,
+    mut chunks: Vec<crate::models::TextChunkMeta>,
     voice: &str,
     fallback_notice: Option<String>,
 ) -> Result<TtsResult, String> {
@@ -74,6 +96,9 @@ async fn synthesize_with_edge_cached(
     );
 
     if let Some((path, mime_type)) = cache::lookup_cache(cache_dir, &key) {
+        if let Some(timings) = read_cached_timings(cache_dir, &key) {
+            tts::apply_chunk_timings(&mut chunks, &timings);
+        }
         return Ok(TtsResult {
             cache_key: key,
             audio_path: path.to_string_lossy().to_string(),
@@ -90,6 +115,8 @@ async fn synthesize_with_edge_cached(
         .map_err(|e| format!("Edge TTS seslendirme başarısız: {e}"))?;
 
     let saved = cache::write_cache(cache_dir, &key, &audio.extension, &audio.bytes)?;
+    tts::apply_chunk_timings(&mut chunks, &audio.chunk_timings);
+    write_cached_timings(cache_dir, &key, &audio.chunk_timings);
 
     Ok(TtsResult {
         cache_key: key,
@@ -117,7 +144,7 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
     let config_dir = resolve_app_data_dir(&app)?;
     let cache_dir = resolve_cache_dir(&app)?;
     let app_settings = settings::load_settings(&config_dir);
-    let chunks = tts::chunker::chunk_text(trimmed_text, 3000);
+    let mut chunks = tts::chunker::chunk_text(trimmed_text, 3000);
 
     if chunks.is_empty() {
         return Err("Metin parçalanamadı.".to_string());
@@ -157,6 +184,9 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
     );
 
     if let Some((path, mime_type)) = cache::lookup_cache(&cache_dir, &cache_key) {
+        if let Some(timings) = read_cached_timings(&cache_dir, &cache_key) {
+            tts::apply_chunk_timings(&mut chunks, &timings);
+        }
         return Ok(TtsResult {
             cache_key,
             audio_path: path.to_string_lossy().to_string(),
@@ -197,6 +227,8 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
     {
         Ok(audio) => {
             let saved = cache::write_cache(&cache_dir, &cache_key, &audio.extension, &audio.bytes)?;
+            tts::apply_chunk_timings(&mut chunks, &audio.chunk_timings);
+            write_cached_timings(&cache_dir, &cache_key, &audio.chunk_timings);
             Ok(TtsResult {
                 cache_key,
                 audio_path: saved.to_string_lossy().to_string(),

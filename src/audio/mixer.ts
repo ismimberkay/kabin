@@ -201,3 +201,62 @@ export function extractWaveformPeaks(samples: Float32Array, buckets = 120): numb
 
   return peaks;
 }
+
+export function extractTimelineWaveformPeaks(
+  samples: Float32Array,
+  sampleRate: number,
+  totalDurationSec: number,
+  buckets = 120,
+  offsetSec = 0
+): number[] {
+  if (buckets <= 0) {
+    return [];
+  }
+
+  if (
+    samples.length === 0 ||
+    !Number.isFinite(sampleRate) ||
+    sampleRate <= 0 ||
+    !Number.isFinite(totalDurationSec) ||
+    totalDurationSec <= 0
+  ) {
+    return new Array<number>(buckets).fill(0);
+  }
+
+  const safeOffsetSec = Number.isFinite(offsetSec) ? offsetSec : 0;
+  const peaks = new Array<number>(buckets);
+
+  for (let b = 0; b < buckets; b++) {
+    const bucketStartSec = (b / buckets) * totalDurationSec;
+    const bucketEndSec = ((b + 1) / buckets) * totalDurationSec;
+    const trackStartSec = bucketStartSec - safeOffsetSec;
+    const trackEndSec = bucketEndSec - safeOffsetSec;
+
+    const rawStart = Math.floor(trackStartSec * sampleRate);
+    const rawEnd = Math.ceil(trackEndSec * sampleRate);
+
+    if (rawEnd <= 0 || rawStart >= samples.length) {
+      peaks[b] = 0;
+      continue;
+    }
+
+    const start = Math.max(0, rawStart);
+    const end = Math.min(samples.length, Math.max(start + 1, rawEnd));
+
+    let peak = 0;
+    for (let i = start; i < end; i++) {
+      const s = samples[i];
+      if (!Number.isFinite(s)) {
+        continue;
+      }
+      const abs = Math.abs(s);
+      if (abs > peak) {
+        peak = abs;
+      }
+    }
+
+    peaks[b] = Math.max(0, Math.min(1, peak));
+  }
+
+  return peaks;
+}

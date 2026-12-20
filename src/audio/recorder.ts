@@ -12,9 +12,15 @@ const SILENCE_PEAK_THRESHOLD = 1e-5;
 
 const PCM_WORKLET_SOURCE = `
 class KabinPcmRecorderProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.hasInput = false;
+  }
   process(inputs, outputs) {
     const input = inputs[0];
+    const output = outputs[0];
     if (input && input.length > 0 && input[0] && input[0].length > 0) {
+      this.hasInput = true;
       const frameCount = input[0].length;
       const channelCount = input.length;
       const copy = new Float32Array(frameCount);
@@ -33,8 +39,10 @@ class KabinPcmRecorderProcessor extends AudioWorkletProcessor {
         }
       }
       this.port.postMessage(copy.buffer, [copy.buffer]);
+    } else if (this.hasInput && output && output.length > 0 && output[0] && output[0].length > 0) {
+      const silence = new Float32Array(output[0].length);
+      this.port.postMessage(silence.buffer, [silence.buffer]);
     }
-    const output = outputs[0];
     if (output) {
       for (let ch = 0; ch < output.length; ch++) {
         output[ch].fill(0);
@@ -489,6 +497,7 @@ export class PcmRecorder {
   private silentGain: GainNode | null = null;
   private chunks: Float32Array[] = [];
   private totalSamples = 0;
+  private syncStartSample = 0;
   private sampleRate = 48000;
   private startLatencyMs = 0;
   private recording = false;
@@ -505,8 +514,21 @@ export class PcmRecorder {
     return this.recording;
   }
 
+  public markSyncStart(): number {
+    if (!this.recording) {
+      return 0;
+    }
+    this.syncStartSample = this.totalSamples;
+    this.vuWindowSumSq = 0;
+    this.vuWindowSamples = 0;
+    this.vuWindowPeak = 0;
+    return this.syncStartSample;
+  }
+
   public getElapsedSec(): number {
-    return this.sampleRate > 0 ? this.totalSamples / this.sampleRate : 0;
+    return this.sampleRate > 0
+      ? Math.max(0, this.totalSamples - this.syncStartSample) / this.sampleRate
+      : 0;
   }
 
   public getAppliedConstraints(): AppliedMicConstraints {
@@ -523,6 +545,7 @@ export class PcmRecorder {
 
     this.chunks = [];
     this.totalSamples = 0;
+    this.syncStartSample = 0;
     this.startLatencyMs = 0;
     this.lastVuEmitMs = 0;
     this.vuWindowSumSq = 0;
@@ -647,15 +670,25 @@ export class PcmRecorder {
       }
     }
 
-    const samples = new Float32Array(this.totalSamples);
-    let offset = 0;
+    const trimStart = Math.min(this.syncStartSample, this.totalSamples);
+    const outputLength = Math.max(0, this.totalSamples - trimStart);
+    const samples = new Float32Array(outputLength);
+    let readPos = 0;
+    let writeOffset = 0;
     for (const chunk of this.chunks) {
-      samples.set(chunk, offset);
-      offset += chunk.length;
+      const chunkEnd = readPos + chunk.length;
+      if (chunkEnd > trimStart) {
+        const sliceStart = Math.max(0, trimStart - readPos);
+        const slice = sliceStart > 0 ? chunk.subarray(sliceStart) : chunk;
+        samples.set(slice, writeOffset);
+        writeOffset += slice.length;
+      }
+      readPos = chunkEnd;
     }
 
     this.chunks = [];
     this.totalSamples = 0;
+    this.syncStartSample = 0;
     this.onLevels = null;
 
     const durationSec = this.sampleRate > 0 ? samples.length / this.sampleRate : 0;

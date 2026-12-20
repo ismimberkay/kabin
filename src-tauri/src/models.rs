@@ -9,6 +9,14 @@ pub struct SourceDocument {
     pub word_count: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WordTiming {
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextChunkMeta {
@@ -17,6 +25,16 @@ pub struct TextChunkMeta {
     pub start_char: usize,
     pub end_char: usize,
     pub weight: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_sec: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_sec: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech_start_sec: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech_end_sec: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word_timings: Option<Vec<WordTiming>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

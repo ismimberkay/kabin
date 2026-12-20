@@ -2,12 +2,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MixSettings } from "../../types/app";
 import {
   computeRms,
+  extractTimelineWaveformPeaks,
   extractWaveformPeaks,
   mixTracksOffline,
   normalizeRms,
   resampleLinear,
   softLimit,
 } from "../mixer";
+import {
+  BoothPlayback,
+  DualTrackPreview,
+  resolvePreviewGains,
+} from "../syncPlayer";
 import {
   downmixInputChannels,
   extractFloat32Chunk,
@@ -313,6 +319,42 @@ describe("extractWaveformPeaks", () => {
     expect(peaks[1]).toBe(0);
     expect(peaks[5]).toBeCloseTo(0.8, 5);
     expect(peaks[9]).toBe(1);
+  });
+
+  it("extractTimelineWaveformPeaks maps shorter tracks to exact timeline seconds without stretching", () => {
+    const rate = 100;
+    const totalDurationSec = 10;
+    const shortTrack = new Float32Array(250);
+    shortTrack[100] = 0.75;
+    shortTrack[200] = 0.5;
+
+    const peaks = extractTimelineWaveformPeaks(shortTrack, rate, totalDurationSec, 10, 0);
+    expect(peaks.length).toBe(10);
+    expect(peaks[0]).toBe(0);
+    expect(peaks[1]).toBeCloseTo(0.75, 5);
+    expect(peaks[2]).toBeCloseTo(0.5, 5);
+    for (let i = 3; i < 10; i++) {
+      expect(peaks[i]).toBe(0);
+    }
+  });
+
+  it("extractTimelineWaveformPeaks shifts peaks accurately for positive and negative sync offsets", () => {
+    const rate = 100;
+    const track = new Float32Array(400);
+    track[50] = 0.6;
+    track[250] = 0.9;
+
+    const delayed = extractTimelineWaveformPeaks(track, rate, 10, 10, 2);
+    expect(delayed[0]).toBe(0);
+    expect(delayed[1]).toBe(0);
+    expect(delayed[2]).toBeCloseTo(0.6, 5);
+    expect(delayed[4]).toBeCloseTo(0.9, 5);
+    expect(delayed[6]).toBe(0);
+
+    const advanced = extractTimelineWaveformPeaks(track, rate, 10, 10, -2);
+    expect(advanced[0]).toBeCloseTo(0.9, 5);
+    expect(advanced[1]).toBe(0);
+    expect(advanced[2]).toBe(0);
   });
 });
 
@@ -928,5 +970,329 @@ describe("PcmRecorder & MicMonitor integration", () => {
     await monitor.stop();
     expect(monitor.isRunning()).toBe(false);
     expect(lastMonitorGainValue).toBe(0);
+  });
+
+  it("PcmRecorder trims pre-roll samples at markSyncStart and captures continuous multi-chunk audio without dropout", async () => {
+    const mock = createMockStream({
+      echoCancellation: false,
+      autoGainControl: false,
+      noiseSuppression: false,
+    });
+
+    Object.defineProperty(globalThis, "navigator", {
+      value: {
+        mediaDevices: {
+          getUserMedia: vi.fn(async () => mock.stream),
+        },
+      },
+      configurable: true,
+    });
+
+    URL.createObjectURL = vi.fn(() => "blob:mock-sync-worklet");
+    URL.revokeObjectURL = vi.fn();
+
+    const workletHolder: {
+      current: {
+        port: { onmessage: ((ev: MessageEvent<unknown>) => void) | null };
+      } | null;
+    } = { current: null };
+
+    class MockWorkletNode {
+      public port = { onmessage: null as ((ev: MessageEvent<unknown>) => void) | null };
+      public onprocessorerror: ((ev: Event) => void) | null = null;
+      public connect = vi.fn(() => {
+        setTimeout(() => {
+          const preRoll = new Float32Array([0.11, 0.12, 0.13, 0.14]);
+          this.port.onmessage?.({ data: preRoll.buffer } as MessageEvent<unknown>);
+        }, 2);
+      });
+      public disconnect = vi.fn();
+      constructor() {
+        workletHolder.current = this;
+      }
+    }
+
+    class MockAudioContext {
+      public state: AudioContextState = "running";
+      public sampleRate = 1000;
+      public currentTime = 0;
+      public destination = {};
+      public onstatechange: (() => void) | null = null;
+      public audioWorklet = {
+        addModule: vi.fn(async () => undefined),
+      };
+      public resume = vi.fn(async () => undefined);
+      public close = vi.fn(async () => {
+        this.state = "closed";
+      });
+      public createMediaStreamSource = vi.fn(() => ({
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      public createGain = vi.fn(() => ({
+        gain: {
+          value: 1,
+          setValueAtTime: vi.fn(),
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      public createScriptProcessor = vi.fn();
+    }
+
+    Object.defineProperty(globalThis, "AudioWorkletNode", {
+      value: MockWorkletNode,
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "AudioContext", {
+      value: MockAudioContext,
+      configurable: true,
+    });
+
+    const recorder = new PcmRecorder();
+    await recorder.start({
+      echoCancellation: false,
+      autoGainControl: false,
+      noiseSuppression: false,
+    });
+
+    const extraPreRoll = new Float32Array(500).fill(0.05);
+    workletHolder.current?.port.onmessage?.({ data: extraPreRoll.buffer } as MessageEvent<unknown>);
+    expect(recorder.getElapsedSec()).toBeCloseTo(0.504, 4);
+
+    const trimmed = recorder.markSyncStart();
+    expect(trimmed).toBe(504);
+    expect(recorder.getElapsedSec()).toBe(0);
+
+    for (let c = 0; c < 10; c++) {
+      const chunk = new Float32Array(500).fill(0.2 + c * 0.05);
+      workletHolder.current?.port.onmessage?.({ data: chunk.buffer } as MessageEvent<unknown>);
+    }
+
+    expect(recorder.getElapsedSec()).toBeCloseTo(5.0, 4);
+
+    const recorded = await recorder.stop();
+    expect(recorded.samples.length).toBe(5000);
+    expect(recorded.durationSec).toBeCloseTo(5.0, 4);
+    expect(recorded.samples[0]).toBeCloseTo(0.2, 5);
+    expect(recorded.samples[4999]).toBeCloseTo(0.65, 5);
+    expect(recorded.isSilent).toBe(false);
+  });
+
+  it("BoothPlayback invokes onStarted synchronously when source.start fires", async () => {
+    const events: string[] = [];
+
+    Object.defineProperty(globalThis, "requestAnimationFrame", {
+      value: vi.fn(() => 1),
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "cancelAnimationFrame", {
+      value: vi.fn(),
+      configurable: true,
+    });
+
+    class MockAudioContext {
+      public state: AudioContextState = "suspended";
+      public sampleRate = 48000;
+      public currentTime = 1.5;
+      public destination = {};
+      public resume = vi.fn(async () => {
+        events.push("resume");
+        this.state = "running";
+      });
+      public close = vi.fn(async () => {
+        this.state = "closed";
+      });
+      public decodeAudioData = vi.fn(async () => ({
+        duration: 10,
+        sampleRate: 48000,
+        length: 480000,
+        numberOfChannels: 1,
+        getChannelData: () => new Float32Array(480000),
+      }));
+      public createBufferSource = vi.fn(() => ({
+        buffer: null as AudioBuffer | null,
+        playbackRate: { value: 1 },
+        onended: null as (() => void) | null,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: vi.fn((when: number, offset: number) => {
+          events.push(`start:${when}:${offset}`);
+        }),
+        stop: vi.fn(),
+      }));
+    }
+
+    Object.defineProperty(globalThis, "AudioContext", {
+      value: MockAudioContext,
+      configurable: true,
+    });
+
+    const playback = new BoothPlayback();
+    await playback.load(new Uint8Array([1, 2, 3, 4]));
+    await playback.prepareContext();
+    await playback.play(1, {
+      onStarted: () => {
+        events.push("onStarted");
+      },
+    });
+
+    expect(events).toEqual(["resume", "start:1.5:0", "onStarted"]);
+    await playback.dispose();
+  });
+
+  it("DualTrackPreview aligns waveform peaks on shared timeline, supports solo monitor modes, and schedules sync offsets accurately", async () => {
+    const baseSettings: MixSettings = {
+      originalGain: 0.3,
+      translationGain: 0.8,
+      syncOffsetMs: 0,
+      normalize: true,
+      stereoSplit: false,
+    };
+
+    expect(resolvePreviewGains(baseSettings, 1.5, 2.0, "mix")).toEqual({
+      originalGain: 0.3 * 1.5,
+      translationGain: 0.8 * 2.0,
+    });
+    expect(resolvePreviewGains(baseSettings, 1.5, 2.0, "original")).toEqual({
+      originalGain: 0.8 * 1.5,
+      translationGain: 0,
+    });
+    expect(resolvePreviewGains(baseSettings, 1.5, 2.0, "translation")).toEqual({
+      originalGain: 0,
+      translationGain: 0.8 * 2.0,
+    });
+
+    Object.defineProperty(globalThis, "requestAnimationFrame", {
+      value: vi.fn(() => 1),
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "cancelAnimationFrame", {
+      value: vi.fn(),
+      configurable: true,
+    });
+
+    const rate = 100;
+    const origSamples = new Float32Array(2000).fill(0.4);
+    const transSamples = new Float32Array(500);
+    for (let i = 100; i < 400; i++) {
+      transSamples[i] = 0.7;
+    }
+
+    let decodeCall = 0;
+    const startedSources: Array<{ duration: number; when: number; offset: number }> = [];
+    const createdGains: Array<{ gain: { value: number; setValueAtTime: ReturnType<typeof vi.fn>; setTargetAtTime: ReturnType<typeof vi.fn> } }> = [];
+
+    class MockAudioContext {
+      public state: AudioContextState = "running";
+      public sampleRate = rate;
+      public currentTime = 2.0;
+      public destination = {};
+      public resume = vi.fn(async () => undefined);
+      public close = vi.fn(async () => {
+        this.state = "closed";
+      });
+      public decodeAudioData = vi.fn(async () => {
+        const isOrig = decodeCall++ % 2 === 0;
+        const data = isOrig ? origSamples : transSamples;
+        return {
+          duration: data.length / rate,
+          sampleRate: rate,
+          length: data.length,
+          numberOfChannels: 1,
+          getChannelData: () => data,
+        };
+      });
+      public createGain = vi.fn(() => {
+        const node = {
+          gain: {
+            value: 1,
+            setValueAtTime: vi.fn((val: number) => {
+              node.gain.value = val;
+            }),
+            setTargetAtTime: vi.fn((val: number) => {
+              node.gain.value = val;
+            }),
+          },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        };
+        createdGains.push(node);
+        return node;
+      });
+      public createStereoPanner = vi.fn(() => ({
+        pan: {
+          value: 0,
+          setValueAtTime: vi.fn(),
+          setTargetAtTime: vi.fn(),
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      public createBufferSource = vi.fn(() => {
+        const src = {
+          buffer: null as AudioBuffer | null,
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: vi.fn((when: number, offset: number) => {
+            startedSources.push({
+              duration: src.buffer?.duration ?? 0,
+              when,
+              offset,
+            });
+          }),
+          stop: vi.fn(),
+        };
+        return src;
+      });
+    }
+
+    Object.defineProperty(globalThis, "AudioContext", {
+      value: MockAudioContext,
+      configurable: true,
+    });
+
+    const preview = new DualTrackPreview();
+    const loaded = await preview.load(
+      new Uint8Array([1]),
+      new Uint8Array([2]),
+      20,
+      { ...baseSettings, normalize: false }
+    );
+
+    expect(loaded.originalDurationSec).toBe(20);
+    expect(loaded.translationDurationSec).toBe(5);
+    expect(loaded.durationSec).toBe(20);
+    expect(loaded.translationPeaks[0]).toBe(0);
+    expect(loaded.translationPeaks[1]).toBeCloseTo(0.7, 5);
+    expect(loaded.translationPeaks[3]).toBeCloseTo(0.7, 5);
+    for (let i = 5; i < 20; i++) {
+      expect(loaded.translationPeaks[i]).toBe(0);
+    }
+
+    preview.updateSettings({ ...baseSettings, normalize: false, syncOffsetMs: 2000 });
+    const shiftedPeaks = preview.getTranslationPeaks();
+    expect(shiftedPeaks[0]).toBe(0);
+    expect(shiftedPeaks[1]).toBe(0);
+    expect(shiftedPeaks[2]).toBe(0);
+    expect(shiftedPeaks[3]).toBeCloseTo(0.7, 5);
+
+    await preview.play(0);
+    expect(startedSources).toEqual([
+      { duration: 20, when: 2.0, offset: 0 },
+      { duration: 5, when: 4.0, offset: 0 },
+    ]);
+
+    preview.setMonitorMode("translation");
+    expect(createdGains[0].gain.value).toBe(0);
+    expect(createdGains[1].gain.value).toBeCloseTo(0.8, 5);
+
+    startedSources.length = 0;
+    await preview.play(10);
+    expect(startedSources).toEqual([
+      { duration: 20, when: 2.0, offset: 10 },
+    ]);
+
+    await preview.dispose();
   });
 });

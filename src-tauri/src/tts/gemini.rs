@@ -3,7 +3,7 @@ use crate::tts::wav::{
     concat_pcm16_with_pause, extract_wav_pcm, parse_pcm_sample_rate, pcm16_mono_to_wav,
     DEFAULT_PCM_SAMPLE_RATE,
 };
-use crate::tts::{SynthesizedAudio, TtsSynthError};
+use crate::tts::{ChunkTiming, SynthesizedAudio, TtsSynthError};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use reqwest::StatusCode;
@@ -233,6 +233,7 @@ pub async fn synthesize_gemini(
         .map_err(|e| TtsSynthError::ProviderError(format!("Failed to build HTTP client: {e}")))?;
 
     let mut pcm_segments: Vec<Vec<u8>> = Vec::with_capacity(chunks.len());
+    let mut segment_chunk_indices: Vec<usize> = Vec::with_capacity(chunks.len());
     let mut detected_sample_rate = DEFAULT_PCM_SAMPLE_RATE;
 
     for (idx, chunk) in chunks.iter().enumerate() {
@@ -289,6 +290,7 @@ pub async fn synthesize_gemini(
             detected_sample_rate = rate;
         }
         pcm_segments.push(chunk_pcm);
+        segment_chunk_indices.push(chunk.index);
 
         if idx + 1 < chunks.len() {
             tokio::time::sleep(Duration::from_millis(INTER_CHUNK_DELAY_MS)).await;
@@ -301,6 +303,12 @@ pub async fn synthesize_gemini(
         ));
     }
 
+    let chunk_timings = build_gemini_chunk_timings(
+        &segment_chunk_indices,
+        &pcm_segments,
+        detected_sample_rate,
+        CHUNK_PAUSE_MS,
+    );
     let combined_pcm = concat_pcm16_with_pause(&pcm_segments, detected_sample_rate, CHUNK_PAUSE_MS);
     let wav_bytes = pcm16_mono_to_wav(&combined_pcm, detected_sample_rate);
 
@@ -308,7 +316,93 @@ pub async fn synthesize_gemini(
         bytes: wav_bytes,
         mime_type: "audio/wav".to_string(),
         extension: "wav".to_string(),
+        chunk_timings,
     })
+}
+
+fn detect_pcm16_speech_bounds(pcm: &[u8], sample_rate: u32) -> Option<(f64, f64)> {
+    let total_samples = pcm.len() / 2;
+    if total_samples == 0 || sample_rate == 0 {
+        return None;
+    }
+
+    let window_samples = ((sample_rate as usize) / 50).max(1);
+    let threshold = 0.008_f64;
+    let mut first_active: Option<usize> = None;
+    let mut last_active: Option<usize> = None;
+
+    let mut offset = 0usize;
+    let mut window_idx = 0usize;
+    while offset < total_samples {
+        let end = (offset + window_samples).min(total_samples);
+        let count = end - offset;
+        let mut sum_sq = 0.0_f64;
+
+        for s_idx in offset..end {
+            let byte_idx = s_idx * 2;
+            let sample = i16::from_le_bytes([pcm[byte_idx], pcm[byte_idx + 1]]) as f64 / 32768.0;
+            sum_sq += sample * sample;
+        }
+
+        let rms = (sum_sq / count as f64).sqrt();
+        if rms >= threshold {
+            if first_active.is_none() {
+                first_active = Some(window_idx);
+            }
+            last_active = Some(window_idx);
+        }
+
+        offset = end;
+        window_idx += 1;
+    }
+
+    let (first_win, last_win) = (first_active?, last_active?);
+    let start_sample = first_win * window_samples;
+    let end_sample = ((last_win + 1) * window_samples).min(total_samples);
+    let sr = sample_rate as f64;
+
+    Some((start_sample as f64 / sr, end_sample as f64 / sr))
+}
+
+pub fn build_gemini_chunk_timings(
+    chunk_indices: &[usize],
+    pcm_segments: &[Vec<u8>],
+    sample_rate: u32,
+    pause_ms: u32,
+) -> Vec<ChunkTiming> {
+    if sample_rate == 0 {
+        return Vec::new();
+    }
+
+    let sr = sample_rate as f64;
+    let pause_samples = ((sample_rate as u64 * pause_ms as u64) / 1000) as usize;
+    let pause_sec = pause_samples as f64 / sr;
+    let mut cursor_sec = 0.0_f64;
+    let mut timings = Vec::with_capacity(pcm_segments.len());
+
+    for (pos, (&chunk_index, pcm)) in chunk_indices.iter().zip(pcm_segments.iter()).enumerate() {
+        let samples = pcm.len() / 2;
+        let duration_sec = samples as f64 / sr;
+        let bounds = detect_pcm16_speech_bounds(pcm, sample_rate);
+        let speech_start_sec = bounds.map(|(s, _)| cursor_sec + s);
+        let speech_end_sec = bounds.map(|(_, e)| cursor_sec + e);
+
+        timings.push(ChunkTiming {
+            chunk_index,
+            start_sec: cursor_sec,
+            duration_sec,
+            speech_start_sec,
+            speech_end_sec,
+            word_timings: None,
+        });
+
+        cursor_sec += duration_sec;
+        if pos + 1 < pcm_segments.len() {
+            cursor_sec += pause_sec;
+        }
+    }
+
+    timings
 }
 
 fn classify_http_error(status: StatusCode, body_text: &str) -> TtsSynthError {
@@ -566,5 +660,37 @@ mod tests {
         let (stripped_pcm, wav_rate) = extract_audio_from_response(wav_resp).unwrap();
         assert_eq!(stripped_pcm, raw_pcm);
         assert_eq!(wav_rate, Some(16_000));
+    }
+
+    #[test]
+    fn builds_exact_gemini_chunk_timings_with_pause_and_speech_bounds() {
+        let sr = 24_000u32;
+        let mut seg0 = vec![0u8; 24_000 * 2];
+        for i in 4_800..19_200 {
+            let val: i16 = if i % 2 == 0 { 8000 } else { -8000 };
+            let b = val.to_le_bytes();
+            seg0[i * 2] = b[0];
+            seg0[i * 2 + 1] = b[1];
+        }
+        let mut seg1 = vec![0u8; 48_000 * 2];
+        for i in 0..48_000 {
+            let val: i16 = if i % 2 == 0 { 6000 } else { -6000 };
+            let b = val.to_le_bytes();
+            seg1[i * 2] = b[0];
+            seg1[i * 2 + 1] = b[1];
+        }
+
+        let timings = build_gemini_chunk_timings(&[0, 1], &[seg0, seg1], sr, 350);
+        assert_eq!(timings.len(), 2);
+
+        assert!((timings[0].start_sec - 0.0).abs() < 1e-6);
+        assert!((timings[0].duration_sec - 1.0).abs() < 1e-6);
+        assert!((timings[0].speech_start_sec.unwrap() - 0.2).abs() < 0.03);
+        assert!((timings[0].speech_end_sec.unwrap() - 0.8).abs() < 0.03);
+
+        assert!((timings[1].start_sec - 1.35).abs() < 1e-6);
+        assert!((timings[1].duration_sec - 2.0).abs() < 1e-6);
+        assert!((timings[1].speech_start_sec.unwrap() - 1.35).abs() < 0.03);
+        assert!((timings[1].speech_end_sec.unwrap() - 3.35).abs() < 0.03);
     }
 }
