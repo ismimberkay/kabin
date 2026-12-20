@@ -70,7 +70,6 @@ export function VuMeter({
   });
 
   const segmentRefs = useRef<Array<HTMLSpanElement | null>>([]);
-  const barFillRef = useRef<HTMLDivElement | null>(null);
   const peakNeedleTrackRef = useRef<HTMLSpanElement | null>(null);
   const peakNeedleBarRef = useRef<HTMLSpanElement | null>(null);
   const dbTextRef = useRef<HTMLSpanElement | null>(null);
@@ -132,11 +131,6 @@ export function VuMeter({
       }
     }
 
-    if (barFillRef.current) {
-      barFillRef.current.style.transform = `scaleX(${displayRmsNorm.toFixed(4)})`;
-      barFillRef.current.style.opacity = displayRmsNorm > 0.005 ? "1" : "0";
-    }
-
     if (peakNeedleTrackRef.current && peakNeedleBarRef.current) {
       if (active && displayPeakNorm > 0.012) {
         const clampedPct = Math.max(0, Math.min(99.2, displayPeakNorm * 100));
@@ -154,13 +148,10 @@ export function VuMeter({
     }
 
     if (clipBadgeRef.current) {
-      if (isClipLatched) {
-        clipBadgeRef.current.style.backgroundColor = "var(--color-studio-crimson)";
-        clipBadgeRef.current.style.color = "var(--color-ink-primary)";
-      } else {
-        clipBadgeRef.current.style.backgroundColor = "var(--color-surface-input)";
-        clipBadgeRef.current.style.color = "var(--color-ink-muted)";
-      }
+      clipBadgeRef.current.classList.toggle("bg-studio-crimson-fill", isClipLatched);
+      clipBadgeRef.current.classList.toggle("text-ink-primary", isClipLatched);
+      clipBadgeRef.current.classList.toggle("bg-surface-input", !isClipLatched);
+      clipBadgeRef.current.classList.toggle("text-ink-muted", !isClipLatched);
     }
 
     if (updateReadout) {
@@ -259,17 +250,11 @@ export function VuMeter({
           </span>
           <span
             ref={clipBadgeRef}
-            className="rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wider"
-            style={{
-              backgroundColor:
-                clipping && isActive
-                  ? "var(--color-studio-crimson)"
-                  : "var(--color-surface-input)",
-              color:
-                clipping && isActive
-                  ? "var(--color-ink-primary)"
-                  : "var(--color-ink-muted)",
-            }}
+            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wider ${
+              clipping && isActive
+                ? "bg-studio-crimson-fill text-ink-primary"
+                : "bg-surface-input text-ink-muted"
+            }`}
           >
             CLIP
           </span>
@@ -320,19 +305,6 @@ export function VuMeter({
               }}
             />
           </span>
-        </div>
-
-        <div className="mt-1 h-[2px] w-full overflow-hidden rounded-full bg-meter-track">
-          <div
-            ref={barFillRef}
-            className="h-full w-full origin-left rounded-full"
-            style={{
-              transform: "scaleX(0)",
-              opacity: 0,
-              background:
-                "linear-gradient(90deg, var(--color-studio-emerald) 0%, var(--color-studio-emerald) 66%, var(--color-meter-warn) 84%, var(--color-studio-crimson) 100%)",
-            }}
-          />
         </div>
       </div>
 

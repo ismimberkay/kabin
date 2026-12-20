@@ -18,10 +18,13 @@
   --color-accent-amber: oklch(78% 0.155 72);
   --color-accent-amber-hover: oklch(83% 0.155 72);
   --color-accent-amber-soft: oklch(78% 0.155 72 / 0.14);
+  --color-accent-amber-soft-hover: oklch(78% 0.155 72 / 0.22);
   --color-accent-amber-border: oklch(78% 0.155 72 / 0.38);
 
   --color-studio-emerald: oklch(72% 0.15 155);
+  --color-studio-emerald-hover: oklch(77% 0.15 155);
   --color-studio-emerald-soft: oklch(72% 0.15 155 / 0.14);
+  --color-studio-emerald-soft-hover: oklch(72% 0.15 155 / 0.22);
   --color-studio-emerald-border: oklch(72% 0.15 155 / 0.38);
 
   --color-studio-crimson: oklch(66% 0.20 25);
@@ -29,6 +32,7 @@
   --color-studio-crimson-fill: oklch(50% 0.20 25);
   --color-studio-crimson-fill-hover: oklch(44% 0.19 25);
   --color-studio-crimson-soft: oklch(63% 0.21 25 / 0.16);
+  --color-studio-crimson-soft-hover: oklch(63% 0.21 25 / 0.24);
   --color-studio-crimson-border: oklch(63% 0.21 25 / 0.42);
 
   --color-meter-track: oklch(22% 0.012 255);

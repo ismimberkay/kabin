@@ -190,7 +190,7 @@ export function HiddenTextPanel({
                     }}
                     className={`rounded-lg border-l-2 px-4 py-3 font-serif text-[18px] leading-[1.75] ${
                       isActive
-                        ? "border-accent-amber bg-accent-amber-soft text-ink-primary"
+                        ? "border-accent-amber bg-surface-raised/60 text-ink-primary"
                         : isPlaying && index < resolvedParagraphIndex
                           ? "border-transparent text-ink-muted"
                           : "border-transparent text-ink-secondary"
@@ -206,7 +206,7 @@ export function HiddenTextPanel({
                               ref={isCurrentSentence ? activeSentenceRef : undefined}
                               className={
                                 isCurrentSentence
-                                  ? "rounded bg-accent-amber-soft px-0.5 text-ink-primary underline decoration-accent-amber-border decoration-2 underline-offset-4"
+                                  ? "bg-accent-amber-soft rounded px-0.5 text-ink-primary"
                                   : isPastSentence
                                     ? "text-ink-muted"
                                     : "text-ink-secondary"

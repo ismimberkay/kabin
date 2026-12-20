@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, CheckCircle2, Loader2, Radio, Square, Volume2 } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Loader2, Radio, RotateCcw, Square, Volume2 } from "lucide-react";
 import { mixTracksOffline } from "../audio/mixer";
 import { PcmRecorder } from "../audio/recorder";
 import { audioBufferToMono, BoothPlayback } from "../audio/syncPlayer";
@@ -51,6 +51,20 @@ function formatClock(seconds: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+function formatEngineLabel(engineId: string): string {
+  const normalized = engineId.trim().toLowerCase();
+  if (normalized === "gemini-lite" || normalized.includes("flash-lite")) {
+    return "Gemini Flash-Lite";
+  }
+  if (normalized === "gemini-flash" || normalized.includes("gemini")) {
+    return "Gemini Flash";
+  }
+  if (normalized === "edge" || normalized.includes("edge")) {
+    return "Edge Seslendirme";
+  }
+  return engineId;
+}
+
 export function PracticeBooth({
   sourceTitle,
   sourceText,
@@ -78,6 +92,8 @@ export function PracticeBooth({
   const [speechDurationSec, setSpeechDurationSec] = useState<number>(0);
   const [speechEnded, setSpeechEnded] = useState<boolean>(false);
   const [isTextVisible, setIsTextVisible] = useState<boolean>(!initialHideText);
+  const [confirmingCancel, setConfirmingCancel] = useState<boolean>(false);
+  const [retryNonce, setRetryNonce] = useState<number>(0);
   const [vu, setVu] = useState<VuLevels>({ rms: 0, peak: 0, clipping: false });
 
   const playbackRef = useRef<BoothPlayback | null>(null);
@@ -159,7 +175,7 @@ export function PracticeBooth({
     return () => {
       cancelled = true;
     };
-  }, [ttsAudioBytes]);
+  }, [ttsAudioBytes, retryNonce]);
 
   const startCaptureAndPlayback = useCallback(async () => {
     const playback = playbackRef.current;
@@ -394,7 +410,7 @@ export function PracticeBooth({
       if ((event.key === "t" || event.key === "T") && phase === "recording") {
         event.preventDefault();
         setIsTextVisible((prev) => !prev);
-      } else if (event.code === "Space" && phase === "recording" && tagName !== "BUTTON") {
+      } else if (event.code === "Space" && phase === "recording" && speechEnded && tagName !== "BUTTON") {
         event.preventDefault();
         void handleStopAndSave();
       } else if (event.key === "Escape" && (phase === "countdown" || phase === "error")) {
@@ -405,11 +421,28 @@ export function PracticeBooth({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [cleanupAudio, handleStopAndSave, isModalOpen, onBackToSetup, phase]);
+  }, [cleanupAudio, handleStopAndSave, isModalOpen, onBackToSetup, phase, speechEnded]);
 
   const handleCancelBooth = async () => {
     await cleanupAudio();
     onBackToSetup();
+  };
+
+  const handleRetryBooth = async () => {
+    startingRef.current = false;
+    isStoppingRef.current = false;
+    await cleanupAudio();
+    if (!mountedRef.current) {
+      return;
+    }
+    setErrorMessage(null);
+    setElapsedSec(0);
+    setSpeechCurrentSec(0);
+    setSpeechEnded(false);
+    setConfirmingCancel(false);
+    setCountdown(3);
+    setPhase("decoding");
+    setRetryNonce((prev) => prev + 1);
   };
 
   return (
@@ -437,16 +470,16 @@ export function PracticeBooth({
                 {speedPreset.label} ({speedPreset.wpmLabel})
               </span>
               <span>·</span>
-              <span translate="no">{ttsResult.engineUsed}</span>
+              <span>{formatEngineLabel(ttsResult.engineUsed)}</span>
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
           {phase === "recording" && (
-            <span className="inline-flex items-center gap-2 rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-1.5 font-mono text-xs font-semibold text-ink-primary">
+            <span className="inline-flex items-center gap-2 rounded-[10px] border border-studio-crimson-border bg-studio-crimson-soft px-3 py-1.5 font-mono text-xs font-semibold text-ink-primary">
               <span className="rec-dot-pulse h-2 w-2 rounded-full bg-studio-crimson" />
-              REC · CANLI KABİN
+              KAYIT · CANLI KABİN
             </span>
           )}
           {phase === "countdown" && (
@@ -499,14 +532,24 @@ export function PracticeBooth({
             {errorOrigin === "saving" ? "Kayıt kaydedilemedi" : "Kabin oturumu başlatılamadı"}
           </p>
           <p className="text-sm text-ink-secondary">{errorMessage}</p>
-          <button
-            type="button"
-            onClick={handleCancelBooth}
-            className="studio-btn inline-flex items-center gap-2 rounded-lg border border-line-default bg-surface-raised px-4 py-2 text-sm font-medium text-ink-primary hover:border-line-strong"
-          >
-            Hazırlık Ekranına Dön
-            <kbd className="studio-kbd">Esc</kbd>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void handleRetryBooth()}
+              className="studio-btn inline-flex items-center gap-2 rounded-[10px] bg-accent-amber px-4 py-2 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              Tekrar Dene
+            </button>
+            <button
+              type="button"
+              onClick={handleCancelBooth}
+              className="studio-btn inline-flex items-center gap-2 rounded-[10px] border border-line-default bg-surface-raised px-4 py-2 text-xs font-medium text-ink-primary hover:border-line-strong"
+            >
+              Hazırlığa Dön
+              <kbd className="studio-kbd">Esc</kbd>
+            </button>
+          </div>
         </section>
       )}
 
@@ -561,21 +604,63 @@ export function PracticeBooth({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => void handleStopAndSave()}
-                className={`studio-btn inline-flex items-center gap-2.5 rounded-xl px-5 py-3 text-sm font-semibold ${
-                  speechEnded
-                    ? "bg-accent-amber text-ink-on-accent hover:bg-accent-amber-hover"
-                    : "bg-studio-crimson-fill text-ink-primary hover:bg-studio-crimson-fill-hover"
-                }`}
-              >
-                <Square className="h-4 w-4 fill-current" aria-hidden="true" />
-                Kaydı Durdur ve Kaydet
-                <kbd className={speechEnded ? "studio-kbd-on-accent" : "studio-kbd-on-crimson"}>
-                  Space
-                </kbd>
-              </button>
+              <div className="flex flex-col items-end gap-2">
+                <div className="flex flex-wrap items-center justify-end gap-2.5">
+                  {confirmingCancel ? (
+                    <div
+                      role="group"
+                      aria-label="Kaydı iptal etme onayı"
+                      className="inline-flex flex-wrap items-center gap-2 rounded-[10px] border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs"
+                    >
+                      <span className="font-medium text-ink-primary">Kaydetmeden iptal et?</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCancelBooth()}
+                        className="studio-btn rounded-lg border border-studio-crimson-border bg-studio-crimson-fill px-2.5 py-1 text-xs font-semibold text-ink-primary hover:bg-studio-crimson-fill-hover"
+                      >
+                        Evet, İptal Et
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmingCancel(false)}
+                        className="studio-btn rounded-lg border border-line-default bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+                      >
+                        Vazgeç
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingCancel(true)}
+                      className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-default bg-surface-raised px-3.5 py-2.5 text-xs font-medium text-ink-secondary hover:border-line-strong hover:text-ink-primary"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      İptal Et / Baştan Al
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => void handleStopAndSave()}
+                    title={!speechEnded ? "Space kısayolu konuşma bitince etkinleşir" : undefined}
+                    className={`studio-btn inline-flex items-center gap-2.5 rounded-[10px] px-5 py-3 text-sm font-semibold ${
+                      speechEnded
+                        ? "bg-accent-amber text-ink-on-accent hover:bg-accent-amber-hover"
+                        : "bg-studio-crimson-fill text-ink-primary hover:bg-studio-crimson-fill-hover"
+                    }`}
+                  >
+                    <Square className="h-4 w-4 fill-current" aria-hidden="true" />
+                    Kaydı Durdur ve Kaydet
+                    {speechEnded && <kbd className="studio-kbd-on-accent">Space</kbd>}
+                  </button>
+                </div>
+
+                {!speechEnded && (
+                  <span className="text-[11px] text-ink-muted">
+                    <kbd className="studio-kbd mr-1">Space</kbd> kısayolu konuşma bitince etkinleşir
+                  </span>
+                )}
+              </div>
             </div>
 
             <div className="space-y-2 border-t border-line-subtle pt-4">

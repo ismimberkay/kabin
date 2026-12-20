@@ -294,7 +294,7 @@ function findRightAnchorToken(
       return i;
     }
   }
-  return fromIdx < maxExclusiveIdx ? fromIdx : -1;
+  return -1;
 }
 
 function findLeftAnchorToken(
@@ -307,7 +307,7 @@ function findLeftAnchorToken(
       return i;
     }
   }
-  return beforeIdx - 1 >= minInclusiveIdx ? beforeIdx - 1 : -1;
+  return -1;
 }
 
 export function computeInlineTextChanges(
@@ -346,10 +346,6 @@ export function computeInlineTextChanges(
   const rawHunks = groupOpsIntoHunks(ops);
 
   const filteredHunks = rawHunks.filter((hunk) => {
-    const isAtDocumentEnd = hunk.origEnd === origTokens.length && hunk.revEnd === revTokens.length;
-    if (!isAtDocumentEnd) {
-      return true;
-    }
     const origSlice = sliceTokens(originalText, origTokens, hunk.origStart, hunk.origEnd);
     const revSlice = sliceTokens(revisedText, revTokens, hunk.revStart, hunk.revEnd);
     return !(isWhitespaceOnly(origSlice) && isWhitespaceOnly(revSlice));
@@ -370,34 +366,44 @@ export function computeInlineTextChanges(
       const start = revTokens[hunk.revStart].start;
       const end = revTokens[hunk.revEnd - 1].end;
       const revSlice = revisedText.slice(start, end);
-      const trimmed = trimCommonSpanEdges({
-        original: origSlice,
-        revised: revSlice,
-        start,
-        end,
-      });
+      if (!isWhitespaceOnly(revSlice)) {
+        const trimmed = trimCommonSpanEdges({
+          original: origSlice,
+          revised: revSlice,
+          start,
+          end,
+        });
 
-      if (trimmed.end > trimmed.start && trimmed.original !== trimmed.revised) {
-        resolvedSpans.push(trimmed);
+        if (trimmed.end > trimmed.start && trimmed.original !== trimmed.revised) {
+          resolvedSpans.push(trimmed);
+        }
+        minAvailableRevToken = Math.max(minAvailableRevToken, hunk.revEnd);
+        continue;
       }
-      minAvailableRevToken = Math.max(minAvailableRevToken, hunk.revEnd);
-      continue;
     }
 
-    const revPos = tokenBoundaryOffset(revisedText, revTokens, hunk.revStart);
-    const nextHunkRevStart = h + 1 < filteredHunks.length ? filteredHunks[h + 1].revStart : revTokens.length;
+    const revSpanStartOffset =
+      hunk.revStart < hunk.revEnd
+        ? revTokens[hunk.revStart].start
+        : tokenBoundaryOffset(revisedText, revTokens, hunk.revStart);
+    const revSpanEndOffset =
+      hunk.revStart < hunk.revEnd ? revTokens[hunk.revEnd - 1].end : revSpanStartOffset;
+    const nextHunkRevStart =
+      h + 1 < filteredHunks.length ? filteredHunks[h + 1].revStart : revTokens.length;
 
-    const rightAnchor = findRightAnchorToken(revTokens, hunk.revStart, nextHunkRevStart);
+    const rightAnchor = findRightAnchorToken(revTokens, hunk.revEnd, nextHunkRevStart);
     if (rightAnchor >= 0) {
       const anchorEnd = revTokens[rightAnchor].end;
-      const anchorText = revisedText.slice(revPos, anchorEnd);
-      if (anchorEnd > revPos) {
-        resolvedSpans.push({
-          original: origSlice + anchorText,
-          revised: anchorText,
-          start: revPos,
-          end: anchorEnd,
-        });
+      const rightBridge = revisedText.slice(revSpanEndOffset, anchorEnd);
+      const revisedFull = revisedText.slice(revSpanStartOffset, anchorEnd);
+      const trimmed = trimCommonSpanEdges({
+        original: origSlice + rightBridge,
+        revised: revisedFull,
+        start: revSpanStartOffset,
+        end: anchorEnd,
+      });
+      if (trimmed.end > trimmed.start && trimmed.original !== trimmed.revised) {
+        resolvedSpans.push(trimmed);
         minAvailableRevToken = Math.max(minAvailableRevToken, rightAnchor + 1);
         continue;
       }
@@ -406,25 +412,29 @@ export function computeInlineTextChanges(
     const leftAnchor = findLeftAnchorToken(revTokens, hunk.revStart, minAvailableRevToken);
     if (leftAnchor >= 0) {
       const anchorStart = revTokens[leftAnchor].start;
-      const anchorText = revisedText.slice(anchorStart, revPos);
-      if (revPos > anchorStart) {
-        resolvedSpans.push({
-          original: anchorText + origSlice,
-          revised: anchorText,
-          start: anchorStart,
-          end: revPos,
-        });
-        minAvailableRevToken = Math.max(minAvailableRevToken, hunk.revStart);
+      const leftBridge = revisedText.slice(anchorStart, revSpanStartOffset);
+      const revisedFull = revisedText.slice(anchorStart, revSpanEndOffset);
+      const trimmed = trimCommonSpanEdges({
+        original: leftBridge + origSlice,
+        revised: revisedFull,
+        start: anchorStart,
+        end: revSpanEndOffset,
+      });
+      if (trimmed.end > trimmed.start && trimmed.original !== trimmed.revised) {
+        resolvedSpans.push(trimmed);
+        minAvailableRevToken = Math.max(minAvailableRevToken, hunk.revEnd);
         continue;
       }
     }
 
     if (resolvedSpans.length > 0) {
       const prev = resolvedSpans[resolvedSpans.length - 1];
-      const bridge = revisedText.slice(prev.end, revPos);
+      const bridge = revisedText.slice(prev.end, revSpanStartOffset);
       prev.original = prev.original + bridge + origSlice;
-      prev.revised = prev.revised + bridge;
-      prev.end = revPos;
+      prev.revised =
+        prev.revised + bridge + revisedText.slice(revSpanStartOffset, revSpanEndOffset);
+      prev.end = revSpanEndOffset;
+      minAvailableRevToken = Math.max(minAvailableRevToken, hunk.revEnd);
       continue;
     }
 
@@ -435,6 +445,19 @@ export function computeInlineTextChanges(
         revStart: hunk.revStart,
         revEnd: filteredHunks[h + 1].revEnd,
       };
+      continue;
+    }
+
+    if (revSpanEndOffset > revSpanStartOffset) {
+      const trimmed = trimCommonSpanEdges({
+        original: origSlice,
+        revised: revisedText.slice(revSpanStartOffset, revSpanEndOffset),
+        start: revSpanStartOffset,
+        end: revSpanEndOffset,
+      });
+      if (trimmed.end > trimmed.start && trimmed.original !== trimmed.revised) {
+        resolvedSpans.push(trimmed);
+      }
     }
   }
 
@@ -444,7 +467,11 @@ export function computeInlineTextChanges(
     if (curr.end <= curr.start || curr.start < 0 || curr.end > revisedText.length) {
       continue;
     }
-    if (revisedText.slice(curr.start, curr.end) !== curr.revised || curr.original === curr.revised) {
+    if (
+      revisedText.slice(curr.start, curr.end) !== curr.revised ||
+      curr.original === curr.revised ||
+      (isWhitespaceOnly(curr.original) && isWhitespaceOnly(curr.revised))
+    ) {
       continue;
     }
 

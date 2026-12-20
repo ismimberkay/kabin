@@ -14,11 +14,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::read_source_file,
             commands::prepare_tts,
+            commands::preview_voice,
             commands::read_binary_file,
             commands::get_cache_stats,
             commands::clear_tts_cache,
             commands::save_session,
             commands::update_session_mix,
+            commands::save_session_mix_settings,
             commands::save_session_mp3,
             commands::list_sessions,
             commands::get_settings,

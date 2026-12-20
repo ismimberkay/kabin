@@ -238,6 +238,58 @@ pub fn update_session_mix(
     Err(format!("Session not found: {}", payload.session_id))
 }
 
+pub fn update_session_mix_settings(
+    sessions_dir: &Path,
+    session_id: &str,
+    original_gain: f32,
+    translation_gain: f32,
+    sync_offset_ms: i32,
+    normalize: bool,
+    stereo_split: bool,
+) -> Result<SessionMetadata, String> {
+    if !sessions_dir.exists() {
+        return Err(format!("Session not found: {session_id}"));
+    }
+
+    let entries = fs::read_dir(sessions_dir).map_err(|e| {
+        format!(
+            "Failed to read sessions directory {}: {e}",
+            sessions_dir.display()
+        )
+    })?;
+
+    for entry in entries.flatten() {
+        let folder_path = entry.path();
+        if !folder_path.is_dir() {
+            continue;
+        }
+        let meta_path = folder_path.join("session.json");
+        let Ok(content) = fs::read_to_string(&meta_path) else {
+            continue;
+        };
+        let Ok(mut metadata) = serde_json::from_str::<SessionMetadata>(&content) else {
+            continue;
+        };
+        if metadata.id != session_id {
+            continue;
+        }
+
+        metadata.original_gain = original_gain;
+        metadata.translation_gain = translation_gain;
+        metadata.sync_offset_ms = sync_offset_ms;
+        metadata.normalize = normalize;
+        metadata.stereo_split = stereo_split;
+
+        let json_bytes = serde_json::to_vec_pretty(&metadata)
+            .map_err(|e| format!("Failed to serialize updated session metadata: {e}"))?;
+        atomic_write(&meta_path, &json_bytes)?;
+
+        return Ok(metadata);
+    }
+
+    Err(format!("Session not found: {session_id}"))
+}
+
 pub fn save_session_mp3(
     sessions_dir: &Path,
     session_id: &str,
@@ -477,5 +529,53 @@ mod tests {
         let missing_err =
             save_session_mp3(&sessions_dir, "nonexistent-id", "mix.mp3", &mix_b64).unwrap_err();
         assert!(missing_err.contains("Session not found"));
+    }
+
+    #[test]
+    fn update_session_mix_settings_updates_metadata_without_rewriting_mix_wav() {
+        let dir = tempdir().unwrap();
+        let cache_dir = dir.path().join("cache");
+        let sessions_dir = dir.path().join("sessions");
+
+        let cached_tts = write_cache(&cache_dir, "mixmeta", "mp3", b"ORIG_MP3").unwrap();
+        let session = save_session(&sessions_dir, sample_payload("BM Konuşması", &cached_tts)).unwrap();
+
+        let updated = update_session_mix_settings(
+            &sessions_dir,
+            &session.id,
+            0.22,
+            1.15,
+            85,
+            false,
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(updated.id, session.id);
+        assert_eq!(updated.original_gain, 0.22);
+        assert_eq!(updated.translation_gain, 1.15);
+        assert_eq!(updated.sync_offset_ms, 85);
+        assert!(!updated.normalize);
+        assert!(updated.stereo_split);
+        assert_eq!(fs::read(&updated.mix_audio_path).unwrap(), b"MIX_WAV_DATA_V1");
+
+        let listed = list_sessions(&sessions_dir).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].original_gain, 0.22);
+        assert_eq!(listed[0].translation_gain, 1.15);
+        assert_eq!(listed[0].sync_offset_ms, 85);
+        assert!(!listed[0].normalize);
+        assert!(listed[0].stereo_split);
+
+        let missing_err =
+            update_session_mix_settings(&sessions_dir, "missing-id", 0.3, 0.8, 0, true, false)
+                .unwrap_err();
+        assert!(missing_err.contains("Session not found"));
+
+        let missing_dir = dir.path().join("no-such-dir");
+        let missing_dir_err =
+            update_session_mix_settings(&missing_dir, &session.id, 0.3, 0.8, 0, true, false)
+                .unwrap_err();
+        assert!(missing_dir_err.contains("Session not found"));
     }
 }

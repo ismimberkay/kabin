@@ -84,10 +84,10 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
 
   const shortcuts: ShortcutRow[] = [
     { keys: [modKey, "O"], description: "Kaynak metin dosyası yükle (.txt / .docx / .pdf)" },
-    { keys: [modKey, "↵"], description: "Konuşma sesini hazırla" },
-    { keys: [modKey, isApple ? "⇧" : "Shift", "↵"], description: "Hazır sesle pratiğe başla" },
+    { keys: [modKey, "Enter"], description: "Konuşma sesini önceden hazırla" },
+    { keys: [modKey, isApple ? "⇧" : "Shift", "Enter"], description: "Pratiğe başla (gerekirse sesi hazırlar)" },
     { keys: ["T"], description: "Pratik sırasında metni aç veya gizle" },
-    { keys: ["Space"], description: "Kaydı durdurup kaydet (Kabin) / Oynat-Duraklat (Miks)" },
+    { keys: ["Space"], description: "Konuşma bitince kaydı durdurup kaydet (Kabin) / Oynat-Duraklat (Miks)" },
     { keys: [modKey, ","], description: "Ayarlar penceresini aç" },
     { keys: [modKey, "S"], description: "Ayarları kaydet (Ayarlar açıkken)" },
     { keys: ["?"], description: "Kısayol penceresini aç" },

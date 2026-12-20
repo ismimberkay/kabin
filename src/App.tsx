@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Archive } from "lucide-react";
+import { AlertTriangle, Archive } from "lucide-react";
 import { listAudioInputDevices, MicMonitor } from "./audio/recorder";
 import { decodeAudioBytes } from "./audio/syncPlayer";
 import {
@@ -54,6 +54,11 @@ import type {
 
 type StudioStage = "setup" | "booth";
 
+type PendingNavigation =
+  | { type: "view"; view: AppViewMode }
+  | { type: "session"; session: SessionMetadata }
+  | { type: "retry"; session: SessionMetadata };
+
 interface PreparedAudioState {
   result: TtsResult;
   bytes: Uint8Array;
@@ -67,7 +72,7 @@ interface TtsDiagnostics {
 }
 
 const KEYLESS_POLISH_NOTICE =
-  "Anahtarsız temizlik yalnızca temel paragraf ve biçim düzenlemesi yapar; konuşmacı profiline uygun en iyi sonuç için 1 dakikada ücretsiz Gemini anahtarınızı girin.";
+  "Anahtarsız temizlik yalnızca temel paragraf ve biçim düzenlemesi yapar; konuşmacı profiline uygun en iyi sonuç için 1 dakikada ücretsiz Gemini anahtarını gir.";
 
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -194,8 +199,11 @@ export function App() {
   const [noiseSuppression, setNoiseSuppression] = useState(false);
 
   const [isPreparingTts, setIsPreparingTts] = useState(false);
+  const [isStartingPractice, setIsStartingPractice] = useState(false);
   const [prepareError, setPrepareError] = useState<string | null>(null);
   const [preparedAudio, setPreparedAudio] = useState<PreparedAudioState | null>(null);
+  const [hasUnsavedMix, setHasUnsavedMix] = useState(false);
+  const [pendingNavigation, setPendingNavigation] = useState<PendingNavigation | null>(null);
   const [lastTtsDiag, setLastTtsDiag] = useState<TtsDiagnostics | null>(null);
   const [lastRecordingDiagnostics, setLastRecordingDiagnostics] =
     useState<RecordingDiagnostics | null>(null);
@@ -566,13 +574,13 @@ export function App() {
     }
   }, []);
 
-  const handlePrepareSpeech = useCallback(async () => {
+  const handlePrepareSpeech = useCallback(async (): Promise<PreparedAudioState | null> => {
     if (sourceText.trim().length === 0) {
       setPrepareError("Önce seslendirilecek konuşma metnini gir veya bir dosya yükle.");
-      return;
+      return null;
     }
     if (isPreparingTts || isPolishing) {
-      return;
+      return null;
     }
 
     setIsPreparingTts(true);
@@ -611,11 +619,12 @@ export function App() {
       const bytes = await readBinaryFile(result.audioPath);
       const decoded = await decodeAudioBytes(bytes);
 
-      setPreparedAudio({
+      const nextPrepared: PreparedAudioState = {
         result,
         bytes,
         durationSec: decoded.duration,
-      });
+      };
+      setPreparedAudio(nextPrepared);
       setLastTtsDiag({
         engine: result.engineUsed,
         fromCache: result.fromCache,
@@ -629,9 +638,11 @@ export function App() {
       if (updatedCache) {
         setCacheStats(updatedCache);
       }
+      return nextPrepared;
     } catch (err) {
       setPrepareError(err instanceof Error ? err.message : "Konuşma sesi hazırlanamadı.");
       await refreshDailyUsage();
+      return null;
     } finally {
       setIsPreparingTts(false);
     }
@@ -653,9 +664,23 @@ export function App() {
   ]);
 
   const handleStartPractice = useCallback(async () => {
-    if (!preparedAudio || isPreparingTts) {
+    if (sourceText.trim().length === 0 || isPreparingTts || isPolishing) {
       return;
     }
+
+    let readyAudio = preparedAudio;
+    if (!readyAudio) {
+      setIsStartingPractice(true);
+      try {
+        readyAudio = await handlePrepareSpeech();
+      } finally {
+        setIsStartingPractice(false);
+      }
+      if (!readyAudio) {
+        return;
+      }
+    }
+
     loopbackRef.current = false;
     setIsLoopbackEnabled(false);
     const monitor = micMonitorRef.current;
@@ -667,7 +692,7 @@ export function App() {
     setIsMicMonitoring(false);
     setAppliedConstraints(null);
     setStudioStage("booth");
-  }, [isPreparingTts, preparedAudio]);
+  }, [handlePrepareSpeech, isPolishing, isPreparingTts, preparedAudio, sourceText]);
 
   const completeOnboarding = useCallback((openGeminiGuide: boolean) => {
     setIsWelcomeOpen(false);
@@ -718,7 +743,21 @@ export function App() {
     window.location.reload();
   }, []);
 
-  const anyModalOpen = isWelcomeOpen || isSettingsOpen || isShortcutsOpen;
+  const anyModalOpen = isWelcomeOpen || isSettingsOpen || isShortcutsOpen || pendingNavigation !== null;
+
+  useEffect(() => {
+    if (!pendingNavigation) {
+      return;
+    }
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setPendingNavigation(null);
+      }
+    };
+    window.addEventListener("keydown", handleEsc);
+    return () => window.removeEventListener("keydown", handleEsc);
+  }, [pendingNavigation]);
 
   useEffect(() => {
     const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
@@ -748,7 +787,7 @@ export function App() {
       if (isSetupVisible && hasCommandMod && event.key === "Enter") {
         event.preventDefault();
         if (event.shiftKey) {
-          if (preparedAudio && !isPreparingTts) {
+          if (sourceText.trim().length > 0 && !isPreparingTts && !isPolishing) {
             void handleStartPractice();
           }
         } else if (sourceText.trim().length > 0 && !isPreparingTts && !isPolishing) {
@@ -847,8 +886,49 @@ export function App() {
     setPreparedAudio(null);
   }, []);
 
+  const selectedSession = useMemo(
+    () => sessions.find((item) => item.id === selectedSessionId) ?? sessions[0] ?? null,
+    [sessions, selectedSessionId],
+  );
+
+  const applyNavigation = useCallback((nav: PendingNavigation) => {
+    setHasUnsavedMix(false);
+    setPendingNavigation(null);
+    if (nav.type === "view") {
+      setActiveView(nav.view);
+      if (nav.view === "studio") {
+        setStudioStage("setup");
+      }
+      return;
+    }
+    if (nav.type === "session") {
+      setSelectedSessionId(nav.session.id);
+      setActiveView("archive");
+      return;
+    }
+    const session = nav.session;
+    setSourceTitle(session.sourceTitle);
+    setSourceText(session.sourceText);
+    setLanguage(session.language === "tr-en" ? "tr-en" : "en-tr");
+    if (isValidSpeedLevel(session.speed)) {
+      setSpeed(session.speed);
+    }
+    setPreparedAudio(null);
+    setPrepareError(null);
+    setPrePolishText(null);
+    setInlineChanges([]);
+    setPolishFeedback(null);
+    setPolishError(null);
+    setStudioStage("setup");
+    setActiveView("studio");
+  }, []);
+
   const handleSelectSession = (session: SessionMetadata) => {
     if (isRecording) {
+      return;
+    }
+    if (activeView === "archive" && hasUnsavedMix && selectedSession?.id !== session.id) {
+      setPendingNavigation({ type: "session", session });
       return;
     }
     setSelectedSessionId(session.id);
@@ -869,24 +949,19 @@ export function App() {
   };
 
   const handleRetryWithSameText = (session: SessionMetadata) => {
-    setSourceTitle(session.sourceTitle);
-    setSourceText(session.sourceText);
-    setLanguage(session.language === "tr-en" ? "tr-en" : "en-tr");
-    if (isValidSpeedLevel(session.speed)) {
-      setSpeed(session.speed);
+    if (activeView === "archive" && hasUnsavedMix) {
+      setPendingNavigation({ type: "retry", session });
+      return;
     }
-    setPreparedAudio(null);
-    setPrepareError(null);
-    setPrePolishText(null);
-    setInlineChanges([]);
-    setPolishFeedback(null);
-    setPolishError(null);
-    setStudioStage("setup");
-    setActiveView("studio");
+    applyNavigation({ type: "retry", session });
   };
 
   const handleSelectView = (view: AppViewMode) => {
     if (isRecording) {
+      return;
+    }
+    if (activeView === "archive" && view !== "archive" && hasUnsavedMix) {
+      setPendingNavigation({ type: "view", view });
       return;
     }
     setActiveView(view);
@@ -894,11 +969,6 @@ export function App() {
       setStudioStage("setup");
     }
   };
-
-  const selectedSession = useMemo(
-    () => sessions.find((item) => item.id === selectedSessionId) ?? sessions[0] ?? null,
-    [sessions, selectedSessionId],
-  );
 
   const toneDisplayLabel = resolveToneDisplayLabel(tonePresetId, customTone);
   const preparedSummary = preparedAudio
@@ -939,49 +1009,66 @@ export function App() {
       <main className="studio-scrollbar min-w-0 flex-1 overflow-y-auto px-4 py-4 lg:px-6 lg:py-5">
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
           <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line-subtle pb-3">
-            <div className="flex items-baseline gap-2.5">
-              <h1 className="text-lg font-semibold tracking-tight text-ink-primary">
-                Simultane Pratik Stüdyosu
+            {activeStep === 1 ? (
+              <h1 className="text-base font-semibold tracking-tight text-ink-primary">
+                Simultane Çeviri Stüdyosu
               </h1>
-              <span className="hidden font-mono text-[11px] uppercase tracking-[0.14em] text-accent-amber sm:inline">
-                {activeStep === 1
-                  ? "Hazırlık Masası"
-                  : activeStep === 2
-                    ? "Canlı Kabin"
-                    : "Miks Konsolu"}
+            ) : (
+              <span className="text-sm font-medium tracking-tight text-ink-secondary">
+                Simultane Çeviri Stüdyosu
               </span>
-            </div>
+            )}
 
-            <nav aria-label="Çalışma akışı" className="flex items-center gap-1.5 font-mono text-[11px] text-ink-muted">
-              <span
-                className={`rounded border px-2 py-0.5 ${
+            <nav aria-label="Çalışma akışı" className="flex items-center gap-2 font-mono text-[11px] text-ink-muted">
+              <button
+                type="button"
+                disabled={isRecording}
+                aria-current={activeStep === 1 ? "step" : undefined}
+                onClick={() => handleSelectView("studio")}
+                className={`studio-btn inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 disabled:cursor-not-allowed disabled:opacity-50 ${
                   activeStep === 1
-                    ? "border-accent-amber-border bg-accent-amber-soft font-medium text-accent-amber"
-                    : "border-line-subtle bg-surface-card text-ink-muted"
+                    ? "font-semibold text-ink-primary"
+                    : "text-ink-muted hover:text-ink-primary"
                 }`}
               >
-                1 · Metin & Ses
+                {activeStep === 1 && (
+                  <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
+                )}
+                <span>1 · Metin & Ses</span>
+              </button>
+              <span aria-hidden="true" className="text-line-strong">
+                →
               </span>
-              <span aria-hidden="true">→</span>
               <span
-                className={`rounded border px-2 py-0.5 ${
-                  activeStep === 2
-                    ? "border-accent-amber-border bg-accent-amber-soft font-medium text-accent-amber"
-                    : "border-line-subtle bg-surface-card text-ink-muted"
+                aria-current={activeStep === 2 ? "step" : undefined}
+                className={`inline-flex items-center gap-1.5 px-1 py-0.5 ${
+                  activeStep === 2 ? "font-semibold text-accent-amber" : "text-ink-muted"
                 }`}
               >
-                2 · Canlı Kabin
+                {activeStep === 2 && (
+                  <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
+                )}
+                <span>2 · Canlı Kabin</span>
               </span>
-              <span aria-hidden="true">→</span>
-              <span
-                className={`rounded border px-2 py-0.5 ${
+              <span aria-hidden="true" className="text-line-strong">
+                →
+              </span>
+              <button
+                type="button"
+                disabled={isRecording}
+                aria-current={activeStep === 3 ? "step" : undefined}
+                onClick={() => handleSelectView("archive")}
+                className={`studio-btn inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 disabled:cursor-not-allowed disabled:opacity-50 ${
                   activeStep === 3
-                    ? "border-accent-amber-border bg-accent-amber-soft font-medium text-accent-amber"
-                    : "border-line-subtle bg-surface-card text-ink-muted"
+                    ? "font-semibold text-ink-primary"
+                    : "text-ink-muted hover:text-ink-primary"
                 }`}
               >
-                3 · Miks
-              </span>
+                {activeStep === 3 && (
+                  <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
+                )}
+                <span>3 · Miks</span>
+              </button>
             </nav>
           </header>
 
@@ -1012,6 +1099,7 @@ export function App() {
                     setIsSettingsOpen(true);
                   }}
                   isPreparingTts={isPreparingTts}
+                  isStartingPractice={isStartingPractice}
                   prepareError={prepareError}
                   preparedSummary={preparedSummary}
                   filePickerTriggerRef={filePickerTriggerRef}
@@ -1114,6 +1202,7 @@ export function App() {
                   isModalOpen={anyModalOpen}
                   onSessionUpdated={handleSessionUpdated}
                   onRetryWithSameText={handleRetryWithSameText}
+                  onUnsavedChange={setHasUnsavedMix}
                 />
               ) : (
                 <div className="mx-auto flex min-h-[65dvh] max-w-lg flex-col items-center justify-center gap-4 text-center">
@@ -1121,9 +1210,9 @@ export function App() {
                     <Archive className="h-6 w-6" aria-hidden="true" />
                   </span>
                   <div className="space-y-1.5">
-                    <h2 className="text-lg font-semibold text-ink-primary">
+                    <h1 className="text-lg font-semibold text-ink-primary">
                       Miks Arşivin Henüz Boş
-                    </h2>
+                    </h1>
                     <p className="text-sm leading-relaxed text-ink-secondary">
                       Stüdyo görünümünde ilk simultane pratiğini tamamladığında temiz kaydın ve simülasyon miksin burada açılacak.
                     </p>
@@ -1131,7 +1220,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => handleSelectView("studio")}
-                    className="studio-btn mt-1 rounded-xl bg-accent-amber px-5 py-2.5 text-sm font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
+                    className="studio-btn mt-1 rounded-[10px] bg-accent-amber px-5 py-2.5 text-sm font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
                   >
                     Stüdyoya Geç
                   </button>
@@ -1163,6 +1252,53 @@ export function App() {
         isOpen={isShortcutsOpen}
         onClose={handleCloseShortcuts}
       />
+
+      {pendingNavigation && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "var(--color-surface-overlay)" }}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="unsaved-mix-dialog-title"
+          onClick={() => setPendingNavigation(null)}
+        >
+          <div
+            className="w-full max-w-md space-y-4 border border-line-default bg-surface-card p-5"
+            style={{ borderRadius: "var(--radius-panel)", boxShadow: "var(--shadow-modal)" }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-accent-amber-border bg-accent-amber-soft text-accent-amber">
+                <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+              </span>
+              <div className="space-y-1">
+                <h2 id="unsaved-mix-dialog-title" className="text-sm font-semibold text-ink-primary">
+                  Kaydedilmemiş miks değişiklikleri var
+                </h2>
+                <p className="text-xs leading-relaxed text-ink-secondary">
+                  Miks ayarlarında yaptığın değişiklikleri henüz kaydetmedin. Çıkarsan bu ayarlar kaybolacak.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingNavigation(null)}
+                className="studio-btn rounded-[10px] border border-line-default bg-surface-raised px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-strong"
+              >
+                Kal ve Düzenle
+              </button>
+              <button
+                type="button"
+                onClick={() => applyNavigation(pendingNavigation)}
+                className="studio-btn rounded-[10px] border border-studio-crimson-border bg-studio-crimson-fill px-3.5 py-2 text-xs font-semibold text-ink-primary hover:bg-studio-crimson-fill-hover"
+              >
+                Kaydetmeden Çık
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {import.meta.env.DEV && (
         <DevToolsPanel

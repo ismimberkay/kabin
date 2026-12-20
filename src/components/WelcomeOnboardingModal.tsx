@@ -159,18 +159,18 @@ export function WelcomeOnboardingModal({
               onKeyDown={handleRadioKeyDown}
               className={`studio-btn flex flex-col gap-2.5 rounded-xl border p-3.5 text-left ${
                 selectedChoice === "gemini"
-                  ? "border-accent-amber bg-accent-amber-soft"
-                  : "border-line-subtle bg-surface-input hover:border-line-default hover:bg-surface-raised"
+                  ? "border-line-strong bg-surface-raised"
+                  : "border-line-subtle bg-surface-input hover:border-line-default hover:bg-surface-raised/60"
               }`}
             >
               <div className="flex w-full items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
                   <Sparkles className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-                  <span translate="no">Gemini TTS</span>
+                  <span>Gemini Seslendirme</span>
                 </span>
                 <div className="flex items-center gap-1.5">
-                  <span className="rounded bg-surface-card px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-amber">
-                    ÖNERİLEN
+                  <span className="rounded bg-accent-amber-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-amber">
+                    Önerilen
                   </span>
                   <span
                     aria-hidden="true"
@@ -210,18 +210,18 @@ export function WelcomeOnboardingModal({
               onKeyDown={handleRadioKeyDown}
               className={`studio-btn flex flex-col gap-2.5 rounded-xl border p-3.5 text-left ${
                 selectedChoice === "edge"
-                  ? "border-accent-amber bg-accent-amber-soft"
-                  : "border-line-subtle bg-surface-input hover:border-line-default hover:bg-surface-raised"
+                  ? "border-line-strong bg-surface-raised"
+                  : "border-line-subtle bg-surface-input hover:border-line-default hover:bg-surface-raised/60"
               }`}
             >
               <div className="flex w-full items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
                   <Volume2 className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
-                  <span translate="no">Edge TTS</span>
+                  <span>Edge Seslendirme</span>
                 </span>
                 <div className="flex items-center gap-1.5">
-                  <span className="rounded bg-surface-raised px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-secondary">
-                    ANAHTARSIZ
+                  <span className="rounded bg-surface-card px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-secondary">
+                    Hesap Gerekmez
                   </span>
                   <span
                     aria-hidden="true"
@@ -255,18 +255,22 @@ export function WelcomeOnboardingModal({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle px-5 py-4">
-          <span className="text-[11px] text-ink-muted">
-            {selectedChoice === "gemini"
-              ? "Seçili: Gemini TTS (1 dk kurulum rehberi açılır)"
-              : "Seçili: Edge TTS (hemen stüdyoya geçilir)"}
-          </span>
+          <button
+            type="button"
+            onClick={onContinueWithEdge}
+            className="studio-btn rounded-lg px-2 py-1.5 text-xs font-medium text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
+          >
+            Şimdilik hesapsız devam et
+          </button>
 
           <button
             type="button"
             onClick={handleConfirm}
-            className="studio-btn inline-flex items-center justify-center gap-2 rounded-lg bg-accent-amber px-4 py-2.5 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
+            className="studio-btn inline-flex items-center justify-center gap-2 rounded-[10px] bg-accent-amber px-4 py-2.5 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
           >
-            <span>Onayla ve Devam Et</span>
+            <span>
+              {selectedChoice === "gemini" ? "Gemini Kurulumuna Geç" : "Edge ile Başla"}
+            </span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>

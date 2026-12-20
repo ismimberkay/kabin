@@ -14,6 +14,7 @@ function assertInvariants(text: string, changes: TextDiffChange[]): void {
     expect(c.end).toBeGreaterThan(c.start);
     expect(text.slice(c.start, c.end)).toBe(c.revised);
     expect(c.original).not.toBe(c.revised);
+    expect(c.original.trim().length > 0 || c.revised.trim().length > 0).toBe(true);
     if (i > 0) {
       expect(c.start).toBeGreaterThanOrEqual(changes[i - 1].end);
     }
@@ -167,6 +168,79 @@ describe("computeInlineTextChanges", () => {
     ]);
     assertInvariants(revised, changes);
   });
+
+  it("emits zero hunks when only collapsing extra spaces, tabs, or line breaks", () => {
+    expect(
+      computeInlineTextChanges(
+        "Sayın   Başkan,\n\n\nbugün    burada   toplandık.",
+        "Sayın Başkan,\n\nbugün burada toplandık."
+      )
+    ).toEqual([]);
+    expect(
+      computeInlineTextChanges(
+        "First line\nwrapped mid-sentence   with   spaces.\t\tNext sentence.",
+        "First line wrapped mid-sentence with spaces. Next sentence."
+      )
+    ).toEqual([]);
+    expect(
+      computeInlineTextChanges(
+        "Space before comma , and missing space,after comma.",
+        "Space before comma, and missing space, after comma."
+      )
+    ).toEqual([]);
+  });
+
+  it("skips whitespace slivers while emitting crisp clickable hunks for real edits and deleted page numbers", () => {
+    const original =
+      "Delegates   gathered   today.\n\nPage 12\n\nThey   discuss   policy   and  makes  progress";
+    const revised =
+      "Delegates gathered today.\n\nThey discuss policy and make progress.";
+    const changes = computeInlineTextChanges(original, revised);
+
+    expect(changes).toHaveLength(3);
+    assertInvariants(revised, changes);
+
+    for (const c of changes) {
+      expect(c.revised.trim().length).toBeGreaterThan(0);
+    }
+
+    expect(changes[0].original).toContain("Page 12");
+    expect(changes[1]).toMatchObject({ original: " makes ", revised: "make" });
+    expect(changes[2]).toMatchObject({ original: "", revised: "." });
+
+    const revertedPage = revertInlineTextChange(revised, changes, changes[0].id);
+    expect(revertedPage.text).toContain("Page 12");
+    expect(revertedPage.changes).toHaveLength(2);
+    assertInvariants(revertedPage.text, revertedPage.changes);
+
+    const revertedWord = revertInlineTextChange(
+      revertedPage.text,
+      revertedPage.changes,
+      revertedPage.changes[0].id
+    );
+    expect(revertedWord.text).toContain("and  makes  progress");
+    expect(revertedWord.changes).toHaveLength(1);
+    assertInvariants(revertedWord.text, revertedWord.changes);
+
+    const revertedPunct = revertInlineTextChange(
+      revertedWord.text,
+      revertedWord.changes,
+      revertedWord.changes[0].id
+    );
+    expect(revertedPunct.text.endsWith("progress")).toBe(true);
+    expect(revertedPunct.changes).toEqual([]);
+  });
+
+  it("anchors deleted page numbers between differing whitespace to a visible adjacent token", () => {
+    const original = "First paragraph.\nPage 4\nSecond paragraph.";
+    const revised = "First paragraph.\n\nSecond paragraph.";
+    const changes = computeInlineTextChanges(original, revised);
+
+    expect(changes).toHaveLength(1);
+    assertInvariants(revised, changes);
+    expect(changes[0].revised.trim()).toBe("Second");
+    expect(revertInlineTextChange(revised, changes, changes[0].id).text).toBe(original);
+  });
 });
 
 describe("reconcileChangesAfterEdit", () => {
@@ -222,7 +296,7 @@ describe("reconcileChangesAfterEdit", () => {
     const messy = "hello   world\nthis is  broken";
     const cleaned = "Hello world, this is broken.";
     const messyChanges = computeInlineTextChanges(messy, cleaned);
-    expect(messyChanges.length).toBeGreaterThanOrEqual(3);
+    expect(messyChanges).toHaveLength(3);
     assertInvariants(cleaned, messyChanges);
 
     let text = cleaned;
@@ -233,7 +307,7 @@ describe("reconcileChangesAfterEdit", () => {
       remaining = next.changes;
       assertInvariants(text, remaining);
     }
-    expect(text).toBe(messy);
+    expect(text).toBe("hello   world\nthis is broken");
 
     const filler = Array.from({ length: 120 }, (_, i) => `sentence${i} stays unchanged here.`).join(" ");
     const longOriginal = `you is first. ${filler} they was last.`;

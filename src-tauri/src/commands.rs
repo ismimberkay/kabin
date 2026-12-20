@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
@@ -10,6 +11,17 @@ use crate::models::{
 };
 use crate::storage::{cache, sessions, settings, usage};
 use crate::tts::{self, TtsSynthError};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveMixSettingsPayload {
+    pub session_id: String,
+    pub original_gain: f32,
+    pub translation_gain: f32,
+    pub sync_offset_ms: i32,
+    pub normalize: bool,
+    pub stereo_split: bool,
+}
 
 fn resolve_app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
@@ -271,6 +283,46 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
 }
 
 #[tauri::command]
+pub async fn preview_voice(
+    app: AppHandle,
+    engine: String,
+    voice: String,
+    language: String,
+) -> Result<TtsResult, String> {
+    let normalized_engine = engine.trim().to_string();
+    if normalized_engine != "edge" {
+        let config_dir = resolve_app_data_dir(&app)?;
+        let app_settings = settings::load_settings(&config_dir);
+        if app_settings.gemini_api_key.trim().is_empty() {
+            return Err("Gemini seslerini önizlemek için önce API anahtarını gir.".to_string());
+        }
+    }
+
+    let sample_text = if language == "tr-en" {
+        "Günaydın, simultane çeviri kabinine hoş geldin."
+    } else {
+        "Good morning, welcome to the simultaneous interpreting booth."
+    };
+
+    let trimmed_voice = voice.trim();
+    let request = TtsRequest {
+        text: sample_text.to_string(),
+        language,
+        speed: "intermediate".to_string(),
+        tone: "diplomatic".to_string(),
+        engine: normalized_engine,
+        model: None,
+        voice: if trimmed_voice.is_empty() {
+            None
+        } else {
+            Some(trimmed_voice.to_string())
+        },
+    };
+
+    prepare_tts(app, request).await
+}
+
+#[tauri::command]
 pub fn read_binary_file(path: String) -> Result<tauri::ipc::Response, String> {
     let bytes = std::fs::read(&path).map_err(|e| format!("Ses dosyası okunamadı ({path}): {e}"))?;
     Ok(tauri::ipc::Response::new(bytes))
@@ -308,6 +360,25 @@ pub fn update_session_mix(
     let app_settings = settings::load_settings(&config_dir);
     let sessions_dir = resolve_sessions_dir(&app, &app_settings)?;
     sessions::update_session_mix(&sessions_dir, payload)
+}
+
+#[tauri::command]
+pub fn save_session_mix_settings(
+    app: AppHandle,
+    payload: SaveMixSettingsPayload,
+) -> Result<SessionMetadata, String> {
+    let config_dir = resolve_app_data_dir(&app)?;
+    let app_settings = settings::load_settings(&config_dir);
+    let sessions_dir = resolve_sessions_dir(&app, &app_settings)?;
+    sessions::update_session_mix_settings(
+        &sessions_dir,
+        &payload.session_id,
+        payload.original_gain,
+        payload.translation_gain,
+        payload.sync_offset_ms,
+        payload.normalize,
+        payload.stereo_split,
+    )
 }
 
 #[tauri::command]

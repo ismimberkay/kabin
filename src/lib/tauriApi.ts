@@ -47,6 +47,14 @@ export async function prepareTts(request: TtsRequest): Promise<TtsResult> {
   return invoke<TtsResult>("prepare_tts", { request });
 }
 
+export async function previewVoice(
+  engine: "gemini-lite" | "edge",
+  voice: string,
+  language: "en-tr" | "tr-en"
+): Promise<TtsResult> {
+  return invoke<TtsResult>("preview_voice", { engine, voice, language });
+}
+
 export async function readBinaryFile(path: string): Promise<Uint8Array> {
   const buffer = await invoke<ArrayBuffer>("read_binary_file", { path });
   return new Uint8Array(buffer);
@@ -66,6 +74,17 @@ export async function saveSession(payload: SaveSessionPayload): Promise<SessionM
 
 export async function updateSessionMix(payload: UpdateMixPayload): Promise<SessionMetadata> {
   return invoke<SessionMetadata>("update_session_mix", { payload });
+}
+
+export async function saveSessionMixSettings(payload: {
+  sessionId: string;
+  originalGain: number;
+  translationGain: number;
+  syncOffsetMs: number;
+  normalize: boolean;
+  stereoSplit: boolean;
+}): Promise<SessionMetadata> {
+  return invoke<SessionMetadata>("save_session_mix_settings", { payload });
 }
 
 export async function saveSessionMp3(

@@ -59,7 +59,7 @@ export function SessionArchive({
   return (
     <aside
       aria-label="Ana gezinme ve oturum arşivi"
-      className="flex h-full w-[244px] shrink-0 flex-col border-r border-line-subtle bg-surface-sidebar"
+      className="flex h-full w-[220px] shrink-0 flex-col border-r border-line-subtle bg-surface-sidebar xl:w-[244px]"
     >
       <div className="flex items-center justify-between border-b border-line-subtle px-4 py-3.5">
         <div className="flex items-center gap-2.5">
@@ -97,10 +97,10 @@ export function SessionArchive({
           disabled={isRecording}
           title={lockedTitle}
           onClick={() => onSelectView("studio")}
-          className={`studio-btn flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
+          className={`studio-btn flex w-full items-center justify-between rounded-[10px] border px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
             activeView === "studio"
-              ? "border border-accent-amber-border bg-accent-amber-soft text-ink-primary"
-              : "border border-transparent text-ink-secondary hover:bg-surface-card hover:text-ink-primary"
+              ? "border-line-strong bg-surface-raised text-ink-primary"
+              : "border-transparent text-ink-secondary hover:bg-surface-card hover:text-ink-primary"
           }`}
         >
           <span className="flex items-center gap-2">
@@ -110,13 +110,9 @@ export function SessionArchive({
             />
             Stüdyo
           </span>
-          <span
-            className={`font-mono text-[10px] ${
-              activeView === "studio" ? "text-ink-secondary" : "text-ink-muted"
-            }`}
-          >
-            Pratik
-          </span>
+          {activeView === "studio" && (
+            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
+          )}
         </button>
 
         <button
@@ -124,10 +120,10 @@ export function SessionArchive({
           disabled={isRecording}
           title={lockedTitle}
           onClick={() => onSelectView("archive")}
-          className={`studio-btn flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
+          className={`studio-btn flex w-full items-center justify-between rounded-[10px] border px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
             activeView === "archive"
-              ? "border border-accent-amber-border bg-accent-amber-soft text-ink-primary"
-              : "border border-transparent text-ink-secondary hover:bg-surface-card hover:text-ink-primary"
+              ? "border-line-strong bg-surface-raised text-ink-primary"
+              : "border-transparent text-ink-secondary hover:bg-surface-card hover:text-ink-primary"
           }`}
         >
           <span className="flex items-center gap-2">
@@ -137,20 +133,22 @@ export function SessionArchive({
             />
             Miks & Arşiv
           </span>
-          <span className="rounded bg-surface-raised px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-secondary">
-            {sessions.length}
+          <span className="inline-flex items-center gap-1.5">
+            {activeView === "archive" && (
+              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
+            )}
+            <span className="rounded bg-surface-card px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-secondary">
+              {sessions.length}
+            </span>
           </span>
         </button>
       </nav>
 
       <div className="flex min-h-0 flex-1 flex-col border-t border-line-subtle">
-        <div className="flex items-center justify-between px-4 pb-2 pt-3">
+        <div className="flex items-center px-4 pb-2 pt-3">
           <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
             <Archive className="h-3.5 w-3.5" aria-hidden="true" />
             Son Oturumlar
-          </span>
-          <span className="font-mono text-[11px] tabular-nums text-ink-muted">
-            {sessions.length} kayıt
           </span>
         </div>
 
@@ -171,9 +169,9 @@ export function SessionArchive({
                   disabled={isRecording}
                   title={lockedTitle}
                   onClick={() => onSelectSession(session)}
-                  className={`studio-btn group w-full rounded-lg border px-3 py-2 text-left disabled:cursor-not-allowed disabled:opacity-45 ${
+                  className={`studio-btn group w-full rounded-[10px] border px-3 py-2 text-left disabled:cursor-not-allowed disabled:opacity-45 ${
                     isSelected
-                      ? "border-accent-amber-border bg-accent-amber-soft"
+                      ? "border-line-strong border-l-2 border-l-accent-amber bg-surface-raised"
                       : "border-line-subtle bg-surface-card hover:border-line-default hover:bg-surface-raised"
                   }`}
                 >
@@ -214,7 +212,7 @@ export function SessionArchive({
           <div className="flex items-center justify-between rounded-lg border border-line-subtle bg-surface-input px-3 py-1.5 text-[11px] text-ink-muted">
             <span className="flex items-center gap-1.5">
               <HardDrive className="h-3 w-3" aria-hidden="true" />
-              TTS Önbelleği
+              Ses Önbelleği
             </span>
             <span className="font-mono tabular-nums text-ink-secondary">
               {formatCacheSize(cacheStats.totalBytes)}
