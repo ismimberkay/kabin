@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import type { MutableRefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { MutableRefObject, ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -16,8 +16,10 @@ import {
   Upload,
   Volume2,
   Wand2,
+  X,
   Zap,
 } from "lucide-react";
+import type { TextDiffChange } from "../audio/textDiff";
 import { pickSourceFile, readSourceFile } from "../lib/tauriApi";
 import { SPEED_PRESETS } from "../types/app";
 import type { SpeedLevel } from "../types/app";
@@ -32,6 +34,14 @@ export interface PreparedSummary {
 export interface PolishFeedback {
   mode: "gemini" | "local";
   notice: string | null;
+  unchanged?: boolean;
+}
+
+interface ActiveChangePopover {
+  changeId: string;
+  left: number;
+  top: number;
+  placement: "above" | "below";
 }
 
 export interface SourceInputPanelProps {
@@ -41,11 +51,14 @@ export interface SourceInputPanelProps {
   hasGeminiApiKey: boolean;
   onTitleChange: (title: string) => void;
   onTextChange: (text: string) => void;
+  onFileTextLoaded?: (text: string, title: string) => void;
   onLoadSampleSpeech: () => void;
   onPolishSpeech: () => void;
   isPolishing: boolean;
   canUndoPolish: boolean;
   onUndoPolish: () => void;
+  inlineChanges: TextDiffChange[];
+  onRevertSingleChange: (changeId: string) => void;
   polishFeedback: PolishFeedback | null;
   polishError: string | null;
   onPrepareSpeech: () => void;
@@ -100,11 +113,14 @@ export function SourceInputPanel({
   hasGeminiApiKey,
   onTitleChange,
   onTextChange,
+  onFileTextLoaded,
   onLoadSampleSpeech,
   onPolishSpeech,
   isPolishing,
   canUndoPolish,
   onUndoPolish,
+  inlineChanges,
+  onRevertSingleChange,
   polishFeedback,
   polishError,
   onPrepareSpeech,
@@ -118,6 +134,12 @@ export function SourceInputPanel({
 }: SourceInputPanelProps) {
   const [isLoadingFile, setIsLoadingFile] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [activePopover, setActivePopover] = useState<ActiveChangePopover | null>(null);
+
+  const editorWrapperRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
 
   const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
   const openShortcut = isApple ? "⌘O" : "Ctrl+O";
@@ -129,6 +151,162 @@ export function SourceInputPanel({
   const paragraphCount = countParagraphs(text);
   const canPrepare = text.trim().length > 0 && !isPreparingTts && !isPolishing && !disabled;
   const canPolish = text.trim().length > 0 && !isPolishing && !isPreparingTts && !disabled;
+
+  const activeChange = useMemo(
+    () =>
+      activePopover
+        ? inlineChanges.find((item) => item.id === activePopover.changeId) ?? null
+        : null,
+    [activePopover, inlineChanges],
+  );
+
+  useEffect(() => {
+    if (activePopover && !activeChange) {
+      setActivePopover(null);
+    }
+  }, [activeChange, activePopover]);
+
+  useEffect(() => {
+    if (!activePopover) {
+      return;
+    }
+
+    const handleWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setActivePopover(null);
+      }
+    };
+
+    const handleOutsideMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (
+        popoverRef.current?.contains(target) ||
+        editorWrapperRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setActivePopover(null);
+    };
+
+    window.addEventListener("keydown", handleWindowKeyDown);
+    window.addEventListener("mousedown", handleOutsideMouseDown);
+    return () => {
+      window.removeEventListener("keydown", handleWindowKeyDown);
+      window.removeEventListener("mousedown", handleOutsideMouseDown);
+    };
+  }, [activePopover]);
+
+  const syncBackdropScroll = useCallback(() => {
+    const textarea = textareaRef.current;
+    const backdrop = backdropRef.current;
+    if (textarea && backdrop) {
+      backdrop.scrollTop = textarea.scrollTop;
+      backdrop.scrollLeft = textarea.scrollLeft;
+    }
+  }, []);
+
+  const inspectCaretForChange = useCallback(() => {
+    const textarea = textareaRef.current;
+    const wrapper = editorWrapperRef.current;
+    const backdrop = backdropRef.current;
+    if (!textarea || !wrapper || !backdrop || inlineChanges.length === 0) {
+      setActivePopover(null);
+      return;
+    }
+
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    if (start !== end) {
+      setActivePopover(null);
+      return;
+    }
+
+    const matched = inlineChanges.find((item) => start >= item.start && start <= item.end);
+    if (!matched) {
+      setActivePopover(null);
+      return;
+    }
+
+    syncBackdropScroll();
+
+    const mark = Array.from(backdrop.querySelectorAll<HTMLElement>("mark[data-change-id]")).find(
+      (node) => node.dataset.changeId === matched.id,
+    );
+    if (!mark) {
+      setActivePopover(null);
+      return;
+    }
+
+    const wrapperRect = wrapper.getBoundingClientRect();
+    const markRect = mark.getBoundingClientRect();
+    const popoverWidth = 264;
+    const rawLeft = markRect.left - wrapperRect.left + markRect.width / 2 - popoverWidth / 2;
+    const maxLeft = Math.max(8, wrapperRect.width - popoverWidth - 8);
+    const clampedLeft = Math.max(8, Math.min(maxLeft, rawLeft));
+
+    const relativeTop = markRect.top - wrapperRect.top;
+    const relativeBottom = markRect.bottom - wrapperRect.top;
+    const placement: "above" | "below" = relativeTop >= 112 ? "above" : "below";
+
+    setActivePopover({
+      changeId: matched.id,
+      left: clampedLeft,
+      top: placement === "above" ? relativeTop - 8 : relativeBottom + 8,
+      placement,
+    });
+  }, [inlineChanges, syncBackdropScroll]);
+
+  const backdropNodes = useMemo<ReactNode[]>(() => {
+    if (inlineChanges.length === 0) {
+      return [];
+    }
+
+    const nodes: ReactNode[] = [];
+    let cursor = 0;
+
+    for (const change of inlineChanges) {
+      if (change.start < cursor || change.end > text.length || change.end <= change.start) {
+        continue;
+      }
+      if (change.start > cursor) {
+        nodes.push(
+          <span key={`plain-${cursor}`} className="text-transparent">
+            {text.slice(cursor, change.start)}
+          </span>,
+        );
+      }
+      const isSelected = activePopover?.changeId === change.id;
+      nodes.push(
+        <mark
+          key={change.id}
+          data-change-id={change.id}
+          className={isSelected ? "studio-diff-mark-active" : "studio-diff-mark"}
+        >
+          {text.slice(change.start, change.end)}
+        </mark>,
+      );
+      cursor = change.end;
+    }
+
+    if (cursor < text.length) {
+      nodes.push(
+        <span key={`plain-tail-${cursor}`} className="text-transparent">
+          {text.slice(cursor)}
+        </span>,
+      );
+    }
+
+    if (text.endsWith("\n")) {
+      nodes.push(
+        <span key="trailing-newline-spacer" className="text-transparent">
+          {" "}
+        </span>,
+      );
+    }
+
+    return nodes;
+  }, [activePopover?.changeId, inlineChanges, text]);
 
   const handleLoadFile = useCallback(async () => {
     if (disabled || isLoadingFile) {
@@ -142,16 +320,21 @@ export function SourceInputPanel({
         return;
       }
       const doc = await readSourceFile(path);
-      onTextChange(doc.text);
-      if (doc.title.trim()) {
-        onTitleChange(doc.title.trim());
+      setActivePopover(null);
+      if (onFileTextLoaded) {
+        onFileTextLoaded(doc.text, doc.title.trim());
+      } else {
+        onTextChange(doc.text);
+        if (doc.title.trim()) {
+          onTitleChange(doc.title.trim());
+        }
       }
     } catch (err) {
       setFileError(err instanceof Error ? err.message : "Dosya okunamadı.");
     } finally {
       setIsLoadingFile(false);
     }
-  }, [disabled, isLoadingFile, onTextChange, onTitleChange]);
+  }, [disabled, isLoadingFile, onFileTextLoaded, onTextChange, onTitleChange]);
 
   useEffect(() => {
     if (!filePickerTriggerRef) {
@@ -166,7 +349,7 @@ export function SourceInputPanel({
   }, [filePickerTriggerRef, handleLoadFile]);
 
   return (
-    <section className="studio-card flex flex-col overflow-hidden" aria-labelledby="source-panel-heading">
+    <section className="studio-card flex flex-col overflow-visible" aria-labelledby="source-panel-heading">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle px-4 py-3">
         <div className="flex items-center gap-2.5">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-amber-soft text-accent-amber">
@@ -187,6 +370,7 @@ export function SourceInputPanel({
             type="button"
             onClick={() => {
               setFileError(null);
+              setActivePopover(null);
               onLoadSampleSpeech();
             }}
             disabled={disabled || isPolishing}
@@ -198,7 +382,10 @@ export function SourceInputPanel({
 
           <button
             type="button"
-            onClick={onPolishSpeech}
+            onClick={() => {
+              setActivePopover(null);
+              onPolishSpeech();
+            }}
             disabled={!canPolish}
             className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1.5 text-xs font-medium text-accent-amber hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-45"
           >
@@ -213,7 +400,10 @@ export function SourceInputPanel({
           {canUndoPolish && (
             <button
               type="button"
-              onClick={onUndoPolish}
+              onClick={() => {
+                setActivePopover(null);
+                onUndoPolish();
+              }}
               disabled={disabled || isPolishing}
               className="studio-btn inline-flex items-center gap-1 rounded-lg border border-line-default bg-surface-raised px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:border-line-strong disabled:opacity-50"
             >
@@ -237,6 +427,7 @@ export function SourceInputPanel({
             <button
               type="button"
               onClick={() => {
+                setActivePopover(null);
                 onTextChange("");
                 onTitleChange("");
                 setFileError(null);
@@ -273,19 +464,36 @@ export function SourceInputPanel({
           </div>
         )}
 
-        {polishFeedback?.mode === "gemini" && (
+        {polishFeedback?.unchanged && (
+          <div
+            role="status"
+            className="flex items-center gap-1.5 rounded-lg border border-line-subtle bg-surface-input px-3 py-2 text-xs text-ink-secondary"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-studio-emerald" aria-hidden="true" />
+            <span>Metin zaten temiz, değişiklik yapılmadı.</span>
+          </div>
+        )}
+
+        {polishFeedback && !polishFeedback.unchanged && polishFeedback.mode === "gemini" && (
           <div
             role="status"
             className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-studio-emerald-border bg-studio-emerald-soft px-3 py-2 text-xs text-ink-primary"
           >
             <span className="inline-flex items-center gap-1.5">
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-studio-emerald" aria-hidden="true" />
-              <span>Konuşmacı profiline göre düzenlendi — beğenmezsen tek tıkla geri alabilirsin.</span>
+              <span>
+                {inlineChanges.length > 0
+                  ? `${inlineChanges.length} düzeltme vurgulandı — tekil geri almak için vurgulu kelimeye tıkla.`
+                  : "Metin gözden geçirildi — beğenmezsen tek tıkla geri alabilirsin."}
+              </span>
             </span>
             {canUndoPolish && (
               <button
                 type="button"
-                onClick={onUndoPolish}
+                onClick={() => {
+                  setActivePopover(null);
+                  onUndoPolish();
+                }}
                 className="studio-btn inline-flex items-center gap-1 rounded border border-studio-emerald-border bg-surface-card px-2 py-0.5 text-[11px] font-semibold text-studio-emerald hover:bg-surface-raised"
               >
                 <Undo2 className="h-3 w-3" aria-hidden="true" />
@@ -295,7 +503,7 @@ export function SourceInputPanel({
           </div>
         )}
 
-        {polishFeedback?.mode === "local" && (
+        {polishFeedback && !polishFeedback.unchanged && polishFeedback.mode === "local" && (
           <div
             role="status"
             className="space-y-1.5 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-3 py-2 text-xs text-ink-primary"
@@ -305,6 +513,9 @@ export function SourceInputPanel({
               <span className="leading-relaxed">
                 {polishFeedback.notice ||
                   "Anahtarsız temizlik yalnızca temel paragraf ve biçim düzenlemesi yapar; konuşmacı profiline uygun en iyi sonuç için 1 dakikada ücretsiz Gemini anahtarınızı girin."}
+                {inlineChanges.length > 0
+                  ? ` (${inlineChanges.length} değişiklik vurgulandı — tekil geri almak için kelimeye tıkla.)`
+                  : ""}
               </span>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 pl-5">
@@ -319,7 +530,10 @@ export function SourceInputPanel({
               {canUndoPolish && (
                 <button
                   type="button"
-                  onClick={onUndoPolish}
+                  onClick={() => {
+                    setActivePopover(null);
+                    onUndoPolish();
+                  }}
                   className="studio-btn inline-flex items-center gap-1 rounded border border-accent-amber-border bg-surface-card px-2 py-0.5 text-[11px] font-semibold text-ink-primary hover:bg-surface-raised"
                 >
                   <Undo2 className="h-3 w-3 text-accent-amber" aria-hidden="true" />
@@ -345,19 +559,108 @@ export function SourceInputPanel({
           />
         </div>
 
-        <div>
+        <div ref={editorWrapperRef} className="studio-diff-editor relative">
           <label htmlFor="source-text-input" className="sr-only">
             Seslendirilecek konuşma metni
           </label>
+
+          {inlineChanges.length > 0 && (
+            <div
+              ref={backdropRef}
+              aria-hidden="true"
+              className="studio-diff-layer studio-scrollbar pointer-events-none absolute inset-0 overflow-y-auto overflow-x-hidden select-none"
+            >
+              {backdropNodes}
+            </div>
+          )}
+
           <textarea
+            ref={textareaRef}
             id="source-text-input"
             value={text}
-            onChange={(event) => onTextChange(event.target.value)}
+            onChange={(event) => {
+              setActivePopover(null);
+              onTextChange(event.target.value);
+            }}
+            onScroll={() => {
+              syncBackdropScroll();
+              if (activePopover) {
+                setActivePopover(null);
+              }
+            }}
+            onClick={inspectCaretForChange}
+            onKeyUp={(event) => {
+              if (
+                event.key === "ArrowLeft" ||
+                event.key === "ArrowRight" ||
+                event.key === "ArrowUp" ||
+                event.key === "ArrowDown"
+              ) {
+                inspectCaretForChange();
+              }
+            }}
             disabled={disabled}
             rows={10}
             placeholder="Konuşma metnini buraya yapıştır… Paragrafları boş satırla ayırman pratik sırasında aktif paragraf takibini kolaylaştırır."
-            className="studio-input studio-scrollbar h-[228px] min-h-[196px] w-full resize-y px-3.5 py-3 font-serif text-[16px] leading-[1.7] text-ink-primary placeholder:font-sans placeholder:text-sm placeholder:text-ink-muted disabled:opacity-60 xl:h-[304px]"
+            className="studio-diff-layer studio-scrollbar relative z-10 block h-[228px] min-h-[196px] w-full resize-y border-0 bg-transparent text-ink-primary outline-none placeholder:font-sans placeholder:text-sm placeholder:text-ink-muted disabled:opacity-60 xl:h-[304px]"
           />
+
+          {activePopover && activeChange && (
+            <div
+              ref={popoverRef}
+              role="dialog"
+              aria-label="Değişiklik önizlemesi ve geri alma"
+              className="studio-tooltip-panel absolute z-30 w-[264px] rounded-lg border border-accent-amber-border bg-surface-card p-3 text-xs"
+              style={{
+                left: `${activePopover.left}px`,
+                top: `${activePopover.top}px`,
+                transform: activePopover.placement === "above" ? "translateY(-100%)" : "none",
+              }}
+            >
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-accent-amber">
+                  Düzenleme Önizlemesi
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActivePopover(null)}
+                  aria-label="Önizlemeyi kapat"
+                  className="studio-btn flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="space-y-1.5 rounded-md border border-line-subtle bg-surface-input p-2">
+                <div className="flex items-start gap-1.5">
+                  <span className="shrink-0 font-medium text-ink-muted">Eskisi:</span>
+                  <span className="break-words font-serif text-[13px] text-ink-secondary line-through">
+                    {activeChange.original || "(yok)"}
+                  </span>
+                </div>
+                <div className="flex items-start gap-1.5">
+                  <span className="shrink-0 font-medium text-ink-muted">Yenisi:</span>
+                  <span className="break-words font-serif text-[13px] font-medium text-ink-primary">
+                    {activeChange.revised || "(kaldırıldı)"}
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-2.5 flex items-center justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRevertSingleChange(activeChange.id);
+                    setActivePopover(null);
+                  }}
+                  className="studio-btn inline-flex items-center gap-1.5 rounded-md border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-[11px] font-semibold text-accent-amber hover:bg-surface-raised"
+                >
+                  <Undo2 className="h-3 w-3" aria-hidden="true" />
+                  <span>Geri Al (Undo)</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
@@ -381,7 +684,7 @@ export function SourceInputPanel({
       </div>
 
       <div
-        className="space-y-2.5 border-t border-line-subtle bg-surface-input px-4 py-3"
+        className="space-y-2.5 rounded-b-[var(--radius-panel)] border-t border-line-subtle bg-surface-input px-4 py-3"
         aria-label="Sesi hazırlama ve pratiği başlatma"
       >
         {prepareError && (

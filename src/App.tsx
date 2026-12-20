@@ -2,6 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Archive } from "lucide-react";
 import { listAudioInputDevices, MicMonitor } from "./audio/recorder";
 import { decodeAudioBytes } from "./audio/syncPlayer";
+import {
+  computeInlineTextChanges,
+  reconcileChangesAfterEdit,
+  revertInlineTextChange,
+} from "./audio/textDiff";
+import type { TextDiffChange } from "./audio/textDiff";
 import type { AppliedMicConstraints, MicOptions, VuLevels } from "./audio/types";
 import { DevToolsPanel } from "./components/DevToolsPanel";
 import { MixStudio } from "./components/MixStudio";
@@ -110,7 +116,7 @@ function polishSpeechBrowserFallback(raw: string): string {
   }
 
   return paragraphs
-    .map((p) => p.replace(/[ \t]{2,}/g, " ").trim())
+    .map((p) => p.replace(/[ \t]{2,}/g, " ").replace(/\s+([,.;:!?])/g, "$1").trim())
     .filter(Boolean)
     .join("\n\n");
 }
@@ -169,6 +175,7 @@ export function App() {
 
   const [isPolishing, setIsPolishing] = useState(false);
   const [prePolishText, setPrePolishText] = useState<string | null>(null);
+  const [inlineChanges, setInlineChanges] = useState<TextDiffChange[]>([]);
   const [polishFeedback, setPolishFeedback] = useState<PolishFeedback | null>(null);
   const [polishError, setPolishError] = useState<string | null>(null);
 
@@ -196,8 +203,12 @@ export function App() {
   const micMonitorRef = useRef<MicMonitor | null>(null);
   const loopbackRef = useRef<boolean>(false);
   const filePickerTriggerRef = useRef<(() => void) | null>(null);
+  const sourceTextRef = useRef<string>(sourceText);
+  sourceTextRef.current = sourceText;
   const sourceTitleRef = useRef<string>(sourceTitle);
   sourceTitleRef.current = sourceTitle;
+  const inlineChangesRef = useRef<TextDiffChange[]>(inlineChanges);
+  inlineChangesRef.current = inlineChanges;
 
   const refreshDailyUsage = useCallback(async () => {
     if (!isTauriRuntime()) {
@@ -387,13 +398,58 @@ export function App() {
     setPrepareError(null);
   }, [sourceText, language, speed, tonePresetId, customTone, engine]);
 
+  const triggerAutoTitleIfBlank = useCallback(
+    (textForTitle: string, dir: LanguageDirection) => {
+      if (
+        sourceTitleRef.current.trim().length > 0 ||
+        settings.geminiApiKey.trim().length === 0 ||
+        !isTauriRuntime()
+      ) {
+        return;
+      }
+
+      void generateSpeechTitle(textForTitle, dir)
+        .then((generated) => {
+          if (
+            generated &&
+            generated.trim().length > 0 &&
+            sourceTitleRef.current.trim().length === 0
+          ) {
+            setSourceTitle(generated.trim());
+          }
+          void refreshDailyUsage();
+        })
+        .catch(() => null);
+    },
+    [refreshDailyUsage, settings.geminiApiKey],
+  );
+
   const handleSourceTextChange = useCallback((nextText: string) => {
+    const prevText = sourceTextRef.current;
     setSourceText(nextText);
     if (nextText.trim().length === 0) {
       setPrePolishText(null);
+      setInlineChanges([]);
       setPolishFeedback(null);
       setPolishError(null);
+      return;
     }
+    const prevChanges = inlineChangesRef.current;
+    if (prevChanges.length > 0) {
+      const reconciled = reconcileChangesAfterEdit(prevText, nextText, prevChanges);
+      setInlineChanges(reconciled);
+    }
+  }, []);
+
+  const handleFileTextLoaded = useCallback((loadedText: string, loadedTitle: string) => {
+    setSourceText(loadedText);
+    if (loadedTitle.length > 0) {
+      setSourceTitle(loadedTitle);
+    }
+    setPrePolishText(null);
+    setInlineChanges([]);
+    setPolishFeedback(null);
+    setPolishError(null);
   }, []);
 
   const handleLoadSampleSpeech = useCallback(() => {
@@ -404,6 +460,7 @@ export function App() {
     setTonePresetId(SAMPLE_SPEECH.tonePresetId);
     setCustomTone("");
     setPrePolishText(null);
+    setInlineChanges([]);
     setPolishFeedback(null);
     setPolishError(null);
   }, []);
@@ -417,6 +474,7 @@ export function App() {
     setTonePresetId(sample.tonePresetId);
     setCustomTone("");
     setPrePolishText(null);
+    setInlineChanges([]);
     setPolishFeedback(null);
     setPolishError(null);
     if (!isRecording) {
@@ -434,14 +492,19 @@ export function App() {
     setIsPolishing(true);
     setPolishError(null);
 
+    triggerAutoTitleIfBlank(originalSnapshot.trim(), language);
+
     try {
       if (!isTauriRuntime()) {
         const cleaned = polishSpeechBrowserFallback(originalSnapshot);
-        setPrePolishText(originalSnapshot);
+        const changes = computeInlineTextChanges(originalSnapshot, cleaned);
+        setPrePolishText(changes.length > 0 ? originalSnapshot : null);
         setSourceText(cleaned);
+        setInlineChanges(changes);
         setPolishFeedback({
           mode: "local",
           notice: KEYLESS_POLISH_NOTICE,
+          unchanged: changes.length === 0,
         });
         return;
       }
@@ -452,11 +515,14 @@ export function App() {
         tone: resolveToneRequestKey(tonePresetId, customTone),
       });
 
-      setPrePolishText(originalSnapshot);
+      const changes = computeInlineTextChanges(originalSnapshot, result.text);
+      setPrePolishText(changes.length > 0 ? originalSnapshot : null);
       setSourceText(result.text);
+      setInlineChanges(changes);
       setPolishFeedback({
         mode: result.mode,
         notice: result.notice,
+        unchanged: changes.length === 0,
       });
       await refreshDailyUsage();
     } catch (err) {
@@ -472,6 +538,7 @@ export function App() {
     refreshDailyUsage,
     sourceText,
     tonePresetId,
+    triggerAutoTitleIfBlank,
   ]);
 
   const handleUndoPolish = useCallback(() => {
@@ -480,9 +547,24 @@ export function App() {
     }
     setSourceText(prePolishText);
     setPrePolishText(null);
+    setInlineChanges([]);
     setPolishFeedback(null);
     setPolishError(null);
   }, [prePolishText]);
+
+  const handleRevertSingleChange = useCallback((changeId: string) => {
+    const reverted = revertInlineTextChange(
+      sourceTextRef.current,
+      inlineChangesRef.current,
+      changeId,
+    );
+    setSourceText(reverted.text);
+    setInlineChanges(reverted.changes);
+    if (reverted.changes.length === 0) {
+      setPrePolishText(null);
+      setPolishFeedback(null);
+    }
+  }, []);
 
   const handlePrepareSpeech = useCallback(async () => {
     if (sourceText.trim().length === 0) {
@@ -514,25 +596,7 @@ export function App() {
             : settings.defaultEdgeVoiceEn
           : settings.defaultGeminiVoice;
 
-      const shouldAutoTitle =
-        sourceTitleRef.current.trim().length === 0 &&
-        settings.geminiApiKey.trim().length > 0 &&
-        isTauriRuntime();
-
-      if (shouldAutoTitle) {
-        void generateSpeechTitle(sourceText.trim(), language)
-          .then((generated) => {
-            if (
-              generated &&
-              generated.trim().length > 0 &&
-              sourceTitleRef.current.trim().length === 0
-            ) {
-              setSourceTitle(generated.trim());
-            }
-            void refreshDailyUsage();
-          })
-          .catch(() => null);
-      }
+      triggerAutoTitleIfBlank(sourceText.trim(), language);
 
       const result = await prepareTts({
         text: sourceText.trim(),
@@ -582,10 +646,10 @@ export function App() {
     settings.defaultEdgeVoiceTr,
     settings.defaultGeminiModel,
     settings.defaultGeminiVoice,
-    settings.geminiApiKey,
     sourceText,
     speed,
     tonePresetId,
+    triggerAutoTitleIfBlank,
   ]);
 
   const handleStartPractice = useCallback(async () => {
@@ -814,6 +878,7 @@ export function App() {
     setPreparedAudio(null);
     setPrepareError(null);
     setPrePolishText(null);
+    setInlineChanges([]);
     setPolishFeedback(null);
     setPolishError(null);
     setStudioStage("setup");
@@ -930,11 +995,14 @@ export function App() {
                   hasGeminiApiKey={settings.geminiApiKey.trim().length > 0}
                   onTitleChange={setSourceTitle}
                   onTextChange={handleSourceTextChange}
+                  onFileTextLoaded={handleFileTextLoaded}
                   onLoadSampleSpeech={handleLoadSampleSpeech}
                   onPolishSpeech={() => void handlePolishSpeech()}
                   isPolishing={isPolishing}
                   canUndoPolish={prePolishText !== null}
                   onUndoPolish={handleUndoPolish}
+                  inlineChanges={inlineChanges}
+                  onRevertSingleChange={handleRevertSingleChange}
                   polishFeedback={polishFeedback}
                   polishError={polishError}
                   onPrepareSpeech={() => void handlePrepareSpeech()}

@@ -407,24 +407,28 @@ fn describe_profile(tone: &str) -> String {
 pub fn build_polish_system_instruction(language: &str, tone: &str) -> String {
     let language_rule = match language.trim().to_ascii_lowercase().as_str() {
         "tr-en" => {
-            "Keep the output strictly in natural Turkish (Türkçe). Never translate it into English or another language."
+            "Keep the output strictly in Turkish (Türkçe). Never translate it into English or another language."
         }
         _ => {
-            "Keep the output strictly in natural American English. Never translate it into Turkish or another language."
+            "Keep the output strictly in American English. Never translate it into Turkish or another language."
         }
     };
 
     let profile = describe_profile(tone);
 
     format!(
-        "You are preparing a clean, speakable source speech transcript for simultaneous interpreting practice.\n\
+        "You are a strict proofreader for a speech transcript.\n\
          {language_rule}\n\
-         Target speaker profile: {profile}.\n\
-         Rules:\n\
-         - Preserve all factual meaning, arguments, figures, dates, and proper nouns faithfully.\n\
-         - Remove copy-paste noise: broken hard line wraps, standalone page numbers, headers/footers, decorative dividers, stray citations, and web clutter.\n\
-         - Format into crisp, natural spoken paragraphs with smooth transitions suited to the target speaker profile.\n\
-         - Return ONLY the cleaned speech text itself. Do NOT add titles, markdown fences, bullet explanations, introductions, or commentary."
+         Reference pacing profile (paragraph and punctuation cleanliness only): {profile}.\n\
+         Strict proofread-only rules:\n\
+         1. NEVER rewrite, paraphrase, lengthen, summarize, add new sentences or ideas, or substitute valid words with synonyms. Keep the author's exact words and length.\n\
+         2. ONLY fix:\n\
+            - Clear grammar mistakes (for example, \"you is my love\" -> \"you are my love\", subject-verb agreement, wrong tense, or missing/wrong articles),\n\
+            - Spelling and typo mistakes,\n\
+            - Missing or broken punctuation and capitalization,\n\
+            - Broken PDF or copy-paste line wraps, standalone page numbers, decorative dividers, and clean paragraph breaks lightly guided by the pacing profile above (NEVER change vocabulary or add/remove ideas).\n\
+         3. If the input text already has no grammar, spelling, punctuation, or formatting errors, return it VERBATIM unchanged.\n\
+         4. Return ONLY the corrected text itself with zero markdown fences, headers, titles, introductions, or commentary."
     )
 }
 
@@ -882,6 +886,19 @@ Sayfa 3
         let en = build_polish_system_instruction("en-tr", "diplomatic");
         assert!(en.contains("American English"));
         assert!(en.contains("European Parliament"));
+    }
+
+    #[test]
+    fn build_system_instruction_enforces_strict_proofread_only_rules() {
+        let prompt = build_polish_system_instruction("en-tr", "state-address");
+        assert!(prompt.contains("NEVER rewrite, paraphrase, lengthen, summarize"));
+        assert!(prompt.contains("substitute valid words with synonyms"));
+        assert!(prompt.contains("grammar mistakes"));
+        assert!(prompt.contains("Spelling and typo mistakes"));
+        assert!(prompt.contains("punctuation and capitalization"));
+        assert!(prompt.contains("clean paragraph breaks"));
+        assert!(prompt.contains("VERBATIM unchanged"));
+        assert!(!prompt.contains("smooth transitions"));
     }
 
     #[test]
