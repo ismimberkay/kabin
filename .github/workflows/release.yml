@@ -190,8 +190,6 @@ jobs:
             libwebkit2gtk-4.1-dev \
             libdbus-1-dev \
             libfuse2 \
-            libgstreamer1.0-dev \
-            libgstreamer-plugins-base1.0-dev \
             gstreamer1.0-tools \
             gstreamer1.0-plugins-base \
             gstreamer1.0-plugins-good \
@@ -365,8 +363,6 @@ jobs:
             libwebkit2gtk-4.1-dev \
             libdbus-1-dev \
             libfuse2 \
-            libgstreamer1.0-dev \
-            libgstreamer-plugins-base1.0-dev \
             gstreamer1.0-tools \
             gstreamer1.0-plugins-base \
             gstreamer1.0-plugins-good \
