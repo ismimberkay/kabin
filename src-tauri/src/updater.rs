@@ -9,7 +9,21 @@ use crate::models::UpdateCheckResult;
 pub const DEFAULT_GITHUB_REPO: &str = "berkaymanci/kabin";
 
 const GITHUB_API_BASE: &str = "https://api.github.com/repos";
+const GITHUB_RELEASE_URL_PREFIX: &str = "https://github.com/";
 const REQUEST_TIMEOUT_SECS: u64 = 8;
+
+pub fn sanitize_release_url(url: Option<String>) -> Option<String> {
+    url.and_then(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.starts_with(GITHUB_RELEASE_URL_PREFIX)
+            && !trimmed.chars().any(char::is_whitespace)
+        {
+            Some(trimmed.to_string())
+        } else {
+            None
+        }
+    })
+}
 
 #[derive(Debug, Deserialize)]
 struct GitHubRelease {
@@ -107,6 +121,8 @@ pub fn evaluate_release_json(current_version: &str, payload: &str) -> UpdateChec
         }
     });
 
+    let release_url = sanitize_release_url(release.html_url);
+
     let update_available = parse_semver(current_version)
         .map(|current_ver| latest_ver > current_ver)
         .unwrap_or(false);
@@ -116,7 +132,7 @@ pub fn evaluate_release_json(current_version: &str, payload: &str) -> UpdateChec
             current_version: current_version.to_string(),
             latest_version: Some(latest_ver.to_string()),
             update_available: true,
-            release_url: release.html_url,
+            release_url,
             release_notes,
             status: "update_available".to_string(),
             message: format!("Yeni sürüm mevcut: v{latest_ver}"),
@@ -126,7 +142,7 @@ pub fn evaluate_release_json(current_version: &str, payload: &str) -> UpdateChec
             current_version: current_version.to_string(),
             latest_version: Some(latest_ver.to_string()),
             update_available: false,
-            release_url: release.html_url,
+            release_url,
             release_notes,
             status: "up_to_date".to_string(),
             message: "Uygulama güncel.".to_string(),
@@ -135,9 +151,6 @@ pub fn evaluate_release_json(current_version: &str, payload: &str) -> UpdateChec
 }
 
 pub async fn check_for_updates(current_version: &str, repo: Option<&str>) -> UpdateCheckResult {
-    let resolved_repo = resolve_github_repo(repo);
-    let url = format!("{GITHUB_API_BASE}/{resolved_repo}/releases/latest");
-
     let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .build()
@@ -148,9 +161,21 @@ pub async fn check_for_updates(current_version: &str, repo: Option<&str>) -> Upd
         );
     };
 
+    check_for_updates_with_client(&client, current_version, repo).await
+}
+
+pub async fn check_for_updates_with_client(
+    client: &reqwest::Client,
+    current_version: &str,
+    repo: Option<&str>,
+) -> UpdateCheckResult {
+    let resolved_repo = resolve_github_repo(repo);
+    let url = format!("{GITHUB_API_BASE}/{resolved_repo}/releases/latest");
+
     let user_agent = format!("Kabin/{current_version}");
     let response = match client
         .get(&url)
+        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .header("User-Agent", user_agent)
         .header("Accept", "application/vnd.github+json")
         .send()
@@ -270,6 +295,38 @@ mod tests {
         assert_eq!(
             resolve_github_repo(Some("  custom-org/kabin  ")),
             "custom-org/kabin"
+        );
+    }
+
+    #[test]
+    fn evaluate_release_json_enforces_github_https_url_allowlist() {
+        let disallowed_cases = [
+            "http://github.com/berkaymanci/kabin/releases/tag/v0.2.0",
+            "https://github.com.evil.example/berkaymanci/kabin/releases/tag/v0.2.0",
+            "javascript:alert(1)",
+            "file:///C:/Windows/System32/calc.exe",
+            "https://evil.example/https://github.com/berkaymanci/kabin",
+            "   ",
+        ];
+
+        for bad_url in disallowed_cases {
+            let payload = format!(
+                r#"{{"tag_name": "v0.2.0", "html_url": "{bad_url}", "draft": false}}"#
+            );
+            let result = evaluate_release_json("0.1.0", &payload);
+            assert!(result.update_available);
+            assert_eq!(result.release_url, None, "should reject {bad_url}");
+        }
+
+        let valid_payload = r#"{
+            "tag_name": "v0.2.0",
+            "html_url": "  https://github.com/berkaymanci/kabin/releases/tag/v0.2.0  ",
+            "draft": false
+        }"#;
+        let valid = evaluate_release_json("0.1.0", valid_payload);
+        assert_eq!(
+            valid.release_url.as_deref(),
+            Some("https://github.com/berkaymanci/kabin/releases/tag/v0.2.0")
         );
     }
 }

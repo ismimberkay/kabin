@@ -24,15 +24,21 @@ pub fn load_settings_with_store(config_dir: &Path, store: &dyn SecretStore) -> A
                 let mut scrubbed = loaded.clone();
                 scrubbed.gemini_api_key = String::new();
                 scrubbed.api_key_in_keyring = true;
+                scrubbed.has_api_key = false;
+                scrubbed.api_key_hint = None;
                 if let Ok(json_bytes) = serde_json::to_vec_pretty(&scrubbed) {
                     let _ = atomic_write(&path, &json_bytes);
                 }
-                loaded.gemini_api_key = legacy_key;
+                loaded.gemini_api_key = legacy_key.clone();
                 loaded.api_key_in_keyring = true;
+                loaded.has_api_key = true;
+                loaded.api_key_hint = AppSettings::mask_api_key(&legacy_key);
             }
             Err(_) => {
-                loaded.gemini_api_key = legacy_key;
+                loaded.gemini_api_key = legacy_key.clone();
                 loaded.api_key_in_keyring = false;
+                loaded.has_api_key = true;
+                loaded.api_key_hint = AppSettings::mask_api_key(&legacy_key);
             }
         }
         return loaded;
@@ -42,16 +48,22 @@ pub fn load_settings_with_store(config_dir: &Path, store: &dyn SecretStore) -> A
         Ok(Some(secret)) => {
             let trimmed = secret.trim().to_string();
             if !trimmed.is_empty() {
+                loaded.has_api_key = true;
+                loaded.api_key_hint = AppSettings::mask_api_key(&trimmed);
                 loaded.gemini_api_key = trimmed;
                 loaded.api_key_in_keyring = true;
             } else {
                 loaded.gemini_api_key = String::new();
                 loaded.api_key_in_keyring = false;
+                loaded.has_api_key = false;
+                loaded.api_key_hint = None;
             }
         }
         Ok(None) | Err(_) => {
             loaded.gemini_api_key = String::new();
             loaded.api_key_in_keyring = false;
+            loaded.has_api_key = false;
+            loaded.api_key_hint = None;
         }
     }
 
@@ -75,26 +87,37 @@ pub fn save_settings_with_store(
         )
     })?;
 
-    let trimmed_key = settings.gemini_api_key.trim().to_string();
-    let mut disk_settings = settings.clone();
-    let mut returned_settings = settings.clone();
-    returned_settings.gemini_api_key = trimmed_key.clone();
+    let incoming_key = settings.gemini_api_key.trim().to_string();
+    let existing = load_settings_with_store(config_dir, store);
+    let effective_key = if incoming_key.is_empty() {
+        existing.gemini_api_key.trim().to_string()
+    } else {
+        incoming_key
+    };
 
-    if !trimmed_key.is_empty() {
-        match store.set_secret(&trimmed_key) {
+    let mut disk_settings = settings.clone();
+    disk_settings.has_api_key = false;
+    disk_settings.api_key_hint = None;
+
+    let mut returned_settings = settings.clone();
+    returned_settings.gemini_api_key = effective_key.clone();
+    returned_settings.has_api_key = !effective_key.is_empty();
+    returned_settings.api_key_hint = AppSettings::mask_api_key(&effective_key);
+
+    if !effective_key.is_empty() {
+        match store.set_secret(&effective_key) {
             Ok(()) => {
                 disk_settings.gemini_api_key = String::new();
                 disk_settings.api_key_in_keyring = true;
                 returned_settings.api_key_in_keyring = true;
             }
             Err(_) => {
-                disk_settings.gemini_api_key = trimmed_key;
+                disk_settings.gemini_api_key = effective_key;
                 disk_settings.api_key_in_keyring = false;
                 returned_settings.api_key_in_keyring = false;
             }
         }
     } else {
-        let _ = store.delete_secret();
         disk_settings.gemini_api_key = String::new();
         disk_settings.api_key_in_keyring = false;
         returned_settings.api_key_in_keyring = false;
@@ -106,6 +129,56 @@ pub fn save_settings_with_store(
     atomic_write(&path, &json_bytes)?;
 
     Ok(returned_settings)
+}
+
+pub fn set_gemini_api_key(config_dir: &Path, api_key: &str) -> Result<AppSettings, String> {
+    let store = OsKeyringStore::new();
+    set_gemini_api_key_with_store(config_dir, api_key, &store)
+}
+
+pub fn set_gemini_api_key_with_store(
+    config_dir: &Path,
+    api_key: &str,
+    store: &dyn SecretStore,
+) -> Result<AppSettings, String> {
+    let trimmed = api_key.trim();
+    if trimmed.is_empty() {
+        return Err("API anahtarı boş olamaz.".to_string());
+    }
+    let mut current = load_settings_with_store(config_dir, store);
+    current.gemini_api_key = trimmed.to_string();
+    save_settings_with_store(config_dir, &current, store)
+}
+
+pub fn clear_gemini_api_key(config_dir: &Path) -> Result<AppSettings, String> {
+    let store = OsKeyringStore::new();
+    clear_gemini_api_key_with_store(config_dir, &store)
+}
+
+pub fn clear_gemini_api_key_with_store(
+    config_dir: &Path,
+    store: &dyn SecretStore,
+) -> Result<AppSettings, String> {
+    fs::create_dir_all(config_dir).map_err(|e| {
+        format!(
+            "Failed to create config directory {}: {e}",
+            config_dir.display()
+        )
+    })?;
+
+    let mut current = load_settings_with_store(config_dir, store);
+    let _ = store.delete_secret();
+    current.gemini_api_key = String::new();
+    current.api_key_in_keyring = false;
+    current.has_api_key = false;
+    current.api_key_hint = None;
+
+    let json_bytes = serde_json::to_vec_pretty(&current)
+        .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+    let path = config_dir.join("settings.json");
+    atomic_write(&path, &json_bytes)?;
+
+    Ok(current)
 }
 
 #[cfg(test)]
@@ -270,26 +343,44 @@ mod tests {
     }
 
     #[test]
-    fn saving_empty_api_key_deletes_secret_from_store() {
+    fn saving_empty_api_key_preserves_existing_secret_and_clear_deletes_it() {
         let dir = tempdir().unwrap();
         let config_dir = dir.path().join("config");
         let store = MockSecretStore::new();
 
-        let mut custom = AppSettings::default();
-        custom.gemini_api_key = "secret-to-remove".to_string();
-        let saved = save_settings_with_store(&config_dir, &custom, &store).unwrap();
+        let saved =
+            set_gemini_api_key_with_store(&config_dir, "AIzaSySecretToKeep7xQ2", &store).unwrap();
         assert!(saved.api_key_in_keyring);
-        assert_eq!(store.current().as_deref(), Some("secret-to-remove"));
+        assert!(saved.has_api_key);
+        assert_eq!(saved.api_key_hint.as_deref(), Some("AIza••••7xQ2"));
+        assert_eq!(store.current().as_deref(), Some("AIzaSySecretToKeep7xQ2"));
 
-        custom.gemini_api_key = "   ".to_string();
-        let cleared = save_settings_with_store(&config_dir, &custom, &store).unwrap();
+        let mut updated = saved.redacted_for_ui();
+        updated.preferred_mic_id = "mic-new".to_string();
+        assert!(updated.gemini_api_key.is_empty());
+
+        let preserved = save_settings_with_store(&config_dir, &updated, &store).unwrap();
+        assert_eq!(preserved.gemini_api_key, "AIzaSySecretToKeep7xQ2");
+        assert!(preserved.api_key_in_keyring);
+        assert!(preserved.has_api_key);
+        assert_eq!(preserved.preferred_mic_id, "mic-new");
+        assert_eq!(store.current().as_deref(), Some("AIzaSySecretToKeep7xQ2"));
+
+        let empty_set = set_gemini_api_key_with_store(&config_dir, "   ", &store);
+        assert!(empty_set.is_err());
+
+        let cleared = clear_gemini_api_key_with_store(&config_dir, &store).unwrap();
         assert!(cleared.gemini_api_key.is_empty());
         assert!(!cleared.api_key_in_keyring);
+        assert!(!cleared.has_api_key);
+        assert_eq!(cleared.api_key_hint, None);
         assert_eq!(store.current(), None);
 
         let reloaded = load_settings_with_store(&config_dir, &store);
         assert!(reloaded.gemini_api_key.is_empty());
         assert!(!reloaded.api_key_in_keyring);
+        assert!(!reloaded.has_api_key);
+        assert_eq!(reloaded.api_key_hint, None);
     }
 
     #[test]

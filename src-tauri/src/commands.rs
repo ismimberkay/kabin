@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use serde::Deserialize;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::docx_reader;
@@ -164,33 +164,89 @@ async fn synthesize_with_edge_cached(
     })
 }
 
+fn resolve_scoped_binary_path(path: &Path, allowed_roots: &[&Path]) -> Result<PathBuf, String> {
+    let canonical_target = std::fs::canonicalize(path)
+        .map_err(|e| format!("Ses dosyası okunamadı ({}): {e}", path.display()))?;
+    if !canonical_target.is_file() {
+        return Err("İstenen yol geçerli bir dosya değil.".to_string());
+    }
+
+    for root in allowed_roots {
+        if let Ok(canonical_root) = std::fs::canonicalize(root) {
+            if canonical_target.starts_with(&canonical_root) && canonical_target != canonical_root {
+                return Ok(canonical_target);
+            }
+        }
+    }
+
+    Err("Erişim reddedildi: yalnızca uygulama önbellek ve oturum klasörlerindeki ses dosyaları okunabilir.".to_string())
+}
+
+fn resolve_scoped_explorer_dir(path: &Path, allowed_roots: &[&Path]) -> Result<PathBuf, String> {
+    let canonical_target = std::fs::canonicalize(path)
+        .map_err(|e| format!("Klasör bulunamadı ({}): {e}", path.display()))?;
+    if !canonical_target.is_dir() {
+        return Err("Yalnızca uygulama klasörleri dosya yöneticisinde açılabilir.".to_string());
+    }
+
+    for root in allowed_roots {
+        if let Ok(canonical_root) = std::fs::canonicalize(root) {
+            if canonical_target == canonical_root || canonical_target.starts_with(&canonical_root) {
+                return Ok(canonical_target);
+            }
+        }
+    }
+
+    Err("Erişim reddedildi: yalnızca Kabin kayıt ve veri klasörleri açılabilir.".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn format_path_for_opener(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        stripped.to_string()
+    } else {
+        raw.into_owned()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn format_path_for_opener(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
 #[tauri::command]
 pub fn read_source_file(path: String) -> Result<SourceDocument, String> {
     docx_reader::read_source_document(Path::new(&path))
 }
 
 #[tauri::command]
-pub fn list_tts_providers() -> Result<Vec<ProviderInfo>, String> {
-    Ok(ProviderRegistry::with_defaults().list())
+pub fn list_tts_providers(
+    registry: State<'_, ProviderRegistry>,
+) -> Result<Vec<ProviderInfo>, String> {
+    Ok(registry.list())
 }
 
-#[tauri::command]
-pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResult, String> {
+async fn prepare_tts_inner(
+    app: &AppHandle,
+    registry: &ProviderRegistry,
+    request: TtsRequest,
+) -> Result<TtsResult, String> {
     let trimmed_text = request.text.trim();
     if trimmed_text.is_empty() {
         return Err("Seslendirilecek metin boş olamaz.".to_string());
     }
 
-    let config_dir = resolve_app_data_dir(&app)?;
-    let cache_dir = resolve_cache_dir(&app)?;
+    let config_dir = resolve_app_data_dir(app)?;
+    let cache_dir = resolve_cache_dir(app)?;
     let app_settings = settings::load_settings(&config_dir);
     let mut chunks = tts::chunker::chunk_text(trimmed_text, 3000);
 
     if chunks.is_empty() {
         return Err("Metin parçalanamadı.".to_string());
     }
-
-    let registry = ProviderRegistry::with_defaults();
 
     if request.engine == EDGE_PROVIDER_ID {
         let voice = edge_voice_for_language(
@@ -199,7 +255,7 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
             &app_settings,
         );
         return synthesize_with_edge_cached(
-            &registry,
+            registry,
             &config_dir,
             &cache_dir,
             &request,
@@ -263,7 +319,7 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
     if provider_info.requires_api_key && api_key.is_empty() {
         let edge_voice = edge_voice_for_language(None, &request.language, &app_settings);
         return synthesize_with_edge_cached(
-            &registry,
+            registry,
             &config_dir,
             &cache_dir,
             &request,
@@ -310,7 +366,7 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
             usage::record_gemini_rate_limited(&config_dir);
             let edge_voice = edge_voice_for_language(None, &request.language, &app_settings);
             synthesize_with_edge_cached(
-                &registry,
+                registry,
                 &config_dir,
                 &cache_dir,
                 &request,
@@ -331,8 +387,18 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
 }
 
 #[tauri::command]
+pub async fn prepare_tts(
+    app: AppHandle,
+    registry: State<'_, ProviderRegistry>,
+    request: TtsRequest,
+) -> Result<TtsResult, String> {
+    prepare_tts_inner(&app, registry.inner(), request).await
+}
+
+#[tauri::command]
 pub async fn preview_voice(
     app: AppHandle,
+    registry: State<'_, ProviderRegistry>,
     engine: String,
     voice: String,
     language: String,
@@ -367,12 +433,19 @@ pub async fn preview_voice(
         },
     };
 
-    prepare_tts(app, request).await
+    prepare_tts_inner(&app, registry.inner(), request).await
 }
 
 #[tauri::command]
-pub fn read_binary_file(path: String) -> Result<tauri::ipc::Response, String> {
-    let bytes = std::fs::read(&path).map_err(|e| format!("Ses dosyası okunamadı ({path}): {e}"))?;
+pub fn read_binary_file(app: AppHandle, path: String) -> Result<tauri::ipc::Response, String> {
+    let config_dir = resolve_app_data_dir(&app)?;
+    let app_settings = settings::load_settings(&config_dir);
+    let cache_dir = resolve_cache_dir(&app)?;
+    let sessions_dir = resolve_sessions_dir(&app, &app_settings)?;
+    let allowed = [cache_dir.as_path(), sessions_dir.as_path()];
+    let verified = resolve_scoped_binary_path(Path::new(&path), &allowed)?;
+    let bytes = std::fs::read(&verified)
+        .map_err(|e| format!("Ses dosyası okunamadı ({}): {e}", verified.display()))?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -395,8 +468,9 @@ pub fn save_session(
 ) -> Result<SessionMetadata, String> {
     let config_dir = resolve_app_data_dir(&app)?;
     let app_settings = settings::load_settings(&config_dir);
+    let cache_dir = resolve_cache_dir(&app)?;
     let sessions_dir = resolve_sessions_dir(&app, &app_settings)?;
-    sessions::save_session(&sessions_dir, payload)
+    sessions::save_session(&sessions_dir, &cache_dir, payload)
 }
 
 #[tauri::command]
@@ -459,26 +533,59 @@ pub fn trash_session(app: AppHandle, session_id: String) -> Result<Vec<SessionMe
 }
 
 #[tauri::command]
-pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
-    Ok(crate::updater::check_for_updates(env!("CARGO_PKG_VERSION"), None).await)
+pub async fn check_for_updates(
+    http_client: State<'_, reqwest::Client>,
+) -> Result<UpdateCheckResult, String> {
+    Ok(crate::updater::check_for_updates_with_client(
+        http_client.inner(),
+        env!("CARGO_PKG_VERSION"),
+        None,
+    )
+    .await)
 }
 
 #[tauri::command]
 pub fn get_settings(app: AppHandle) -> Result<AppSettings, String> {
     let config_dir = resolve_app_data_dir(&app)?;
-    Ok(settings::load_settings(&config_dir))
+    Ok(settings::load_settings(&config_dir).redacted_for_ui())
 }
 
 #[tauri::command]
-pub fn save_settings(app: AppHandle, settings: AppSettings) -> Result<AppSettings, String> {
+pub fn save_settings(app: AppHandle, mut settings: AppSettings) -> Result<AppSettings, String> {
     let config_dir = resolve_app_data_dir(&app)?;
-    crate::storage::settings::save_settings(&config_dir, &settings)
+    settings.gemini_api_key = String::new();
+    let saved = crate::storage::settings::save_settings(&config_dir, &settings)?;
+    Ok(saved.redacted_for_ui())
+}
+
+#[tauri::command]
+pub fn set_gemini_api_key(app: AppHandle, api_key: String) -> Result<AppSettings, String> {
+    let config_dir = resolve_app_data_dir(&app)?;
+    let saved = settings::set_gemini_api_key(&config_dir, &api_key)?;
+    Ok(saved.redacted_for_ui())
+}
+
+#[tauri::command]
+pub fn clear_gemini_api_key(app: AppHandle) -> Result<AppSettings, String> {
+    let config_dir = resolve_app_data_dir(&app)?;
+    let cleared = settings::clear_gemini_api_key(&config_dir)?;
+    Ok(cleared.redacted_for_ui())
 }
 
 #[tauri::command]
 pub fn open_path_in_explorer(app: AppHandle, path: String) -> Result<(), String> {
+    let app_data_dir = resolve_app_data_dir(&app)?;
+    let app_settings = settings::load_settings(&app_data_dir);
+    let cache_dir = resolve_cache_dir(&app)?;
+    let sessions_dir = resolve_sessions_dir(&app, &app_settings)?;
+    let allowed = [
+        sessions_dir.as_path(),
+        cache_dir.as_path(),
+        app_data_dir.as_path(),
+    ];
+    let verified = resolve_scoped_explorer_dir(Path::new(&path), &allowed)?;
     app.opener()
-        .open_path(path, None::<&str>)
+        .open_path(format_path_for_opener(&verified), None::<&str>)
         .map_err(|e| format!("Klasör açılamadı: {e}"))
 }
 
@@ -559,4 +666,86 @@ pub async fn generate_speech_title(
         tts::text_polish::generate_speech_title_gemini(api_key, trimmed, &request.language).await?;
     usage::record_gemini_text_polish_call(&config_dir);
     Ok(Some(title))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn scoped_binary_path_allows_cache_and_sessions_files_and_rejects_outside() {
+        let dir = tempdir().unwrap();
+        let cache_dir = dir.path().join("tts_cache");
+        let sessions_dir = dir.path().join("sessions");
+        let session_folder = sessions_dir.join("nato_deneme-01");
+        let outside_dir = dir.path().join("outside");
+        fs::create_dir_all(&cache_dir).unwrap();
+        fs::create_dir_all(&session_folder).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+
+        let cache_file = cache_dir.join("sample.mp3");
+        let session_file = session_folder.join("mix.wav");
+        let outside_file = outside_dir.join("secret.txt");
+        fs::write(&cache_file, b"MP3").unwrap();
+        fs::write(&session_file, b"WAV").unwrap();
+        fs::write(&outside_file, b"SECRET").unwrap();
+
+        let roots = [cache_dir.as_path(), sessions_dir.as_path()];
+
+        assert_eq!(
+            resolve_scoped_binary_path(&cache_file, &roots).unwrap(),
+            fs::canonicalize(&cache_file).unwrap()
+        );
+        assert_eq!(
+            resolve_scoped_binary_path(&session_file, &roots).unwrap(),
+            fs::canonicalize(&session_file).unwrap()
+        );
+        assert!(resolve_scoped_binary_path(&outside_file, &roots).is_err());
+        assert!(resolve_scoped_binary_path(&cache_dir.join("..").join("outside").join("secret.txt"), &roots).is_err());
+        assert!(resolve_scoped_binary_path(&session_folder, &roots).is_err());
+    }
+
+    #[test]
+    fn scoped_explorer_dir_allows_only_app_directories_and_rejects_files_or_outside() {
+        let dir = tempdir().unwrap();
+        let app_data_dir = dir.path().join("appdata");
+        let cache_dir = app_data_dir.join("tts_cache");
+        let sessions_dir = dir.path().join("sessions");
+        let session_folder = sessions_dir.join("eu_deneme-01");
+        let outside_dir = dir.path().join("system");
+        fs::create_dir_all(&cache_dir).unwrap();
+        fs::create_dir_all(&session_folder).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+
+        let executable_inside = session_folder.join("payload.exe");
+        fs::write(&executable_inside, b"MZ").unwrap();
+
+        let roots = [
+            sessions_dir.as_path(),
+            cache_dir.as_path(),
+            app_data_dir.as_path(),
+        ];
+
+        assert_eq!(
+            resolve_scoped_explorer_dir(&sessions_dir, &roots).unwrap(),
+            fs::canonicalize(&sessions_dir).unwrap()
+        );
+        assert_eq!(
+            resolve_scoped_explorer_dir(&session_folder, &roots).unwrap(),
+            fs::canonicalize(&session_folder).unwrap()
+        );
+        assert_eq!(
+            resolve_scoped_explorer_dir(&cache_dir, &roots).unwrap(),
+            fs::canonicalize(&cache_dir).unwrap()
+        );
+        assert_eq!(
+            resolve_scoped_explorer_dir(&app_data_dir, &roots).unwrap(),
+            fs::canonicalize(&app_data_dir).unwrap()
+        );
+        assert!(resolve_scoped_explorer_dir(&executable_inside, &roots).is_err());
+        assert!(resolve_scoped_explorer_dir(&outside_dir, &roots).is_err());
+        assert!(resolve_scoped_explorer_dir(&sessions_dir.join("..").join("system"), &roots).is_err());
+    }
 }

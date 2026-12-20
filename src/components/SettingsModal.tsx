@@ -40,7 +40,9 @@ export interface SettingsModalProps {
   cacheStats: CacheStats | null;
   cacheStatsLoaded: boolean;
   onClose: () => void;
-  onSave: (next: AppSettings) => Promise<void>;
+  onSave: (next: AppSettings, pendingApiKey?: string) => Promise<void>;
+  onSaveApiKey: (apiKey: string) => Promise<void>;
+  onClearApiKey: () => Promise<void>;
   onClearCache: () => Promise<void>;
 }
 
@@ -98,9 +100,15 @@ export function SettingsModal({
   cacheStatsLoaded,
   onClose,
   onSave,
+  onSaveApiKey,
+  onClearApiKey,
   onClearCache,
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [isUpdatingApiKey, setIsUpdatingApiKey] = useState(false);
+  const [apiKeyNotice, setApiKeyNotice] = useState<string | null>(null);
+  const [apiKeyError, setApiKeyError] = useState<string | null>(null);
   const [showKey, setShowKey] = useState(false);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [isOpeningUrl, setIsOpeningUrl] = useState(false);
@@ -122,10 +130,13 @@ export function SettingsModal({
   const previewAudioCtxRef = useRef<AudioContext | null>(null);
   const previewSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const previewRequestIdRef = useRef<number>(0);
+  const wasOpenRef = useRef<boolean>(false);
   const initialExpandApiGuideRef = useRef(initialExpandApiGuide);
   initialExpandApiGuideRef.current = initialExpandApiGuide;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  const hasStoredApiKey = Boolean(settings.hasApiKey || settings.geminiApiKey.trim().length > 0);
 
   const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
   const saveShortcut = isApple ? "⌘S" : "Ctrl+S";
@@ -161,19 +172,30 @@ export function SettingsModal({
   }, [stopVoicePreview]);
 
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !wasOpenRef.current) {
       setDraft(settings);
+      setApiKeyInput("");
+      setApiKeyNotice(null);
+      setApiKeyError(null);
       setErrorMsg(null);
       setCacheNotice(null);
       setCacheError(null);
       setPreviewError(null);
       setUpdateError(null);
       setShowKey(false);
-      setIsGuideOpen(initialExpandApiGuide || settings.geminiApiKey.trim().length === 0);
-    } else {
+      setIsGuideOpen(initialExpandApiGuide || !hasStoredApiKey);
+    } else if (isOpen && wasOpenRef.current) {
+      setDraft((prev) => ({
+        ...prev,
+        hasApiKey: settings.hasApiKey,
+        apiKeyHint: settings.apiKeyHint,
+        apiKeyInKeyring: settings.apiKeyInKeyring,
+      }));
+    } else if (!isOpen) {
       disposePreviewAudio();
     }
-  }, [disposePreviewAudio, initialExpandApiGuide, isOpen, settings]);
+    wasOpenRef.current = isOpen;
+  }, [disposePreviewAudio, hasStoredApiKey, initialExpandApiGuide, isOpen, settings]);
 
   useEffect(() => {
     return () => {
@@ -197,14 +219,14 @@ export function SettingsModal({
       setPreviewError(null);
 
       if (engine === "gemini-lite") {
-        if (draft.geminiApiKey.trim().length === 0) {
+        if (!hasStoredApiKey && apiKeyInput.trim().length === 0) {
           setPreviewError({
             slot,
             message: "Gemini seslerini önizlemek için önce API anahtarını gir.",
           });
           return;
         }
-        if (settings.geminiApiKey.trim().length === 0) {
+        if (!hasStoredApiKey && apiKeyInput.trim().length > 0) {
           setPreviewError({
             slot,
             message: "Önizlemek için önce girdiğin API anahtarını kaydet.",
@@ -269,8 +291,46 @@ export function SettingsModal({
         });
       }
     },
-    [draft.geminiApiKey, loadingPreviewSlot, playingPreviewSlot, settings.geminiApiKey, stopVoicePreview],
+    [apiKeyInput, hasStoredApiKey, loadingPreviewSlot, playingPreviewSlot, stopVoicePreview],
   );
+
+  const handleSaveApiKey = async () => {
+    const trimmed = apiKeyInput.trim();
+    if (!trimmed || isUpdatingApiKey) {
+      return;
+    }
+    setIsUpdatingApiKey(true);
+    setApiKeyError(null);
+    setApiKeyNotice(null);
+    try {
+      await onSaveApiKey(trimmed);
+      setApiKeyInput("");
+      setShowKey(false);
+      setApiKeyNotice("API anahtarı güvenli kasaya kaydedildi.");
+    } catch (err) {
+      setApiKeyError(err instanceof Error ? err.message : "API anahtarı kaydedilemedi.");
+    } finally {
+      setIsUpdatingApiKey(false);
+    }
+  };
+
+  const handleClearApiKey = async () => {
+    if (isUpdatingApiKey) {
+      return;
+    }
+    setIsUpdatingApiKey(true);
+    setApiKeyError(null);
+    setApiKeyNotice(null);
+    try {
+      await onClearApiKey();
+      setApiKeyInput("");
+      setApiKeyNotice("API anahtarı silindi.");
+    } catch (err) {
+      setApiKeyError(err instanceof Error ? err.message : "API anahtarı silinemedi.");
+    } finally {
+      setIsUpdatingApiKey(false);
+    }
+  };
 
   const handleSave = useCallback(async () => {
     if (isSaving) {
@@ -279,14 +339,16 @@ export function SettingsModal({
     setIsSaving(true);
     setErrorMsg(null);
     try {
-      await onSave(draft);
+      const pendingKey = apiKeyInput.trim();
+      await onSave(draft, pendingKey.length > 0 ? pendingKey : undefined);
+      setApiKeyInput("");
       onCloseRef.current();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Ayarlar kaydedilemedi.");
     } finally {
       setIsSaving(false);
     }
-  }, [draft, isSaving, onSave]);
+  }, [apiKeyInput, draft, isSaving, onSave]);
 
   const handleSaveRef = useRef(handleSave);
   handleSaveRef.current = handleSave;
@@ -496,46 +558,101 @@ export function SettingsModal({
                 Gemini Seslendirme
               </h3>
 
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label htmlFor="gemini-api-key" className="block text-sm font-medium text-ink-secondary">
-                    Google AI Studio API Anahtarı
-                  </label>
-                  {draft.geminiApiKey.trim().length > 0 && settings.apiKeyInKeyring && (
-                    <span className="inline-flex items-center gap-1 rounded-md border border-studio-emerald-border bg-studio-emerald-soft px-2 py-0.5 text-[11px] font-medium text-studio-emerald">
-                      <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      Sistem kasasında şifreli saklanıyor
+              <div className="space-y-2">
+                <label htmlFor="gemini-api-key" className="block text-sm font-medium text-ink-secondary">
+                  Google AI Studio API Anahtarı
+                </label>
+
+                {hasStoredApiKey && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-studio-emerald-border bg-studio-emerald-soft px-3 py-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-studio-emerald">
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        {settings.apiKeyInKeyring !== false
+                          ? `Anahtar sistem kasasında kayıtlı${settings.apiKeyHint ? ` (${settings.apiKeyHint})` : ""}`
+                          : `API anahtarı kayıtlı${settings.apiKeyHint ? ` (${settings.apiKeyHint})` : ""}`}
+                      </span>
                     </span>
-                  )}
-                </div>
-                <div className="relative flex items-center">
-                  <input
-                    ref={apiKeyInputRef}
-                    id="gemini-api-key"
-                    type={showKey ? "text" : "password"}
-                    value={draft.geminiApiKey}
-                    onChange={(event) =>
-                      setDraft((prev) => ({ ...prev, geminiApiKey: event.target.value }))
-                    }
-                    placeholder="AIza…"
-                    autoComplete="off"
-                    className="studio-input w-full py-2 pl-3 pr-10 font-mono text-sm text-ink-primary placeholder:text-ink-muted"
-                  />
+                    <button
+                      type="button"
+                      onClick={() => void handleClearApiKey()}
+                      disabled={isUpdatingApiKey}
+                      className="studio-btn inline-flex items-center gap-1 rounded-md border border-studio-crimson-border bg-studio-crimson-fill px-2.5 py-1 text-[11px] font-semibold text-ink-primary hover:bg-studio-crimson-fill-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                      <span>{isUpdatingApiKey ? "Siliniyor…" : "Anahtarı Sil"}</span>
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <div className="relative flex min-w-0 flex-1 items-center">
+                    <input
+                      ref={apiKeyInputRef}
+                      id="gemini-api-key"
+                      type={showKey ? "text" : "password"}
+                      value={apiKeyInput}
+                      onChange={(event) => {
+                        setApiKeyInput(event.target.value);
+                        setApiKeyError(null);
+                        setApiKeyNotice(null);
+                      }}
+                      placeholder={
+                        hasStoredApiKey ? "Yeni anahtar girerek değiştir (AIza…)" : "AIza…"
+                      }
+                      autoComplete="off"
+                      className="studio-input w-full py-2 pl-3 pr-10 font-mono text-sm text-ink-primary placeholder:text-ink-muted"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowKey((prev) => !prev)}
+                      aria-label={showKey ? "API anahtarını gizle" : "API anahtarını göster"}
+                      className="studio-btn absolute right-2 flex h-7 w-7 items-center justify-center rounded-md text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+                    >
+                      {showKey ? (
+                        <EyeOff className="h-4 w-4" aria-hidden="true" />
+                      ) : (
+                        <Eye className="h-4 w-4" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => setShowKey((prev) => !prev)}
-                    aria-label={showKey ? "API anahtarını gizle" : "API anahtarını göster"}
-                    className="studio-btn absolute right-2 flex h-7 w-7 items-center justify-center rounded-md text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+                    onClick={() => void handleSaveApiKey()}
+                    disabled={isUpdatingApiKey || apiKeyInput.trim().length === 0}
+                    className="studio-btn inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded-[10px] border border-accent-amber-border bg-accent-amber-soft px-3 text-xs font-semibold text-accent-amber hover:bg-accent-amber-soft-hover disabled:cursor-not-allowed disabled:opacity-45"
                   >
-                    {showKey ? (
-                      <EyeOff className="h-4 w-4" aria-hidden="true" />
+                    {isUpdatingApiKey ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                     ) : (
-                      <Eye className="h-4 w-4" aria-hidden="true" />
+                      <Save className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
+                    <span>{hasStoredApiKey ? "Anahtarı Güncelle" : "Anahtarı Kaydet"}</span>
                   </button>
                 </div>
+
+                {apiKeyNotice && (
+                  <p
+                    role="status"
+                    aria-live="polite"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-studio-emerald"
+                  >
+                    <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{apiKeyNotice}</span>
+                  </p>
+                )}
+
+                {apiKeyError && (
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
+                  >
+                    {apiKeyError}
+                  </p>
+                )}
+
                 <p className="text-xs text-ink-muted">
-                  Anahtar yalnızca bu bilgisayardaki yerel ayar dosyasında saklanır ve üçüncü taraflarla paylaşılmaz.
+                  Anahtar işletim sisteminin güvenli kasasında şifreli saklanır; arayüze geri gönderilmez ve üçüncü taraflarla paylaşılmaz.
                 </p>
               </div>
 

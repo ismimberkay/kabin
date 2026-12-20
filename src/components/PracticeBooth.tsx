@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, CheckCircle2, Loader2, Radio, RotateCcw, Square, Volume2 } from "lucide-react";
+import type { CSSProperties } from "react";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Loader2,
+  Radio,
+  RotateCcw,
+  Square,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
 import { mixTracksOffline } from "../audio/mixer";
 import { PcmRecorder } from "../audio/recorder";
 import { audioBufferToMono, BoothPlayback } from "../audio/syncPlayer";
@@ -92,7 +102,8 @@ export function PracticeBooth({
   const [speechDurationSec, setSpeechDurationSec] = useState<number>(0);
   const [speechEnded, setSpeechEnded] = useState<boolean>(false);
   const [isTextVisible, setIsTextVisible] = useState<boolean>(!initialHideText);
-  const [confirmingCancel, setConfirmingCancel] = useState<boolean>(false);
+  const [confirmAction, setConfirmAction] = useState<"restart" | "exit" | null>(null);
+  const [speakerVolume, setSpeakerVolume] = useState<number>(1);
   const [retryNonce, setRetryNonce] = useState<number>(0);
   const [vu, setVu] = useState<VuLevels>({ rms: 0, peak: 0, clipping: false });
 
@@ -101,6 +112,8 @@ export function PracticeBooth({
   const startingRef = useRef<boolean>(false);
   const isStoppingRef = useRef<boolean>(false);
   const mountedRef = useRef<boolean>(true);
+  const speakerVolumeRef = useRef<number>(speakerVolume);
+  speakerVolumeRef.current = speakerVolume;
 
   const paragraphs = useMemo(() => splitParagraphs(sourceText), [sourceText]);
   const speedPreset = useMemo(
@@ -146,6 +159,7 @@ export function PracticeBooth({
   useEffect(() => {
     let cancelled = false;
     const playback = new BoothPlayback();
+    playback.setVolume(speakerVolumeRef.current);
     playbackRef.current = playback;
 
     const prepareAndCountdown = async () => {
@@ -413,6 +427,9 @@ export function PracticeBooth({
       } else if (event.code === "Space" && phase === "recording" && speechEnded && tagName !== "BUTTON") {
         event.preventDefault();
         void handleStopAndSave();
+      } else if (event.key === "Escape" && phase === "recording" && confirmAction !== null) {
+        event.preventDefault();
+        setConfirmAction(null);
       } else if (event.key === "Escape" && (phase === "countdown" || phase === "error")) {
         event.preventDefault();
         void cleanupAudio().then(() => onBackToSetup());
@@ -421,11 +438,60 @@ export function PracticeBooth({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [cleanupAudio, handleStopAndSave, isModalOpen, onBackToSetup, phase, speechEnded]);
+  }, [cleanupAudio, confirmAction, handleStopAndSave, isModalOpen, onBackToSetup, phase, speechEnded]);
+
+  const handleSpeakerVolumeChange = (nextVolume: number) => {
+    const clamped = Math.max(0, Math.min(1, nextVolume));
+    setSpeakerVolume(clamped);
+    speakerVolumeRef.current = clamped;
+    playbackRef.current?.setVolume(clamped);
+  };
 
   const handleCancelBooth = async () => {
+    setConfirmAction(null);
     await cleanupAudio();
     onBackToSetup();
+  };
+
+  const handleRestartBooth = async () => {
+    const playback = playbackRef.current;
+    const recorder = recorderRef.current;
+    recorderRef.current = null;
+
+    startingRef.current = false;
+    isStoppingRef.current = false;
+    setConfirmAction(null);
+
+    playback?.stop();
+    if (recorder && recorder.isRecording()) {
+      await recorder.stop().catch(() => undefined);
+    }
+    onRecordingStateChange(false);
+
+    if (!mountedRef.current) {
+      return;
+    }
+
+    setErrorMessage(null);
+    setElapsedSec(0);
+    setSpeechCurrentSec(0);
+    setSpeechEnded(false);
+    setVu({ rms: 0, peak: 0, clipping: false });
+
+    if (playback && playback.getBuffer()) {
+      playback.setVolume(speakerVolumeRef.current);
+      setCountdown(3);
+      setPhase("countdown");
+      return;
+    }
+
+    await cleanupAudio();
+    if (!mountedRef.current) {
+      return;
+    }
+    setCountdown(3);
+    setPhase("decoding");
+    setRetryNonce((prev) => prev + 1);
   };
 
   const handleRetryBooth = async () => {
@@ -439,7 +505,8 @@ export function PracticeBooth({
     setElapsedSec(0);
     setSpeechCurrentSec(0);
     setSpeechEnded(false);
-    setConfirmingCancel(false);
+    setConfirmAction(null);
+    setVu({ rms: 0, peak: 0, clipping: false });
     setCountdown(3);
     setPhase("decoding");
     setRetryNonce((prev) => prev + 1);
@@ -460,9 +527,9 @@ export function PracticeBooth({
             </button>
           )}
           <div>
-            <h1 className="text-lg font-semibold tracking-tight text-ink-primary">
+            <h2 className="text-lg font-semibold tracking-tight text-ink-primary">
               {sourceTitle.trim() || "Simultane Kabin Oturumu"}
-            </h1>
+            </h2>
             <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-xs text-ink-muted">
               <span>{language === "tr-en" ? "TR → EN" : "EN → TR"}</span>
               <span>·</span>
@@ -475,7 +542,41 @@ export function PracticeBooth({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {(phase === "recording" || phase === "countdown") && (
+            <div className="inline-flex items-center gap-2 rounded-[10px] border border-line-default bg-surface-card px-3 py-1.5">
+              {speakerVolume === 0 ? (
+                <VolumeX className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
+              ) : (
+                <Volume2 className="h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
+              )}
+              <label
+                htmlFor="booth-speaker-volume"
+                className="whitespace-nowrap text-[11px] font-medium text-ink-secondary"
+              >
+                Konuşmacı Sesi
+              </label>
+              <input
+                id="booth-speaker-volume"
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={Math.round(speakerVolume * 100)}
+                onChange={(event) => handleSpeakerVolumeChange(Number(event.target.value) / 100)}
+                aria-valuetext={`Yüzde ${Math.round(speakerVolume * 100)}`}
+                style={
+                  {
+                    "--range-progress": `${Math.round(speakerVolume * 100)}%`,
+                  } as CSSProperties
+                }
+                className="studio-range studio-range-amber w-24 sm:w-28"
+              />
+              <span className="w-9 text-right font-mono text-[11px] font-semibold tabular-nums text-accent-amber">
+                %{Math.round(speakerVolume * 100)}
+              </span>
+            </div>
+          )}
           {phase === "recording" && (
             <span className="inline-flex items-center gap-2 rounded-[10px] border border-studio-crimson-border bg-studio-crimson-soft px-3 py-1.5 font-mono text-xs font-semibold text-ink-primary">
               <span className="rec-dot-pulse h-2 w-2 rounded-full bg-studio-crimson" />
@@ -605,38 +706,70 @@ export function PracticeBooth({
               </div>
 
               <div className="flex flex-col items-end gap-2">
-                <div className="flex flex-wrap items-center justify-end gap-2.5">
-                  {confirmingCancel ? (
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {confirmAction === "restart" ? (
                     <div
                       role="group"
-                      aria-label="Kaydı iptal etme onayı"
+                      aria-label="Baştan alma onayı"
+                      className="inline-flex flex-wrap items-center gap-2 rounded-[10px] border border-accent-amber-border bg-accent-amber-soft px-3 py-2 text-xs"
+                    >
+                      <span className="font-medium text-ink-primary">Kaydetmeden baştan al?</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleRestartBooth()}
+                        className="studio-btn rounded-lg bg-accent-amber px-2.5 py-1 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
+                      >
+                        Evet, Baştan Al
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmAction(null)}
+                        className="studio-btn rounded-lg border border-line-default bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+                      >
+                        Vazgeç
+                      </button>
+                    </div>
+                  ) : confirmAction === "exit" ? (
+                    <div
+                      role="group"
+                      aria-label="Hazırlığa dönme onayı"
                       className="inline-flex flex-wrap items-center gap-2 rounded-[10px] border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs"
                     >
-                      <span className="font-medium text-ink-primary">Kaydetmeden iptal et?</span>
+                      <span className="font-medium text-ink-primary">Kaydetmeden çık?</span>
                       <button
                         type="button"
                         onClick={() => void handleCancelBooth()}
                         className="studio-btn rounded-lg border border-studio-crimson-border bg-studio-crimson-fill px-2.5 py-1 text-xs font-semibold text-ink-primary hover:bg-studio-crimson-fill-hover"
                       >
-                        Evet, İptal Et
+                        Evet, Çık
                       </button>
                       <button
                         type="button"
-                        onClick={() => setConfirmingCancel(false)}
+                        onClick={() => setConfirmAction(null)}
                         className="studio-btn rounded-lg border border-line-default bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
                       >
                         Vazgeç
                       </button>
                     </div>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmingCancel(true)}
-                      className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-default bg-surface-raised px-3.5 py-2.5 text-xs font-medium text-ink-secondary hover:border-line-strong hover:text-ink-primary"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                      İptal Et / Baştan Al
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmAction("exit")}
+                        className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-default bg-surface-raised px-3 py-2.5 text-xs font-medium text-ink-secondary hover:border-line-strong hover:text-ink-primary"
+                      >
+                        <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                        Hazırlığa Dön
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmAction("restart")}
+                        className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-default bg-surface-raised px-3 py-2.5 text-xs font-medium text-ink-secondary hover:border-line-strong hover:text-ink-primary"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                        Baştan Al
+                      </button>
+                    </>
                   )}
 
                   <button

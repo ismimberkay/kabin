@@ -6,6 +6,9 @@ use std::io::Read;
 use std::path::Path;
 use zip::ZipArchive;
 
+const MAX_SOURCE_FILE_BYTES: u64 = 25 * 1024 * 1024;
+const MAX_DOCX_XML_BYTES: u64 = 20 * 1024 * 1024;
+
 pub fn parse_text_document(title: String, raw_text: &str) -> SourceDocument {
     let cleaned = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text);
     let normalized = cleaned.replace("\r\n", "\n").replace('\r', "\n");
@@ -34,6 +37,13 @@ pub fn read_source_document(path: &Path) -> Result<SourceDocument, String> {
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .ok_or_else(|| "File has no extension. Expected .txt, .docx, or .pdf.".to_string())?;
+
+    let meta = std::fs::metadata(path).map_err(|e| format!("Dosya bilgisi okunamadı: {e}"))?;
+    if meta.len() > MAX_SOURCE_FILE_BYTES {
+        return Err(
+            "Dosya boyutu 25 MB sınırını aşıyor; lütfen daha küçük bir belge seçin.".to_string(),
+        );
+    }
 
     match ext.as_str() {
         "txt" => {
@@ -75,15 +85,23 @@ fn extract_docx_document_xml(path: &Path) -> Result<String, String> {
     let file = File::open(path).map_err(|e| format!("Failed to open DOCX file: {e}"))?;
     let mut archive =
         ZipArchive::new(file).map_err(|e| format!("Failed to open DOCX archive: {e}"))?;
-    let mut doc_entry = archive
+    let doc_entry = archive
         .by_name("word/document.xml")
         .map_err(|e| format!("Missing word/document.xml in DOCX archive: {e}"))?;
 
-    let mut xml = String::new();
+    let mut raw_bytes = Vec::new();
     doc_entry
-        .read_to_string(&mut xml)
+        .take(MAX_DOCX_XML_BYTES + 1)
+        .read_to_end(&mut raw_bytes)
         .map_err(|e| format!("Failed to read word/document.xml: {e}"))?;
-    Ok(xml)
+    if raw_bytes.len() as u64 > MAX_DOCX_XML_BYTES {
+        return Err(
+            "DOCX belgesinin açılmış XML boyutu 20 MB güvenlik sınırını aşıyor.".to_string(),
+        );
+    }
+
+    String::from_utf8(raw_bytes)
+        .map_err(|e| format!("Failed to decode word/document.xml as UTF-8: {e}"))
 }
 
 fn parse_docx_xml(xml: &str) -> Result<Vec<String>, String> {
@@ -491,5 +509,37 @@ mod tests {
         std::fs::write(&empty_path, b"").unwrap();
         let empty_err = read_source_document(&empty_path).unwrap_err();
         assert!(empty_err.contains("PDF dosyası boş"));
+    }
+
+    #[test]
+    fn rejects_source_file_larger_than_25_mb() {
+        let dir = tempdir().unwrap();
+        let huge_path = dir.path().join("huge.txt");
+        let file = File::create(&huge_path).unwrap();
+        file.set_len(MAX_SOURCE_FILE_BYTES + 1).unwrap();
+
+        let err = read_source_document(&huge_path).unwrap_err();
+        assert!(err.contains("25 MB"));
+    }
+
+    #[test]
+    fn rejects_docx_xml_larger_than_20_mb_zip_bomb_guard() {
+        let dir = tempdir().unwrap();
+        let bomb_path = dir.path().join("bomb.docx");
+        let file = File::create(&bomb_path).unwrap();
+        let mut zip = ZipWriter::new(file);
+        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+
+        zip.start_file("word/document.xml", options).unwrap();
+        zip.write_all(b"<w:document><w:body><w:p><w:r><w:t>").unwrap();
+        let chunk = vec![b'A'; 1024 * 1024];
+        for _ in 0..21 {
+            zip.write_all(&chunk).unwrap();
+        }
+        zip.write_all(b"</w:t></w:r></w:p></w:body></w:document>").unwrap();
+        zip.finish().unwrap();
+
+        let err = read_source_document(&bomb_path).unwrap_err();
+        assert!(err.contains("20 MB"));
     }
 }

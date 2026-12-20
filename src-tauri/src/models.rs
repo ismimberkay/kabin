@@ -133,6 +133,7 @@ fn default_hide_text() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default)]
     pub gemini_api_key: String,
     pub default_gemini_model: String,
     pub default_gemini_voice: String,
@@ -151,6 +152,10 @@ pub struct AppSettings {
     pub hide_text_during_practice: bool,
     #[serde(default)]
     pub api_key_in_keyring: bool,
+    #[serde(default)]
+    pub has_api_key: bool,
+    #[serde(default)]
+    pub api_key_hint: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -171,7 +176,42 @@ impl Default for AppSettings {
             onboarding_completed: false,
             hide_text_during_practice: true,
             api_key_in_keyring: false,
+            has_api_key: false,
+            api_key_hint: None,
         }
+    }
+}
+
+impl AppSettings {
+    pub fn mask_api_key(key: &str) -> Option<String> {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let chars: Vec<char> = trimmed.chars().collect();
+        let len = chars.len();
+        if len >= 10 {
+            let prefix: String = chars[..4].iter().collect();
+            let suffix: String = chars[len - 4..].iter().collect();
+            Some(format!("{prefix}••••{suffix}"))
+        } else if len >= 5 {
+            let prefix: String = chars[..2].iter().collect();
+            let suffix: String = chars[len - 2..].iter().collect();
+            Some(format!("{prefix}••••{suffix}"))
+        } else {
+            Some("••••".to_string())
+        }
+    }
+
+    pub fn redacted_for_ui(&self) -> Self {
+        let trimmed = self.gemini_api_key.trim();
+        let has_key = !trimmed.is_empty();
+        let hint = Self::mask_api_key(trimmed);
+        let mut redacted = self.clone();
+        redacted.gemini_api_key = String::new();
+        redacted.has_api_key = has_key;
+        redacted.api_key_hint = hint;
+        redacted
     }
 }
 
@@ -247,4 +287,42 @@ pub struct UpdateCheckResult {
     pub release_notes: Option<String>,
     pub status: String,
     pub message: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mask_api_key_formats_keys_safely() {
+        assert_eq!(AppSettings::mask_api_key(""), None);
+        assert_eq!(AppSettings::mask_api_key("   "), None);
+        assert_eq!(AppSettings::mask_api_key("abcd").as_deref(), Some("••••"));
+        assert_eq!(
+            AppSettings::mask_api_key("abcdef").as_deref(),
+            Some("ab••••ef")
+        );
+        assert_eq!(
+            AppSettings::mask_api_key("  AIzaSyTestKey1234567xQ2  ").as_deref(),
+            Some("AIza••••7xQ2")
+        );
+    }
+
+    #[test]
+    fn redacted_for_ui_strips_raw_secret_and_populates_metadata() {
+        let mut settings = AppSettings::default();
+        settings.gemini_api_key = "AIzaSySecretKey99997xQ2".to_string();
+        settings.api_key_in_keyring = true;
+
+        let redacted = settings.redacted_for_ui();
+        assert!(redacted.gemini_api_key.is_empty());
+        assert!(redacted.has_api_key);
+        assert_eq!(redacted.api_key_hint.as_deref(), Some("AIza••••7xQ2"));
+        assert!(redacted.api_key_in_keyring);
+
+        let empty_redacted = AppSettings::default().redacted_for_ui();
+        assert!(empty_redacted.gemini_api_key.is_empty());
+        assert!(!empty_redacted.has_api_key);
+        assert_eq!(empty_redacted.api_key_hint, None);
+    }
 }

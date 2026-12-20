@@ -22,7 +22,7 @@ import {
 import type { TextDiffChange } from "../audio/textDiff";
 import { pickSourceFile, readSourceFile } from "../lib/tauriApi";
 import { SPEED_PRESETS } from "../types/app";
-import type { SpeedLevel } from "../types/app";
+import type { LanguageDirection, SpeedLevel } from "../types/app";
 
 export interface PreparedSummary {
   fromCache: boolean;
@@ -47,6 +47,7 @@ interface ActiveChangePopover {
 export interface SourceInputPanelProps {
   title: string;
   text: string;
+  language?: LanguageDirection;
   speed: SpeedLevel;
   hasGeminiApiKey: boolean;
   onTitleChange: (title: string) => void;
@@ -124,6 +125,7 @@ function formatDurationClock(seconds: number): string {
 export function SourceInputPanel({
   title,
   text,
+  language = "en-tr",
   speed,
   hasGeminiApiKey,
   onTitleChange,
@@ -488,7 +490,7 @@ export function SourceInputPanel({
               <span>
                 {inlineChanges.length > 0
                   ? `${inlineChanges.length} düzeltme vurgulandı — tekil geri almak için vurgulu kelimeye tıkla.`
-                  : "Metin gözden geçirildi — beğenmezsen tek tıkla geri alabilirsin."}
+                  : "Metin biçimi ve boşluklar temizlendi — istersen geri alabilirsin."}
               </span>
             </span>
             {canUndoPolish && (
@@ -514,13 +516,20 @@ export function SourceInputPanel({
           >
             <div className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
-              <span className="leading-relaxed">
-                {polishFeedback.notice ||
-                  "Anahtarsız temizlik yalnızca temel paragraf ve biçim düzenlemesi yapar; konuşmacı profiline uygun en iyi sonuç için 1 dakikada ücretsiz Gemini anahtarını gir."}
-                {inlineChanges.length > 0
-                  ? ` (${inlineChanges.length} değişiklik vurgulandı — tekil geri almak için kelimeye tıkla.)`
-                  : ""}
-              </span>
+              <div className="space-y-1 leading-relaxed">
+                {inlineChanges.length === 0 ? (
+                  <p className="font-medium text-ink-primary">
+                    Metin biçimi ve boşluklar temizlendi — istersen geri alabilirsin.
+                  </p>
+                ) : null}
+                <p className={inlineChanges.length === 0 ? "text-[11px] text-ink-secondary" : ""}>
+                  {polishFeedback.notice ||
+                    "Anahtarsız temizlik yalnızca temel paragraf ve biçim düzenlemesi yapar; konuşmacı profiline uygun en iyi sonuç için 1 dakikada ücretsiz Gemini anahtarını gir."}
+                  {inlineChanges.length > 0
+                    ? ` (${inlineChanges.length} değişiklik vurgulandı — tekil geri almak için kelimeye tıkla.)`
+                    : ""}
+                </p>
+              </div>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 pl-5">
               <button
@@ -569,6 +578,11 @@ export function SourceInputPanel({
               onLoadSampleSpeech();
             }}
             disabled={disabled || isPolishing}
+            title={
+              language === "tr-en"
+                ? "Türkçe ~1 dakikalık örnek konuşma yükle"
+                : "İngilizce ~1 dakikalık örnek konuşma yükle"
+            }
             className="studio-btn inline-flex shrink-0 items-center gap-1.5 rounded-[10px] border border-line-subtle bg-surface-input px-2.5 py-2 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:opacity-50"
           >
             <BookOpenText className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />

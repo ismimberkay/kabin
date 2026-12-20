@@ -10,6 +10,8 @@ pub fn run() {
     tts::init_tls();
 
     tauri::Builder::default()
+        .manage(tts::provider::ProviderRegistry::with_defaults())
+        .manage(reqwest::Client::new())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
@@ -29,6 +31,8 @@ pub fn run() {
             commands::check_for_updates,
             commands::get_settings,
             commands::save_settings,
+            commands::set_gemini_api_key,
+            commands::clear_gemini_api_key,
             commands::open_path_in_explorer,
             commands::get_daily_usage,
             commands::polish_speech_text,

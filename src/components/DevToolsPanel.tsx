@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Check,
   Copy,
@@ -42,6 +42,21 @@ export function DevToolsPanel({
   const [isClearing, setIsClearing] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setIsOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen]);
+
   if (!import.meta.env.DEV) {
     return null;
   }
@@ -84,17 +99,17 @@ export function DevToolsPanel({
   };
 
   return (
-    <div className="fixed bottom-4 right-4 z-40">
+    <div className={isOpen ? "fixed bottom-3 right-3 z-40" : "fixed bottom-2.5 right-0 z-40"}>
       {!isOpen ? (
         <button
           type="button"
           onClick={() => setIsOpen(true)}
           aria-expanded={false}
           aria-label="Geliştirici araçlarını aç"
-          className="studio-btn inline-flex items-center gap-1.5 rounded-full border border-accent-amber-border bg-surface-card px-3 py-1.5 font-mono text-[11px] font-semibold text-accent-amber hover:bg-surface-raised"
+          className="studio-btn inline-flex items-center gap-1.5 rounded-l-full rounded-r-none border border-r-0 border-accent-amber-border bg-surface-card py-1 pl-2.5 pr-2 font-mono text-[10px] font-semibold text-accent-amber hover:bg-surface-raised"
           style={{ boxShadow: "var(--shadow-popover)" }}
         >
-          <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+          <Terminal className="h-3 w-3" aria-hidden="true" />
           <span translate="no">DEV</span>
         </button>
       ) : (

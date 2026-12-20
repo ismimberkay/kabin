@@ -17,7 +17,31 @@ import type {
   UpdateMixPayload,
 } from "../types/app";
 
+const DESKTOP_ONLY_ERROR = "Bu özellik yalnızca Kabin masaüstü uygulamasında çalışır.";
+
+export function isTauriRuntime(): boolean {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  const internals = (
+    window as unknown as { __TAURI_INTERNALS__?: { invoke?: unknown } | null }
+  ).__TAURI_INTERNALS__;
+  return typeof internals === "object" && internals !== null && typeof internals.invoke === "function";
+}
+
+function assertTauriRuntime(): void {
+  if (!isTauriRuntime()) {
+    throw new Error(DESKTOP_ONLY_ERROR);
+  }
+}
+
+async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  assertTauriRuntime();
+  return invoke<T>(cmd, args);
+}
+
 export async function pickSourceFile(): Promise<string | null> {
+  assertTauriRuntime();
   const selected = await open({
     multiple: false,
     directory: false,
@@ -33,6 +57,7 @@ export async function pickSourceFile(): Promise<string | null> {
 }
 
 export async function pickDirectory(): Promise<string | null> {
+  assertTauriRuntime();
   const selected = await open({
     multiple: false,
     directory: true,
@@ -42,11 +67,11 @@ export async function pickDirectory(): Promise<string | null> {
 }
 
 export async function readSourceFile(path: string): Promise<SourceDocument> {
-  return invoke<SourceDocument>("read_source_file", { path });
+  return invokeTauri<SourceDocument>("read_source_file", { path });
 }
 
 export async function prepareTts(request: TtsRequest): Promise<TtsResult> {
-  return invoke<TtsResult>("prepare_tts", { request });
+  return invokeTauri<TtsResult>("prepare_tts", { request });
 }
 
 export async function previewVoice(
@@ -54,28 +79,28 @@ export async function previewVoice(
   voice: string,
   language: "en-tr" | "tr-en"
 ): Promise<TtsResult> {
-  return invoke<TtsResult>("preview_voice", { engine, voice, language });
+  return invokeTauri<TtsResult>("preview_voice", { engine, voice, language });
 }
 
 export async function readBinaryFile(path: string): Promise<Uint8Array> {
-  const buffer = await invoke<ArrayBuffer>("read_binary_file", { path });
+  const buffer = await invokeTauri<ArrayBuffer>("read_binary_file", { path });
   return new Uint8Array(buffer);
 }
 
 export async function getCacheStats(): Promise<CacheStats> {
-  return invoke<CacheStats>("get_cache_stats");
+  return invokeTauri<CacheStats>("get_cache_stats");
 }
 
 export async function clearTtsCache(): Promise<CacheStats> {
-  return invoke<CacheStats>("clear_tts_cache");
+  return invokeTauri<CacheStats>("clear_tts_cache");
 }
 
 export async function saveSession(payload: SaveSessionPayload): Promise<SessionMetadata> {
-  return invoke<SessionMetadata>("save_session", { payload });
+  return invokeTauri<SessionMetadata>("save_session", { payload });
 }
 
 export async function updateSessionMix(payload: UpdateMixPayload): Promise<SessionMetadata> {
-  return invoke<SessionMetadata>("update_session_mix", { payload });
+  return invokeTauri<SessionMetadata>("update_session_mix", { payload });
 }
 
 export async function saveSessionMixSettings(payload: {
@@ -86,7 +111,7 @@ export async function saveSessionMixSettings(payload: {
   normalize: boolean;
   stereoSplit: boolean;
 }): Promise<SessionMetadata> {
-  return invoke<SessionMetadata>("save_session_mix_settings", { payload });
+  return invokeTauri<SessionMetadata>("save_session_mix_settings", { payload });
 }
 
 export async function saveSessionMp3(
@@ -94,54 +119,63 @@ export async function saveSessionMp3(
   fileName: "clean.mp3" | "mix.mp3",
   mp3Base64: string
 ): Promise<string> {
-  return invoke<string>("save_session_mp3", { sessionId, fileName, mp3Base64 });
+  return invokeTauri<string>("save_session_mp3", { sessionId, fileName, mp3Base64 });
 }
 
 export async function listSessions(): Promise<SessionMetadata[]> {
-  return invoke<SessionMetadata[]>("list_sessions");
+  return invokeTauri<SessionMetadata[]>("list_sessions");
 }
 
 export async function trashSession(sessionId: string): Promise<SessionMetadata[]> {
-  return invoke<SessionMetadata[]>("trash_session", { sessionId });
+  return invokeTauri<SessionMetadata[]>("trash_session", { sessionId });
 }
 
 export async function listTtsProviders(): Promise<ProviderInfo[]> {
-  return invoke<ProviderInfo[]>("list_tts_providers");
+  return invokeTauri<ProviderInfo[]>("list_tts_providers");
 }
 
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
-  return invoke<UpdateCheckResult>("check_for_updates");
+  return invokeTauri<UpdateCheckResult>("check_for_updates");
 }
 
 export async function getSettings(): Promise<AppSettings> {
-  return invoke<AppSettings>("get_settings");
+  return invokeTauri<AppSettings>("get_settings");
 }
 
 export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
-  return invoke<AppSettings>("save_settings", { settings });
+  return invokeTauri<AppSettings>("save_settings", { settings });
+}
+
+export async function setGeminiApiKey(apiKey: string): Promise<AppSettings> {
+  return invokeTauri<AppSettings>("set_gemini_api_key", { apiKey });
+}
+
+export async function clearGeminiApiKey(): Promise<AppSettings> {
+  return invokeTauri<AppSettings>("clear_gemini_api_key");
 }
 
 export async function openPathInExplorer(path: string): Promise<void> {
-  return invoke<void>("open_path_in_explorer", { path });
+  return invokeTauri<void>("open_path_in_explorer", { path });
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
+  assertTauriRuntime();
   return openUrl(url);
 }
 
 export async function getDailyUsage(): Promise<DailyUsageStats> {
-  return invoke<DailyUsageStats>("get_daily_usage");
+  return invokeTauri<DailyUsageStats>("get_daily_usage");
 }
 
 export async function polishSpeechText(request: PolishTextRequest): Promise<PolishTextResult> {
-  return invoke<PolishTextResult>("polish_speech_text", { request });
+  return invokeTauri<PolishTextResult>("polish_speech_text", { request });
 }
 
 export async function generateSpeechTitle(
   text: string,
   language: string
 ): Promise<string | null> {
-  return invoke<string | null>("generate_speech_title", {
+  return invokeTauri<string | null>("generate_speech_title", {
     request: { text, language },
   });
 }

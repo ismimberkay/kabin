@@ -21,22 +21,26 @@ import type { PolishFeedback } from "./components/SourceInputPanel";
 import { SpeechControls } from "./components/SpeechControls";
 import { WelcomeOnboardingModal } from "./components/WelcomeOnboardingModal";
 import {
+  clearGeminiApiKey,
   clearTtsCache,
   generateSpeechTitle,
   getCacheStats,
   getDailyUsage,
   getSettings,
+  isTauriRuntime,
   listSessions,
   polishSpeechText,
   prepareTts,
   readBinaryFile,
   saveSettings,
+  setGeminiApiKey,
   trashSession,
 } from "./lib/tauriApi";
 import {
   DEFAULT_APP_SETTINGS,
   DEV_TEST_SPEECHES,
   SAMPLE_SPEECH,
+  SAMPLE_SPEECH_TR,
   TONE_PRESETS,
 } from "./types/app";
 import type {
@@ -75,8 +79,8 @@ interface TtsDiagnostics {
 const KEYLESS_POLISH_NOTICE =
   "Anahtarsız temizlik yalnızca temel paragraf ve biçim düzenlemesi yapar; konuşmacı profiline uygun en iyi sonuç için 1 dakikada ücretsiz Gemini anahtarını gir.";
 
-function isTauriRuntime(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+function hasStoredGeminiKey(appSettings: AppSettings): boolean {
+  return Boolean(appSettings.hasApiKey || appSettings.geminiApiKey.trim().length > 0);
 }
 
 function createEmptyDailyUsage(): DailyUsageStats {
@@ -94,37 +98,241 @@ function createEmptyDailyUsage(): DailyUsageStats {
   };
 }
 
+const STAGE_CUE_CORE_WORDS = new Set([
+  "applause",
+  "laughter",
+  "laughs",
+  "laughing",
+  "chuckles",
+  "cheers",
+  "cheering",
+  "inaudible",
+  "unintelligible",
+  "crosstalk",
+  "music",
+  "silence",
+  "pause",
+  "sighs",
+  "coughs",
+  "alkış",
+  "alkışlar",
+  "gülüşme",
+  "gülüşmeler",
+  "kahkaha",
+  "kahkahalar",
+  "müzik",
+  "sessizlik",
+  "duraklama",
+]);
+
+const STAGE_CUE_MODIFIER_WORDS = new Set([
+  "and",
+  "ve",
+  "prolonged",
+  "sustained",
+  "light",
+  "loud",
+  "brief",
+  "long",
+  "scattered",
+  "playing",
+  "background",
+  "noise",
+  "overlapping",
+  "speech",
+  "clears",
+  "throat",
+  "uzun",
+  "kısa",
+  "sesleri",
+]);
+
+function isStageCueInner(inner: string): boolean {
+  const cleaned = inner
+    .trim()
+    .replace(/^[.,!;:\s]+|[.,!;:\s]+$/g, "")
+    .toLocaleLowerCase("tr");
+  if (!cleaned) {
+    return false;
+  }
+  const words = cleaned.split(/\s+/);
+  if (words.length === 0 || words.length > 4) {
+    return false;
+  }
+  let hasCore = false;
+  for (const word of words) {
+    if (STAGE_CUE_CORE_WORDS.has(word)) {
+      hasCore = true;
+    } else if (!STAGE_CUE_MODIFIER_WORDS.has(word)) {
+      return false;
+    }
+  }
+  return (
+    hasCore ||
+    cleaned === "clears throat" ||
+    cleaned === "background noise" ||
+    cleaned === "overlapping speech"
+  );
+}
+
+function cleanFallbackInlineNoise(line: string): string {
+  const normalized = line
+    .replace(/[\u00A0\u2007\u202F\t]/g, " ")
+    .replace(/[\u200B\u200C\u200D\uFEFF\u00AD]/g, "")
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2010\u2011\u2013]/g, "-")
+    .replace(/\u2014/g, " — ");
+
+  const withoutUrls = normalized.replace(
+    /(^|[\s([<"'])(?:https?:\/\/|www\.)[^\s)\]>'"`]+/gi,
+    (match, prefix: string) => {
+      const urlPart = match.slice(prefix.length);
+      const trailing = urlPart.match(/[.,;:!?]+$/)?.[0] ?? "";
+      return `${prefix}${trailing}`;
+    },
+  );
+
+  const withoutBrackets = withoutUrls
+    .replace(/\[([^\[\]]*)\]/g, (full, inner: string) => {
+      const trimmed = inner.trim();
+      if (
+        trimmed.length === 0 ||
+        (/^[\d,\-–—\s]+$/.test(trimmed) && /\d/.test(trimmed)) ||
+        isStageCueInner(trimmed)
+      ) {
+        return " ";
+      }
+      return full;
+    })
+    .replace(/\(([^()]*)\)/g, (full, inner: string) => {
+      const trimmed = inner.trim();
+      if (trimmed.length === 0 || isStageCueInner(trimmed)) {
+        return " ";
+      }
+      return full;
+    });
+
+  return withoutBrackets
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .trim();
+}
+
+function isFallbackListItem(line: string): boolean {
+  return /^(?:[-*•▪◦–—]\s+|\d{1,3}[.)]\s+)/.test(line);
+}
+
+function shouldFallbackDehyphenate(prev: string, next: string): boolean {
+  if (!prev.endsWith("-") || prev.length < 2 || next.length === 0) {
+    return false;
+  }
+  const beforeHyphen = prev.charAt(prev.length - 2);
+  const firstNext = next.charAt(0);
+  return /\p{L}/u.test(beforeHyphen) && /\p{Ll}/u.test(firstNext);
+}
+
 function polishSpeechBrowserFallback(raw: string): string {
   const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   const lines = normalized.split("\n");
-  const paragraphs: string[] = [];
-  let current: string[] = [];
+  type FallbackBlock = { kind: "prose"; lines: string[] } | { kind: "list"; items: string[] };
+  const blocks: FallbackBlock[] = [];
+  let current: FallbackBlock | null = null;
 
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (trimmed.length === 0) {
-      if (current.length > 0) {
-        paragraphs.push(current.join(" "));
-        current = [];
+  for (const rawLine of lines) {
+    const preTrimmed = rawLine
+      .replace(/[\u00A0\u2007\u202F\t]/g, " ")
+      .replace(/[\u200B\u200C\u200D\uFEFF\u00AD]/g, "")
+      .trim();
+
+    if (preTrimmed.length === 0) {
+      if (current) {
+        blocks.push(current);
+        current = null;
       }
       continue;
     }
-    if (/^(-{3,}|_{3,}|={3,}|\*{3,})$/.test(trimmed)) {
+
+    if (
+      /^(-{3,}|_{3,}|={3,}|\*{3,}|~{3,}|•{3,}|─{3,}|━{3,}|—{3,}|–{3,})$/.test(preTrimmed) ||
+      /^(?:[-–—[\](|/]?\s*\d{1,5}(?:\s*\/\s*\d{1,4})?\s*[-–—[\])|/]?(?:\s*)?|(?:page|sayfa|p\.|pp\.|s\.)\s+\d+(?:\s*(?:of|\/|-)\s*\d+)?)$/i.test(
+        preTrimmed,
+      )
+    ) {
+      if (current) {
+        blocks.push(current);
+        current = null;
+      }
       continue;
     }
-    if (/^(?:[-–—]?\s*\d{1,4}\s*[-–—]?|(?:page|sayfa)\s+\d+(?:\s*(?:of|\/)\s*\d+)?)$/i.test(trimmed)) {
+
+    const cleaned = cleanFallbackInlineNoise(rawLine);
+    if (cleaned.length === 0) {
       continue;
     }
-    current.push(trimmed);
-  }
-  if (current.length > 0) {
-    paragraphs.push(current.join(" "));
+
+    if (isFallbackListItem(cleaned)) {
+      if (current?.kind === "list") {
+        current.items.push(cleaned);
+      } else {
+        if (current) {
+          blocks.push(current);
+        }
+        current = { kind: "list", items: [cleaned] };
+      }
+      continue;
+    }
+
+    if (current?.kind === "list") {
+      const lastIdx = current.items.length - 1;
+      if (lastIdx >= 0 && shouldFallbackDehyphenate(current.items[lastIdx], cleaned)) {
+        current.items[lastIdx] = `${current.items[lastIdx].slice(0, -1)}${cleaned}`;
+        continue;
+      }
+      blocks.push(current);
+      current = { kind: "prose", lines: [cleaned] };
+    } else if (current?.kind === "prose") {
+      current.lines.push(cleaned);
+    } else {
+      current = { kind: "prose", lines: [cleaned] };
+    }
   }
 
-  return paragraphs
-    .map((p) => p.replace(/[ \t]{2,}/g, " ").replace(/\s+([,.;:!?])/g, "$1").trim())
-    .filter(Boolean)
-    .join("\n\n");
+  if (current) {
+    blocks.push(current);
+  }
+
+  const paragraphs: string[] = [];
+  for (const block of blocks) {
+    if (block.kind === "list") {
+      const tidyItems = block.items
+        .map((item) => item.replace(/[ \t]{2,}/g, " ").replace(/\s+([,.;:!?])/g, "$1").trim())
+        .filter(Boolean);
+      if (tidyItems.length > 0) {
+        paragraphs.push(tidyItems.join("\n"));
+      }
+    } else {
+      let merged = "";
+      for (const line of block.lines) {
+        if (merged.length === 0) {
+          merged = line;
+        } else if (shouldFallbackDehyphenate(merged, line)) {
+          merged = `${merged.slice(0, -1)}${line}`;
+        } else {
+          merged = `${merged} ${line}`;
+        }
+      }
+      const tidy = merged
+        .replace(/[ \t]{2,}/g, " ")
+        .replace(/\s+([,.;:!?])/g, "$1")
+        .trim();
+      if (tidy.length > 0) {
+        paragraphs.push(tidy);
+      }
+    }
+  }
+
+  return paragraphs.join("\n\n");
 }
 
 function isValidSpeedLevel(value: string): value is SpeedLevel {
@@ -212,6 +420,8 @@ export function App() {
   const micMonitorRef = useRef<MicMonitor | null>(null);
   const loopbackRef = useRef<boolean>(false);
   const filePickerTriggerRef = useRef<(() => void) | null>(null);
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
   const sourceTextRef = useRef<string>(sourceText);
   sourceTextRef.current = sourceText;
   const sourceTitleRef = useRef<string>(sourceTitle);
@@ -278,24 +488,20 @@ export function App() {
           ...DEFAULT_APP_SETTINGS,
           ...loadedSettings,
         };
+        const hasKey = hasStoredGeminiKey(normalizedSettings);
+        settingsRef.current = normalizedSettings;
         setSettings(normalizedSettings);
         setSelectedMicId(normalizedSettings.preferredMicId);
         setEchoCancellation(normalizedSettings.echoCancellation);
         setAutoGainControl(normalizedSettings.autoGainControl);
         setNoiseSuppression(normalizedSettings.noiseSuppression);
         setHideTextDuringPractice(normalizedSettings.hideTextDuringPractice);
-        if (normalizedSettings.defaultGeminiModel === "gemini-3.8-flash-tts") {
+        if (normalizedSettings.defaultGeminiModel === "gemini-3.8-flash-tts" && hasKey) {
           setEngine("gemini-flash");
-        } else if (
-          normalizedSettings.onboardingCompleted &&
-          normalizedSettings.geminiApiKey.trim().length === 0
-        ) {
+        } else if (normalizedSettings.onboardingCompleted && !hasKey) {
           setEngine("edge");
         }
-        if (
-          !normalizedSettings.onboardingCompleted &&
-          normalizedSettings.geminiApiKey.trim().length === 0
-        ) {
+        if (!normalizedSettings.onboardingCompleted && !hasKey) {
           setIsWelcomeOpen(true);
         }
         setSessions(loadedSessions);
@@ -411,7 +617,7 @@ export function App() {
     (textForTitle: string, dir: LanguageDirection) => {
       if (
         sourceTitleRef.current.trim().length > 0 ||
-        settings.geminiApiKey.trim().length === 0 ||
+        !hasStoredGeminiKey(settingsRef.current) ||
         !isTauriRuntime()
       ) {
         return;
@@ -430,7 +636,7 @@ export function App() {
         })
         .catch(() => null);
     },
-    [refreshDailyUsage, settings.geminiApiKey],
+    [refreshDailyUsage],
   );
 
   const handleSourceTextChange = useCallback((nextText: string) => {
@@ -462,17 +668,18 @@ export function App() {
   }, []);
 
   const handleLoadSampleSpeech = useCallback(() => {
-    setSourceTitle(SAMPLE_SPEECH.title);
-    setSourceText(SAMPLE_SPEECH.text);
-    setLanguage(SAMPLE_SPEECH.language);
-    setSpeed(SAMPLE_SPEECH.speed);
-    setTonePresetId(SAMPLE_SPEECH.tonePresetId);
+    const sample = language === "tr-en" ? SAMPLE_SPEECH_TR : SAMPLE_SPEECH;
+    setSourceTitle(sample.title);
+    setSourceText(sample.text);
+    setLanguage(sample.language);
+    setSpeed(sample.speed);
+    setTonePresetId(sample.tonePresetId);
     setCustomTone("");
     setPrePolishText(null);
     setInlineChanges([]);
     setPolishFeedback(null);
     setPolishError(null);
-  }, []);
+  }, [language]);
 
   const handleLoadDevSpeech = useCallback((key: DevTestSpeechKey) => {
     const sample = DEV_TEST_SPEECHES[key];
@@ -506,14 +713,15 @@ export function App() {
     try {
       if (!isTauriRuntime()) {
         const cleaned = polishSpeechBrowserFallback(originalSnapshot);
+        const didChange = cleaned !== originalSnapshot;
         const changes = computeInlineTextChanges(originalSnapshot, cleaned);
-        setPrePolishText(changes.length > 0 ? originalSnapshot : null);
+        setPrePolishText(didChange ? originalSnapshot : null);
         setSourceText(cleaned);
         setInlineChanges(changes);
         setPolishFeedback({
           mode: "local",
           notice: KEYLESS_POLISH_NOTICE,
-          unchanged: changes.length === 0,
+          unchanged: !didChange,
         });
         return;
       }
@@ -524,14 +732,15 @@ export function App() {
         tone: resolveToneRequestKey(tonePresetId, customTone),
       });
 
+      const didChange = result.text !== originalSnapshot;
       const changes = computeInlineTextChanges(originalSnapshot, result.text);
-      setPrePolishText(changes.length > 0 ? originalSnapshot : null);
+      setPrePolishText(didChange ? originalSnapshot : null);
       setSourceText(result.text);
       setInlineChanges(changes);
       setPolishFeedback({
         mode: result.mode,
         notice: result.notice,
-        unchanged: changes.length === 0,
+        unchanged: !didChange,
       });
       await refreshDailyUsage();
     } catch (err) {
@@ -700,11 +909,10 @@ export function App() {
     if (!openGeminiGuide) {
       setEngine("edge");
     }
-    setSettings((prev) => {
-      const next: AppSettings = { ...prev, onboardingCompleted: true };
-      void saveSettings(next).catch(() => undefined);
-      return next;
-    });
+    const next: AppSettings = { ...settingsRef.current, onboardingCompleted: true };
+    settingsRef.current = next;
+    setSettings(next);
+    void saveSettings({ ...next, geminiApiKey: "" }).catch(() => undefined);
     if (openGeminiGuide) {
       setExpandSettingsApiGuide(true);
       setIsSettingsOpen(true);
@@ -715,11 +923,10 @@ export function App() {
     setIsSettingsOpen(false);
     setIsShortcutsOpen(false);
     setExpandSettingsApiGuide(false);
-    setSettings((prev) => {
-      const next: AppSettings = { ...prev, onboardingCompleted: false };
-      void saveSettings(next).catch(() => undefined);
-      return next;
-    });
+    const next: AppSettings = { ...settingsRef.current, onboardingCompleted: false };
+    settingsRef.current = next;
+    setSettings(next);
+    void saveSettings({ ...next, geminiApiKey: "" }).catch(() => undefined);
     setIsWelcomeOpen(true);
   }, []);
 
@@ -840,19 +1047,54 @@ export function App() {
     studioStage,
   ]);
 
-  const handleSaveSettings = async (next: AppSettings) => {
-    const payload: AppSettings = { ...next, onboardingCompleted: true };
-    const saved = await saveSettings(payload);
-    setSettings(saved);
-    if (saved.preferredMicId) {
-      setSelectedMicId(saved.preferredMicId);
-    }
-    if (saved.geminiApiKey.trim().length > 0) {
-      if (saved.defaultGeminiModel === "gemini-3.8-flash-tts") {
+  const handleSaveApiKey = async (apiKey: string) => {
+    const saved = await setGeminiApiKey(apiKey);
+    const normalized: AppSettings = { ...DEFAULT_APP_SETTINGS, ...saved };
+    settingsRef.current = normalized;
+    setSettings(normalized);
+    if (hasStoredGeminiKey(normalized)) {
+      if (normalized.defaultGeminiModel === "gemini-3.8-flash-tts") {
         setEngine("gemini-flash");
       } else if (engine === "edge") {
         setEngine("gemini-lite");
-      } else if (engine === "gemini-flash" && saved.defaultGeminiModel !== "gemini-3.8-flash-tts") {
+      }
+    }
+  };
+
+  const handleClearApiKey = async () => {
+    const saved = await clearGeminiApiKey();
+    const normalized: AppSettings = { ...DEFAULT_APP_SETTINGS, ...saved };
+    settingsRef.current = normalized;
+    setSettings(normalized);
+    if (!hasStoredGeminiKey(normalized)) {
+      setEngine("edge");
+    }
+  };
+
+  const handleSaveSettings = async (next: AppSettings, pendingApiKey?: string) => {
+    if (pendingApiKey && pendingApiKey.trim().length > 0) {
+      const withKey = await setGeminiApiKey(pendingApiKey.trim());
+      const normalizedKey: AppSettings = { ...DEFAULT_APP_SETTINGS, ...withKey };
+      settingsRef.current = normalizedKey;
+      setSettings(normalizedKey);
+    }
+    const payload: AppSettings = { ...next, geminiApiKey: "", onboardingCompleted: true };
+    const saved = await saveSettings(payload);
+    const normalized: AppSettings = { ...DEFAULT_APP_SETTINGS, ...saved };
+    settingsRef.current = normalized;
+    setSettings(normalized);
+    if (normalized.preferredMicId) {
+      setSelectedMicId(normalized.preferredMicId);
+    }
+    if (hasStoredGeminiKey(normalized)) {
+      if (normalized.defaultGeminiModel === "gemini-3.8-flash-tts") {
+        setEngine("gemini-flash");
+      } else if (engine === "edge") {
+        setEngine("gemini-lite");
+      } else if (
+        engine === "gemini-flash" &&
+        normalized.defaultGeminiModel !== "gemini-3.8-flash-tts"
+      ) {
         setEngine("gemini-lite");
       }
     }
@@ -872,11 +1114,10 @@ export function App() {
         >
       >,
     ) => {
-      setSettings((prev) => {
-        const next = { ...prev, ...patch };
-        void saveSettings(next).catch(() => undefined);
-        return next;
-      });
+      const next: AppSettings = { ...settingsRef.current, ...patch };
+      settingsRef.current = next;
+      setSettings(next);
+      void saveSettings({ ...next, geminiApiKey: "" }).catch(() => undefined);
     },
     [],
   );
@@ -1030,18 +1271,16 @@ export function App() {
         }}
       />
 
-      <main className="studio-scrollbar min-w-0 flex-1 overflow-y-auto px-4 py-4 lg:px-6 lg:py-5">
+      <main
+        className={`studio-scrollbar min-w-0 flex-1 overflow-y-auto px-4 py-4 lg:px-6 lg:py-5 ${
+          import.meta.env.DEV ? "pb-12" : ""
+        }`}
+      >
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
           <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line-subtle pb-3">
-            {activeStep === 1 ? (
-              <h1 className="text-base font-semibold tracking-tight text-ink-primary">
-                Simultane Çeviri Stüdyosu
-              </h1>
-            ) : (
-              <span className="text-sm font-medium tracking-tight text-ink-secondary">
-                Simultane Çeviri Stüdyosu
-              </span>
-            )}
+            <h1 className="text-base font-semibold tracking-tight text-ink-primary">
+              {activeView === "archive" ? "Miks ve Kayıt Arşivi" : "Simultane Çeviri Stüdyosu"}
+            </h1>
 
             <nav aria-label="Çalışma akışı" className="flex items-center gap-2 font-mono text-[11px] text-ink-muted">
               <button
@@ -1102,8 +1341,9 @@ export function App() {
                 <SourceInputPanel
                   title={sourceTitle}
                   text={sourceText}
+                  language={language}
                   speed={speed}
-                  hasGeminiApiKey={settings.geminiApiKey.trim().length > 0}
+                  hasGeminiApiKey={hasStoredGeminiKey(settings)}
                   onTitleChange={setSourceTitle}
                   onTextChange={handleSourceTextChange}
                   onFileTextLoaded={handleFileTextLoaded}
@@ -1146,7 +1386,7 @@ export function App() {
                   onCustomToneChange={setCustomTone}
                   engine={engine}
                   onEngineChange={setEngine}
-                  hasGeminiApiKey={settings.geminiApiKey.trim().length > 0}
+                  hasGeminiApiKey={hasStoredGeminiKey(settings)}
                   dailyUsage={dailyUsage}
                   onOpenApiTutorial={() => {
                     setExpandSettingsApiGuide(true);
@@ -1234,9 +1474,9 @@ export function App() {
                     <Archive className="h-6 w-6" aria-hidden="true" />
                   </span>
                   <div className="space-y-1.5">
-                    <h1 className="text-lg font-semibold text-ink-primary">
+                    <h2 className="text-lg font-semibold text-ink-primary">
                       Miks Arşivin Henüz Boş
-                    </h1>
+                    </h2>
                     <p className="text-sm leading-relaxed text-ink-secondary">
                       Stüdyo görünümünde ilk simultane pratiğini tamamladığında temiz kaydın ve simülasyon miksin burada açılacak.
                     </p>
@@ -1269,6 +1509,8 @@ export function App() {
         cacheStatsLoaded={cacheStatsLoaded}
         onClose={handleCloseSettings}
         onSave={handleSaveSettings}
+        onSaveApiKey={handleSaveApiKey}
+        onClearApiKey={handleClearApiKey}
         onClearCache={handleClearCache}
       />
 

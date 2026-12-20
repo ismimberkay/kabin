@@ -72,6 +72,17 @@ fn is_cached_audio_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn is_timing_sidecar_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(|name| name.to_ascii_lowercase().ends_with(".timing.json"))
+        .unwrap_or(false)
+}
+
+fn is_cache_managed_file(path: &Path) -> bool {
+    is_cached_audio_file(path) || is_timing_sidecar_file(path)
+}
+
 pub fn get_cache_stats(cache_dir: &Path) -> Result<CacheStats, String> {
     let cache_dir_str = cache_dir.to_string_lossy().to_string();
     if !cache_dir.exists() {
@@ -91,12 +102,16 @@ pub fn get_cache_stats(cache_dir: &Path) -> Result<CacheStats, String> {
     for entry in entries {
         let entry = entry.map_err(|e| format!("Failed to inspect cache entry: {e}"))?;
         let path = entry.path();
-        if !is_cached_audio_file(&path) {
+        let is_audio = is_cached_audio_file(&path);
+        let is_sidecar = !is_audio && is_timing_sidecar_file(&path);
+        if !is_audio && !is_sidecar {
             continue;
         }
         if let Ok(meta) = entry.metadata() {
             if meta.is_file() {
-                entry_count += 1;
+                if is_audio {
+                    entry_count += 1;
+                }
                 total_bytes += meta.len();
             }
         }
@@ -120,7 +135,7 @@ pub fn clear_cache(cache_dir: &Path) -> Result<CacheStats, String> {
     for entry in entries {
         let entry = entry.map_err(|e| format!("Failed to inspect cache entry: {e}"))?;
         let path = entry.path();
-        if !is_cached_audio_file(&path) {
+        if !is_cache_managed_file(&path) {
             continue;
         }
         if let Ok(meta) = entry.metadata() {
@@ -194,5 +209,32 @@ mod tests {
         assert!(!wav_path.exists());
         assert!(!mp3_path.exists());
         assert!(keep_file.exists());
+    }
+
+    #[test]
+    fn stats_and_clear_cache_include_timing_sidecar_files() {
+        let dir = tempdir().unwrap();
+        let cache_dir = dir.path().join("tts-cache");
+
+        let key = build_cache_key("timed speech", "en", "1.0", "formal", "edge", "Andrew");
+        let audio_path = write_cache(&cache_dir, &key, "mp3", b"ID3AUDIO").unwrap();
+        let timing_path = cache_dir.join(format!("{key}.timing.json"));
+        fs::write(&timing_path, b"[{\"chunkIndex\":0}]").unwrap();
+        let orphan_timing = cache_dir.join("orphan.timing.json");
+        fs::write(&orphan_timing, b"[]").unwrap();
+        let unrelated = cache_dir.join("keep.json");
+        fs::write(&unrelated, b"{}").unwrap();
+
+        let stats = get_cache_stats(&cache_dir).unwrap();
+        assert_eq!(stats.entry_count, 1);
+        assert_eq!(stats.total_bytes, 8 + 18 + 2);
+
+        let cleared = clear_cache(&cache_dir).unwrap();
+        assert_eq!(cleared.entry_count, 0);
+        assert_eq!(cleared.total_bytes, 0);
+        assert!(!audio_path.exists());
+        assert!(!timing_path.exists());
+        assert!(!orphan_timing.exists());
+        assert!(unrelated.exists());
     }
 }

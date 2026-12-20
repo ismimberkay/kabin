@@ -95,6 +95,7 @@ fn decode_base64_audio(input: &str) -> Result<Vec<u8>, String> {
 
 pub fn save_session(
     sessions_dir: &Path,
+    cache_dir: &Path,
     payload: SaveSessionPayload,
 ) -> Result<SessionMetadata, String> {
     fs::create_dir_all(sessions_dir).map_err(|e| {
@@ -104,12 +105,23 @@ pub fn save_session(
         )
     })?;
 
-    let tts_src = Path::new(&payload.tts_audio_path);
-    if !tts_src.is_file() {
-        return Err(format!(
+    let canonical_cache_dir = fs::canonicalize(cache_dir).map_err(|_| {
+        "TTS önbellek klasörü bulunamadı; ses dosyası doğrulanamadı.".to_string()
+    })?;
+    let tts_src = fs::canonicalize(Path::new(&payload.tts_audio_path)).map_err(|_| {
+        format!(
             "Original TTS audio file not found: {}",
-            tts_src.display()
-        ));
+            payload.tts_audio_path
+        )
+    })?;
+    if !tts_src.is_file()
+        || !tts_src.starts_with(&canonical_cache_dir)
+        || tts_src == canonical_cache_dir
+    {
+        return Err(
+            "Geçersiz TTS ses yolu: yalnızca uygulama önbelleğindeki ses dosyaları kaydedilebilir."
+                .to_string(),
+        );
     }
 
     let clean_bytes = decode_base64_audio(&payload.clean_wav_base64)?;
@@ -134,7 +146,7 @@ pub fn save_session(
             .unwrap_or_else(|| "wav".to_string());
 
         let original_audio_path = folder_path.join(format!("original.{ext}"));
-        fs::copy(tts_src, &original_audio_path).map_err(|e| {
+        fs::copy(&tts_src, &original_audio_path).map_err(|e| {
             format!(
                 "Failed to copy original TTS audio to {}: {e}",
                 original_audio_path.display()
@@ -532,7 +544,12 @@ mod tests {
 
         let cached_tts = write_cache(&cache_dir, "abc123", "mp3", b"ORIGINAL_TTS_MP3").unwrap();
 
-        let s1 = save_session(&sessions_dir, sample_payload("NATO Zirvesi", &cached_tts)).unwrap();
+        let s1 = save_session(
+            &sessions_dir,
+            &cache_dir,
+            sample_payload("NATO Zirvesi", &cached_tts),
+        )
+        .unwrap();
         assert_eq!(s1.attempt_number, 1);
         assert_eq!(s1.folder_name, "nato-zirvesi_deneme-01");
         assert!(Path::new(&s1.original_audio_path).ends_with("original.mp3"));
@@ -544,7 +561,12 @@ mod tests {
         assert_eq!(fs::read(&s1.mix_audio_path).unwrap(), b"MIX_WAV_DATA_V1");
 
         let cached_tts_2 = write_cache(&cache_dir, "def456", "wav", b"ORIGINAL_TTS_WAV").unwrap();
-        let s2 = save_session(&sessions_dir, sample_payload("NATO Zirvesi", &cached_tts_2)).unwrap();
+        let s2 = save_session(
+            &sessions_dir,
+            &cache_dir,
+            sample_payload("NATO Zirvesi", &cached_tts_2),
+        )
+        .unwrap();
         assert_eq!(s2.attempt_number, 2);
         assert_eq!(s2.folder_name, "nato-zirvesi_deneme-02");
         assert!(Path::new(&s2.original_audio_path).ends_with("original.wav"));
@@ -593,7 +615,12 @@ mod tests {
         let sessions_dir = dir.path().join("sessions");
 
         let cached_tts = write_cache(&cache_dir, "mp3test", "mp3", b"ORIG_MP3").unwrap();
-        let session = save_session(&sessions_dir, sample_payload("AB Zirvesi", &cached_tts)).unwrap();
+        let session = save_session(
+            &sessions_dir,
+            &cache_dir,
+            sample_payload("AB Zirvesi", &cached_tts),
+        )
+        .unwrap();
 
         let mix_b64 = BASE64_STANDARD.encode(b"\xff\xfb\x90\x00MIX_MP3_PAYLOAD");
         let saved_mix = save_session_mp3(&sessions_dir, &session.id, "mix.mp3", &mix_b64).unwrap();
@@ -625,7 +652,12 @@ mod tests {
         let sessions_dir = dir.path().join("sessions");
 
         let cached_tts = write_cache(&cache_dir, "mixmeta", "mp3", b"ORIG_MP3").unwrap();
-        let session = save_session(&sessions_dir, sample_payload("BM Konuşması", &cached_tts)).unwrap();
+        let session = save_session(
+            &sessions_dir,
+            &cache_dir,
+            sample_payload("BM Konuşması", &cached_tts),
+        )
+        .unwrap();
 
         let updated = update_session_mix_settings(
             &sessions_dir,
@@ -717,8 +749,18 @@ mod tests {
 
         let tts_a = write_cache(&cache_dir, "trash-a", "mp3", b"ORIG_A").unwrap();
         let tts_b = write_cache(&cache_dir, "trash-b", "mp3", b"ORIG_B").unwrap();
-        let s1 = save_session(&sessions_dir, sample_payload("Birinci Oturum", &tts_a)).unwrap();
-        let s2 = save_session(&sessions_dir, sample_payload("Ikinci Oturum", &tts_b)).unwrap();
+        let s1 = save_session(
+            &sessions_dir,
+            &cache_dir,
+            sample_payload("Birinci Oturum", &tts_a),
+        )
+        .unwrap();
+        let s2 = save_session(
+            &sessions_dir,
+            &cache_dir,
+            sample_payload("Ikinci Oturum", &tts_b),
+        )
+        .unwrap();
 
         let mut trashed_paths = Vec::new();
         let remaining = trash_session_with(&sessions_dir, &s1.id, |folder_path| {
@@ -737,5 +779,33 @@ mod tests {
         assert!(mock_bin.join(&s1.folder_name).is_dir());
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id, s2.id);
+    }
+
+    #[test]
+    fn save_session_rejects_tts_audio_outside_cache_dir() {
+        let dir = tempdir().unwrap();
+        let cache_dir = dir.path().join("cache");
+        let sessions_dir = dir.path().join("sessions");
+        fs::create_dir_all(&cache_dir).unwrap();
+
+        let outside_file = dir.path().join("secret.wav");
+        fs::write(&outside_file, b"OUTSIDE_HOST_FILE").unwrap();
+
+        let direct_err = save_session(
+            &sessions_dir,
+            &cache_dir,
+            sample_payload("Escape Attempt", &outside_file),
+        )
+        .unwrap_err();
+        assert!(direct_err.contains("önbelleğindeki"));
+
+        let traversal_path = cache_dir.join("..").join("secret.wav");
+        let traversal_err = save_session(
+            &sessions_dir,
+            &cache_dir,
+            sample_payload("Traversal Attempt", &traversal_path),
+        )
+        .unwrap_err();
+        assert!(traversal_err.contains("önbelleğindeki"));
     }
 }

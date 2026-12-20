@@ -109,6 +109,7 @@ export class BoothPlayback {
   private audioContext: AudioContext | null = null;
   private audioBuffer: AudioBuffer | null = null;
   private sourceNode: AudioBufferSourceNode | null = null;
+  private gainNode: GainNode | null = null;
   private rafId: number | null = null;
   private playing = false;
   private stoppedManually = false;
@@ -117,6 +118,7 @@ export class BoothPlayback {
   private startedAtCtxTime = 0;
   private startOffsetSec = 0;
   private playbackRate = 1;
+  private volume = 1;
 
   public async load(bytes: Uint8Array): Promise<AudioBuffer> {
     this.stop();
@@ -135,6 +137,23 @@ export class BoothPlayback {
 
   public isPlaying(): boolean {
     return this.playing;
+  }
+
+  public getVolume(): number {
+    return this.volume;
+  }
+
+  public setVolume(volume: number): void {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1));
+    this.volume = clamped;
+    if (!this.gainNode) {
+      return;
+    }
+    if (this.audioContext && typeof this.gainNode.gain.setTargetAtTime === "function") {
+      this.gainNode.gain.setTargetAtTime(clamped, this.audioContext.currentTime, 0.015);
+    } else {
+      this.gainNode.gain.value = clamped;
+    }
   }
 
   public async prepareContext(): Promise<AudioContext> {
@@ -166,14 +185,28 @@ export class BoothPlayback {
     const clampedRate = Math.max(0.25, Math.min(4, Number.isFinite(playbackRate) ? playbackRate : 1));
     const clampedOffset = Math.max(0, Math.min(duration, startOffsetSec));
 
+    const token = ++this.playToken;
+    const startTime = ctx.currentTime;
+
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.playbackRate.value = clampedRate;
-    source.connect(ctx.destination);
 
-    const token = ++this.playToken;
-    const startTime = ctx.currentTime;
+    let gain: GainNode | null = null;
+    if (typeof ctx.createGain === "function") {
+      gain = ctx.createGain();
+      if (typeof gain.gain.setValueAtTime === "function") {
+        gain.gain.setValueAtTime(this.volume, startTime);
+      }
+      gain.gain.value = this.volume;
+      source.connect(gain);
+      gain.connect(ctx.destination);
+    } else {
+      source.connect(ctx.destination);
+    }
+
     this.sourceNode = source;
+    this.gainNode = gain;
     this.playing = true;
     this.stoppedManually = false;
     this.endedFired = false;
@@ -235,6 +268,15 @@ export class BoothPlayback {
       }
       try {
         source.disconnect();
+      } catch {
+      }
+    }
+
+    if (this.gainNode) {
+      const gain = this.gainNode;
+      this.gainNode = null;
+      try {
+        gain.disconnect();
       } catch {
       }
     }

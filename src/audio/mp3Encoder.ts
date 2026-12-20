@@ -1,7 +1,10 @@
 import { Mp3Encoder } from "@breezystack/lamejs";
 import type { MixSettings } from "../types/app";
+import type { Mp3WorkerRequest, Mp3WorkerResponse } from "./mp3Worker";
 import { normalizeRms, resampleLinear, softLimit } from "./mixer";
 import { uint8ToBase64 } from "./wavEncoder";
+
+let nextWorkerRequestId = 1;
 
 const MP3_BLOCK_SIZE = 1152;
 const DEFAULT_KBPS = 128;
@@ -214,4 +217,126 @@ export function encodeMixToMp3(
     mp3Base64,
     durationSec,
   };
+}
+
+function runMp3Worker(request: Mp3WorkerRequest): Promise<Mp3WorkerResponse> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL("./mp3Worker.ts", import.meta.url), {
+      type: "module",
+    });
+
+    const cleanup = () => {
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.onmessageerror = null;
+      worker.terminate();
+    };
+
+    worker.onmessage = (event: MessageEvent<Mp3WorkerResponse>) => {
+      cleanup();
+      resolve(event.data);
+    };
+
+    worker.onerror = (event: ErrorEvent) => {
+      cleanup();
+      reject(new Error(event.message || "MP3 kodlayıcı worker hatası."));
+    };
+
+    worker.onmessageerror = () => {
+      cleanup();
+      reject(new Error("MP3 kodlayıcı yanıtı okunamadı."));
+    };
+
+    worker.postMessage(request);
+  });
+}
+
+export async function encodeMixToMp3Async(
+  original: Float32Array,
+  originalSampleRate: number,
+  translation: Float32Array,
+  translationSampleRate: number,
+  settings: MixSettings,
+  kbps = DEFAULT_KBPS
+): Promise<MixMp3RenderResult> {
+  if (typeof Worker === "undefined") {
+    return encodeMixToMp3(
+      original,
+      originalSampleRate,
+      translation,
+      translationSampleRate,
+      settings,
+      kbps
+    );
+  }
+
+  let response: Mp3WorkerResponse;
+  try {
+    response = await runMp3Worker({
+      id: nextWorkerRequestId++,
+      kind: "mix",
+      original,
+      originalSampleRate,
+      translation,
+      translationSampleRate,
+      settings,
+      kbps,
+    });
+  } catch {
+    return encodeMixToMp3(
+      original,
+      originalSampleRate,
+      translation,
+      translationSampleRate,
+      settings,
+      kbps
+    );
+  }
+
+  if (!response.ok) {
+    throw new Error(response.error);
+  }
+
+  if (response.kind !== "mix") {
+    throw new Error("Beklenmeyen MP3 kodlayıcı yanıtı.");
+  }
+
+  return {
+    mp3Bytes: response.mp3Bytes,
+    mp3Base64: response.mp3Base64,
+    durationSec: response.durationSec,
+  };
+}
+
+export async function encodeMonoMp3Async(
+  samples: Float32Array,
+  sampleRate: number,
+  kbps = DEFAULT_KBPS
+): Promise<Uint8Array> {
+  if (typeof Worker === "undefined") {
+    return encodeMonoMp3(samples, sampleRate, kbps);
+  }
+
+  let response: Mp3WorkerResponse;
+  try {
+    response = await runMp3Worker({
+      id: nextWorkerRequestId++,
+      kind: "mono",
+      samples,
+      sampleRate,
+      kbps,
+    });
+  } catch {
+    return encodeMonoMp3(samples, sampleRate, kbps);
+  }
+
+  if (!response.ok) {
+    throw new Error(response.error);
+  }
+
+  if (response.kind !== "mono") {
+    throw new Error("Beklenmeyen MP3 kodlayıcı yanıtı.");
+  }
+
+  return response.mp3Bytes;
 }

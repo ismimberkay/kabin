@@ -85,6 +85,18 @@ export const SAMPLE_SPEECH: SampleSpeech = {
   ].join("\n\n"),
 };
 
+export const SAMPLE_SPEECH_TR: SampleSpeech = {
+  title: "İklim ve Adil Dönüşüm Zirvesi (Örnek)",
+  language: "tr-en",
+  speed: "intermediate",
+  tonePresetId: "diplomatic",
+  text: [
+    "Sayın Başkan, değerli delegeler, bugün iklim direncini güçlendirmek ve adil enerji dönüşümünü hızlandırmak için kritik bir dönemeçte bir araya geldik. Avrupa'dan Akdeniz havzasına kadar pek çok bölgede aşırı sıcak dalgaları, uzun süreli kuraklık ve ani sel felaketleri artık uzak bir öngörü değil; günlük yaşamın doğrudan gerçeği haline geldi.",
+    "Temiz suya, güvenli tarımsal üretime ve kesintisiz enerji altyapısına erişim zayıfladığında, iklim krizi aynı zamanda toplumsal eşitsizliği derinleştiren bir kalkınma sorununa dönüşür. Küresel emisyonlarda en düşük paya sahip bölgelerin en ağır bedeli ödemesi kabul edilemez; uluslararası politikalarımız bu sorumluluğu açık ve ölçülebilir hedeflerle karşılamalıdır.",
+    "Bu nedenle emisyon azaltım taahhütlerimizi yerel belediyeler, sanayi çalışanları ve genç araştırmacılar için somut destek mekanizmalarıyla birleştirmek zorundayız. Yenilenebilir enerjiye geçiş yalnızca çevresel bir hedef değildir; ekonomik istikrarı koruyan, istihdamı güçlendiren ve gelecek kuşaklara yaşanabilir bir dünya bırakmayı amaçlayan ortak bir uzlaşıdır.",
+  ].join("\n\n"),
+};
+
 export type DevTestSpeechKey = "short" | "medium" | "long";
 
 export const DEV_TEST_SPEECHES: Readonly<Record<DevTestSpeechKey, SampleSpeech>> = {
@@ -210,6 +222,8 @@ export interface SessionMetadata extends MixSettings {
 
 export interface AppSettings {
   geminiApiKey: string;
+  hasApiKey: boolean;
+  apiKeyHint: string | null;
   apiKeyInKeyring?: boolean;
   defaultGeminiModel: string;
   defaultGeminiVoice: string;
@@ -228,6 +242,8 @@ export interface AppSettings {
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   geminiApiKey: "",
+  hasApiKey: false,
+  apiKeyHint: null,
   apiKeyInKeyring: false,
   defaultGeminiModel: "gemini-3.8-flash-lite-tts",
   defaultGeminiVoice: "Kore",

@@ -68,7 +68,7 @@ fn normalize_inline_chars(input: &str) -> String {
             '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}' => {}
             '\u{2018}' | '\u{2019}' => out.push('\''),
             '\u{201C}' | '\u{201D}' => out.push('"'),
-            '\u{2013}' => out.push('-'),
+            '\u{2013}' | '\u{2010}' | '\u{2011}' => out.push('-'),
             '\u{2014}' => out.push_str(" — "),
             _ => out.push(ch),
         }
@@ -185,7 +185,9 @@ fn is_list_item_line(line: &str) -> bool {
         || trimmed.starts_with("* ")
         || trimmed.starts_with("• ")
         || trimmed.starts_with("▪ ")
+        || trimmed.starts_with("◦ ")
         || trimmed.starts_with("– ")
+        || trimmed.starts_with("— ")
     {
         return true;
     }
@@ -322,61 +324,304 @@ fn split_mega_paragraph(paragraph: &str) -> Vec<String> {
     }
 }
 
+fn strip_bare_urls(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0;
+
+    while i < len {
+        let rest = &input[i..];
+        let rest_bytes = rest.as_bytes();
+        let lower_prefix_matches = rest_bytes
+            .get(..8)
+            .map(|b| b.eq_ignore_ascii_case(b"https://"))
+            .unwrap_or(false)
+            || rest_bytes
+                .get(..7)
+                .map(|b| b.eq_ignore_ascii_case(b"http://"))
+                .unwrap_or(false)
+            || (rest_bytes.len() >= 7
+                && rest_bytes
+                    .get(..4)
+                    .map(|b| b.eq_ignore_ascii_case(b"www."))
+                    .unwrap_or(false));
+        let valid_boundary = i == 0
+            || input[..i]
+                .chars()
+                .next_back()
+                .map(|c| c.is_whitespace() || matches!(c, '(' | '[' | '<' | '"' | '\''))
+                .unwrap_or(true);
+
+        if lower_prefix_matches && valid_boundary {
+            let mut end = i;
+            for (rel_idx, ch) in rest.char_indices() {
+                if ch.is_whitespace() || matches!(ch, ')' | ']' | '>' | '"' | '\'') {
+                    break;
+                }
+                end = i + rel_idx + ch.len_utf8();
+            }
+            while end > i {
+                let last_ch = input[i..end].chars().next_back().unwrap();
+                if matches!(last_ch, '.' | ',' | ';' | ':' | '!' | '?') {
+                    end -= last_ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            i = end;
+            continue;
+        }
+
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+fn is_numeric_footnote_inner(inner: &str) -> bool {
+    let trimmed = inner.trim();
+    if trimmed.is_empty() || trimmed.len() > 24 {
+        return false;
+    }
+    let mut has_digit = false;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_digit() {
+            has_digit = true;
+        } else if !matches!(ch, ',' | '-' | '–' | '—' | ' ') {
+            return false;
+        }
+    }
+    has_digit
+}
+
+fn is_stage_cue_inner(inner: &str) -> bool {
+    let cleaned = inner
+        .trim()
+        .trim_matches(|c: char| matches!(c, '.' | '!' | ',' | ';' | ':' | ' ' | '\t'))
+        .to_lowercase();
+    if cleaned.is_empty() {
+        return false;
+    }
+
+    let words: Vec<&str> = cleaned.split_whitespace().collect();
+    if words.is_empty() || words.len() > 4 {
+        return false;
+    }
+
+    let mut has_core = false;
+    for word in &words {
+        let is_core = matches!(
+            *word,
+            "applause"
+                | "laughter"
+                | "laughs"
+                | "laughing"
+                | "chuckles"
+                | "cheers"
+                | "cheering"
+                | "inaudible"
+                | "unintelligible"
+                | "crosstalk"
+                | "music"
+                | "silence"
+                | "pause"
+                | "sighs"
+                | "coughs"
+                | "alkış"
+                | "alkışlar"
+                | "gülüşme"
+                | "gülüşmeler"
+                | "kahkaha"
+                | "kahkahalar"
+                | "müzik"
+                | "sessizlik"
+                | "duraklama"
+        );
+        let is_modifier = matches!(
+            *word,
+            "and"
+                | "ve"
+                | "prolonged"
+                | "sustained"
+                | "light"
+                | "loud"
+                | "brief"
+                | "long"
+                | "scattered"
+                | "playing"
+                | "background"
+                | "noise"
+                | "overlapping"
+                | "speech"
+                | "clears"
+                | "throat"
+                | "uzun"
+                | "kısa"
+                | "sesleri"
+        );
+        if is_core {
+            has_core = true;
+        } else if !is_modifier {
+            return false;
+        }
+    }
+
+    has_core || cleaned == "clears throat" || cleaned == "background noise" || cleaned == "overlapping speech"
+}
+
+fn strip_footnotes_and_cues(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let len = chars.len();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < len {
+        let ch = chars[i];
+        if ch == '[' || ch == '(' {
+            let close = if ch == '[' { ']' } else { ')' };
+            let mut j = i + 1;
+            while j < len && chars[j] != close && chars[j] != ch {
+                j += 1;
+            }
+            if j < len && chars[j] == close {
+                let inner: String = chars[i + 1..j].iter().collect();
+                let should_strip = if ch == '[' {
+                    inner.trim().is_empty()
+                        || is_numeric_footnote_inner(&inner)
+                        || is_stage_cue_inner(&inner)
+                } else {
+                    inner.trim().is_empty() || is_stage_cue_inner(&inner)
+                };
+                if should_strip {
+                    if !out.is_empty() && !out.ends_with(' ') {
+                        if let Some(&next_ch) = chars.get(j + 1) {
+                            if next_ch.is_alphanumeric() {
+                                out.push(' ');
+                            }
+                        }
+                    }
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(ch);
+        i += 1;
+    }
+
+    out
+}
+
+fn clean_inline_noise(line: &str) -> String {
+    let normalized = normalize_inline_chars(line);
+    let no_urls = strip_bare_urls(&normalized);
+    let no_cues = strip_footnotes_and_cues(&no_urls);
+    collapse_spaces(&no_cues)
+}
+
+enum PolishBlock {
+    Prose(Vec<String>),
+    List(Vec<String>),
+}
+
 pub fn polish_speech_local(raw: &str) -> String {
     let normalized_newlines = raw.replace("\r\n", "\n").replace('\r', "\n");
-    let mut blocks: Vec<Vec<String>> = Vec::new();
-    let mut current_block: Vec<String> = Vec::new();
+    let mut blocks: Vec<PolishBlock> = Vec::new();
+    let mut current_block: Option<PolishBlock> = None;
 
     for raw_line in normalized_newlines.lines() {
-        let cleaned_line = collapse_spaces(&normalize_inline_chars(raw_line));
-        if cleaned_line.is_empty() {
-            if !current_block.is_empty() {
-                blocks.push(std::mem::take(&mut current_block));
+        let pre_cleaned = collapse_spaces(&normalize_inline_chars(raw_line));
+        if pre_cleaned.is_empty() {
+            if let Some(block) = current_block.take() {
+                blocks.push(block);
             }
             continue;
         }
 
-        if is_decorative_divider(&cleaned_line) || is_standalone_page_number(&cleaned_line) {
-            if !current_block.is_empty() {
-                blocks.push(std::mem::take(&mut current_block));
+        if is_decorative_divider(&pre_cleaned) || is_standalone_page_number(&pre_cleaned) {
+            if let Some(block) = current_block.take() {
+                blocks.push(block);
             }
+            continue;
+        }
+
+        let cleaned_line = clean_inline_noise(raw_line);
+        if cleaned_line.is_empty() {
             continue;
         }
 
         if is_list_item_line(&cleaned_line) {
-            if !current_block.is_empty() {
-                blocks.push(std::mem::take(&mut current_block));
+            match &mut current_block {
+                Some(PolishBlock::List(items)) => items.push(cleaned_line),
+                other => {
+                    if let Some(block) = other.take() {
+                        blocks.push(block);
+                    }
+                    current_block = Some(PolishBlock::List(vec![cleaned_line]));
+                }
             }
-            blocks.push(vec![cleaned_line]);
             continue;
         }
 
-        current_block.push(cleaned_line);
+        match &mut current_block {
+            Some(PolishBlock::List(items)) => {
+                if let Some(last) = items.last_mut() {
+                    if should_dehyphenate(last, &cleaned_line) {
+                        last.pop();
+                        last.push_str(&cleaned_line);
+                        continue;
+                    }
+                }
+                if let Some(block) = current_block.take() {
+                    blocks.push(block);
+                }
+                current_block = Some(PolishBlock::Prose(vec![cleaned_line]));
+            }
+            Some(PolishBlock::Prose(lines)) => lines.push(cleaned_line),
+            None => current_block = Some(PolishBlock::Prose(vec![cleaned_line])),
+        }
     }
 
-    if !current_block.is_empty() {
-        blocks.push(current_block);
+    if let Some(block) = current_block.take() {
+        blocks.push(block);
     }
 
     let mut paragraphs: Vec<String> = Vec::new();
     for block in blocks {
-        let mut merged = String::new();
-        for line in block {
-            if merged.is_empty() {
-                merged.push_str(&line);
-            } else if should_dehyphenate(&merged, &line) {
-                merged.pop();
-                merged.push_str(&line);
-            } else {
-                merged.push(' ');
-                merged.push_str(&line);
+        match block {
+            PolishBlock::List(items) => {
+                let tidy_items: Vec<String> = items
+                    .into_iter()
+                    .map(|item| collapse_spaces(&item))
+                    .filter(|item| !item.is_empty())
+                    .collect();
+                if !tidy_items.is_empty() {
+                    paragraphs.push(tidy_items.join("\n"));
+                }
+            }
+            PolishBlock::Prose(lines) => {
+                let mut merged = String::new();
+                for line in lines {
+                    if merged.is_empty() {
+                        merged.push_str(&line);
+                    } else if should_dehyphenate(&merged, &line) {
+                        merged.pop();
+                        merged.push_str(&line);
+                    } else {
+                        merged.push(' ');
+                        merged.push_str(&line);
+                    }
+                }
+                let tidy = collapse_spaces(&merged);
+                if tidy.is_empty() {
+                    continue;
+                }
+                paragraphs.extend(split_mega_paragraph(&tidy));
             }
         }
-        let tidy = collapse_spaces(&merged);
-        if tidy.is_empty() {
-            continue;
-        }
-        paragraphs.extend(split_mega_paragraph(&tidy));
     }
 
     paragraphs.join("\n\n")
@@ -997,5 +1242,56 @@ Sayfa 3
             r#"{"error":{"message":"temperature is not supported","status":"INVALID_ARGUMENT"}}"#
         )
         .contains("temperature is not supported"));
+    }
+
+    #[test]
+    fn local_polish_glues_hyphenated_pdf_wraps_without_stray_space() {
+        let raw = "Our envi-\nronmental policy requires sürdürüle-\nbilir energy and cross\u{2010}\nborder cooperation.";
+        let cleaned = polish_speech_local(raw);
+        assert_eq!(
+            cleaned,
+            "Our environmental policy requires sürdürülebilir energy and crossborder cooperation."
+        );
+    }
+
+    #[test]
+    fn local_polish_strips_footnotes_stage_cues_and_bare_urls() {
+        let raw = "\
+We must invest in clean grids[1] and resilient ports[12]. (applause)
+Some speakers joked about delays [laughter] while citing data (https://example.org/report/2026) and http://data.europa.eu/climate.
+[applause]
+Thank you (especially our regional partners) for joining us (alkışlar).";
+
+        let cleaned = polish_speech_local(raw);
+        assert!(!cleaned.contains("[1]"));
+        assert!(!cleaned.contains("[12]"));
+        assert!(!cleaned.contains("(applause)"));
+        assert!(!cleaned.contains("[applause]"));
+        assert!(!cleaned.contains("[laughter]"));
+        assert!(!cleaned.contains("(alkışlar)"));
+        assert!(!cleaned.contains("https://"));
+        assert!(!cleaned.contains("http://"));
+        assert!(!cleaned.contains("()"));
+        assert!(cleaned.contains("clean grids and resilient ports."));
+        assert!(cleaned.contains("(especially our regional partners)"));
+    }
+
+    #[test]
+    fn local_polish_preserves_bullet_and_numbered_list_items_on_separate_lines() {
+        let raw = "\
+Key priorities:
+- Modernize power grids
+- Expand rail transport
+• Protect vulnerable households
+
+Next steps:
+1. Approve regional budget
+2. Launch training grants";
+
+        let cleaned = polish_speech_local(raw);
+        assert!(cleaned.contains("- Modernize power grids\n- Expand rail transport\n• Protect vulnerable households"));
+        assert!(cleaned.contains("1. Approve regional budget\n2. Launch training grants"));
+        assert!(!cleaned.contains("grids - Expand"));
+        assert!(!cleaned.contains("budget 2. Launch"));
     }
 }
