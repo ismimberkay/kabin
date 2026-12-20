@@ -318,4 +318,62 @@ describe("reconcileChangesAfterEdit", () => {
     expect(longChanges[1]).toMatchObject({ original: "was", revised: "were" });
     assertInvariants(longRevised, longChanges);
   });
+
+  it("handles large edit distances exceeding Myers cap via clean revertible fallback", () => {
+    const origWords = Array.from({ length: 900 }, (_, i) => `eski${i}`).join(" ");
+    const revWords = Array.from({ length: 900 }, (_, i) => `yeni${i}`).join(" ");
+    const original = `Giriş cümlesi. ${origWords} Kapanış cümlesi.`;
+    const revised = `Giriş cümlesi. ${revWords} Kapanış cümlesi.`;
+
+    const changes = computeInlineTextChanges(original, revised);
+    expect(changes.length).toBeGreaterThanOrEqual(1);
+    assertInvariants(revised, changes);
+
+    let text = revised;
+    let remaining = changes;
+    while (remaining.length > 0) {
+      const next = revertInlineTextChange(text, remaining, remaining[0].id);
+      text = next.text;
+      remaining = next.changes;
+      assertInvariants(text, remaining);
+    }
+    expect(text).toBe(original);
+  });
+
+  it("handles Turkish dotted/dotless I, curly apostrophes, and Unicode punctuation accurately", () => {
+    const original = "İstanbul’un çağdaş dönüşümü için ışıklı öğretim ve şüpheli ölçütler incelendi.";
+    const revised = "İstanbul’un çağdaş dönüşümü için güçlü öğretim ve şeffaf ölçütler incelendi.";
+    const changes = computeInlineTextChanges(original, revised);
+
+    expect(changes).toHaveLength(2);
+    expect(changes.map((c) => [c.original, c.revised])).toEqual([
+      ["ışıklı", "güçlü"],
+      ["şüpheli", "şeffaf"],
+    ]);
+    assertInvariants(revised, changes);
+
+    let text = revised;
+    let remaining = changes;
+    while (remaining.length > 0) {
+      const next = revertInlineTextChange(text, remaining, remaining[0].id);
+      text = next.text;
+      remaining = next.changes;
+    }
+    expect(text).toBe(original);
+  });
+
+  it("keeps Turkish NFD combining marks attached to their base letters as single word tokens", () => {
+    const original = "Türkiye büyük bir önem taşıyor.".normalize("NFD");
+    const revised = "Türkiye güçlü bir önem taşıyor.".normalize("NFD");
+    const changes = computeInlineTextChanges(original, revised);
+
+    expect(changes).toHaveLength(1);
+    expect(changes[0].original).toBe("büyük".normalize("NFD"));
+    expect(changes[0].revised).toBe("güçlü".normalize("NFD"));
+    assertInvariants(revised, changes);
+
+    const reverted = revertInlineTextChange(revised, changes, changes[0].id);
+    expect(reverted.text).toBe(original);
+    expect(reverted.changes).toEqual([]);
+  });
 });

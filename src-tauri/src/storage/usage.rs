@@ -1,16 +1,22 @@
 use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 use chrono::Local;
 
 use crate::models::DailyUsageStats;
 use crate::storage::atomic_write;
 
+fn usage_lock() -> &'static Mutex<()> {
+    static USAGE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    USAGE_LOCK.get_or_init(|| Mutex::new(()))
+}
+
 pub fn today_date_string() -> String {
     Local::now().format("%Y-%m-%d").to_string()
 }
 
-pub fn load_usage_for_date(config_dir: &Path, today: &str) -> DailyUsageStats {
+fn load_usage_for_date_unlocked(config_dir: &Path, today: &str) -> DailyUsageStats {
     let path = config_dir.join("usage.json");
     let Ok(content) = fs::read_to_string(&path) else {
         return DailyUsageStats::fresh_for_date(today.to_string());
@@ -21,12 +27,10 @@ pub fn load_usage_for_date(config_dir: &Path, today: &str) -> DailyUsageStats {
     }
 }
 
-pub fn load_usage(config_dir: &Path) -> DailyUsageStats {
-    let today = today_date_string();
-    load_usage_for_date(config_dir, &today)
-}
-
-pub fn save_usage(config_dir: &Path, stats: &DailyUsageStats) -> Result<DailyUsageStats, String> {
+fn save_usage_unlocked(
+    config_dir: &Path,
+    stats: &DailyUsageStats,
+) -> Result<DailyUsageStats, String> {
     fs::create_dir_all(config_dir).map_err(|e| {
         format!(
             "Failed to create usage directory {}: {e}",
@@ -42,13 +46,29 @@ pub fn save_usage(config_dir: &Path, stats: &DailyUsageStats) -> Result<DailyUsa
     Ok(stats.clone())
 }
 
+pub fn load_usage_for_date(config_dir: &Path, today: &str) -> DailyUsageStats {
+    let _guard = usage_lock().lock().unwrap_or_else(|e| e.into_inner());
+    load_usage_for_date_unlocked(config_dir, today)
+}
+
+pub fn load_usage(config_dir: &Path) -> DailyUsageStats {
+    let today = today_date_string();
+    load_usage_for_date(config_dir, &today)
+}
+
+pub fn save_usage(config_dir: &Path, stats: &DailyUsageStats) -> Result<DailyUsageStats, String> {
+    let _guard = usage_lock().lock().unwrap_or_else(|e| e.into_inner());
+    save_usage_unlocked(config_dir, stats)
+}
+
 pub fn update_usage_for_date<F>(config_dir: &Path, today: &str, updater: F) -> DailyUsageStats
 where
     F: FnOnce(&mut DailyUsageStats),
 {
-    let mut stats = load_usage_for_date(config_dir, today);
+    let _guard = usage_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut stats = load_usage_for_date_unlocked(config_dir, today);
     updater(&mut stats);
-    let _ = save_usage(config_dir, &stats);
+    let _ = save_usage_unlocked(config_dir, &stats);
     stats
 }
 
@@ -59,11 +79,16 @@ pub fn record_cache_hit(config_dir: &Path) -> DailyUsageStats {
     })
 }
 
-pub fn record_gemini_tts_call(config_dir: &Path) -> DailyUsageStats {
+pub fn record_gemini_tts_calls(config_dir: &Path, count: u32) -> DailyUsageStats {
     let today = today_date_string();
+    let delta = count.max(1);
     update_usage_for_date(config_dir, &today, |stats| {
-        stats.gemini_tts_calls = stats.gemini_tts_calls.saturating_add(1);
+        stats.gemini_tts_calls = stats.gemini_tts_calls.saturating_add(delta);
     })
+}
+
+pub fn record_gemini_tts_call(config_dir: &Path) -> DailyUsageStats {
+    record_gemini_tts_calls(config_dir, 1)
 }
 
 pub fn record_gemini_rate_limited(config_dir: &Path) -> DailyUsageStats {
@@ -73,11 +98,16 @@ pub fn record_gemini_rate_limited(config_dir: &Path) -> DailyUsageStats {
     })
 }
 
-pub fn record_edge_tts_call(config_dir: &Path) -> DailyUsageStats {
+pub fn record_edge_tts_calls(config_dir: &Path, count: u32) -> DailyUsageStats {
     let today = today_date_string();
+    let delta = count.max(1);
     update_usage_for_date(config_dir, &today, |stats| {
-        stats.edge_tts_calls = stats.edge_tts_calls.saturating_add(1);
+        stats.edge_tts_calls = stats.edge_tts_calls.saturating_add(delta);
     })
+}
+
+pub fn record_edge_tts_call(config_dir: &Path) -> DailyUsageStats {
+    record_edge_tts_calls(config_dir, 1)
 }
 
 pub fn record_gemini_text_polish_call(config_dir: &Path) -> DailyUsageStats {
@@ -98,13 +128,19 @@ mod tests {
         let config_dir = dir.path().join("config");
 
         let missing = load_usage_for_date(&config_dir, "2026-12-20");
-        assert_eq!(missing, DailyUsageStats::fresh_for_date("2026-12-20".to_string()));
+        assert_eq!(
+            missing,
+            DailyUsageStats::fresh_for_date("2026-12-20".to_string())
+        );
 
         fs::create_dir_all(&config_dir).unwrap();
         fs::write(config_dir.join("usage.json"), b"{corrupt json").unwrap();
 
         let corrupt = load_usage_for_date(&config_dir, "2026-12-20");
-        assert_eq!(corrupt, DailyUsageStats::fresh_for_date("2026-12-20".to_string()));
+        assert_eq!(
+            corrupt,
+            DailyUsageStats::fresh_for_date("2026-12-20".to_string())
+        );
     }
 
     #[test]

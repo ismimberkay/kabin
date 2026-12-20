@@ -227,6 +227,51 @@ describe("chunk-calibrated synchronization (Gemini TTS)", () => {
     expect(resolveTextSyncPosition(timeline, 3.5, 20).paragraphIndex).toBe(0);
     expect(resolveTextSyncPosition(timeline, 15.5, 20).paragraphIndex).toBe(1);
   });
+
+  it("skips invalid zero-duration chunks and keeps sentence timestamps monotonic", () => {
+    const paragraphs = [
+      "First valid paragraph sentence one. First valid paragraph sentence two.",
+      "Unmatched fallback paragraph text.",
+      "Third valid paragraph sentence one.",
+    ];
+    const chunks: TextChunkMeta[] = [
+      {
+        index: 0,
+        text: paragraphs[0],
+        startChar: 0,
+        endChar: paragraphs[0].length,
+        weight: 0.5,
+        startSec: 0,
+        durationSec: 10,
+      },
+      {
+        index: 1,
+        text: "invalid chunk",
+        startChar: 0,
+        endChar: 13,
+        weight: 0.1,
+        startSec: 10,
+        durationSec: 0,
+      },
+      {
+        index: 2,
+        text: paragraphs[2],
+        startChar: paragraphs[0].length + 2,
+        endChar: paragraphs[0].length + 2 + paragraphs[2].length,
+        weight: 0.4,
+        startSec: 10.5,
+        durationSec: 8,
+      },
+    ];
+
+    const timeline = buildTextTimeline(paragraphs, chunks, 18.5);
+    expect(timeline.mode).toBe("chunk-calibrated");
+    for (let i = 1; i < timeline.sentences.length; i++) {
+      expect(timeline.sentences[i].startSec).toBeGreaterThanOrEqual(
+        timeline.sentences[i - 1].startSec
+      );
+    }
+  });
 });
 
 describe("speech-weighted fallback and single-paragraph tracking", () => {
@@ -270,5 +315,123 @@ describe("speech-weighted fallback and single-paragraph tracking", () => {
       computeTextSyncPosition({ paragraphs, currentSec: 99, durationSec: 10 }).paragraphIndex
     ).toBe(1);
     expect(computeActiveParagraphIndex(paragraphs, Number.NaN)).toBe(0);
+  });
+});
+
+describe("NFD combining marks and alignment invariants", () => {
+  it("handles NFD Turkish abbreviations and word-timing matching without splitting on combining marks", () => {
+    const nfdParagraph = "Şükrü Dr. Yılmaz bugün İ.B. ile görüştü. Yeni karar açıklandı.".normalize("NFD");
+    const sentences = splitSentences(nfdParagraph);
+    expect(sentences).toHaveLength(2);
+    expect(sentences[0]).toContain("İ.B.".normalize("NFD"));
+
+    const paragraphs = ["İstanbul'da büyük gelişmeler oldu.".normalize("NFD")];
+    const chunks: TextChunkMeta[] = [
+      {
+        index: 0,
+        text: paragraphs[0],
+        startChar: 0,
+        endChar: paragraphs[0].length,
+        weight: 1,
+        startSec: 0,
+        durationSec: 4,
+        wordTimings: [
+          { startSec: 0.1, endSec: 0.8, text: "İstanbul'da" },
+          { startSec: 0.9, endSec: 1.5, text: "büyük" },
+          { startSec: 1.6, endSec: 2.8, text: "gelişmeler" },
+          { startSec: 2.9, endSec: 3.8, text: "oldu" },
+        ],
+      },
+    ];
+    const timeline = buildTextTimeline(paragraphs, chunks, 4);
+    expect(timeline.mode).toBe("word-timings");
+  });
+
+  it("prevents far-ahead duplicate short sentence matches from pinning remaining sentences to the final chunk", () => {
+    const fillerA = "Alpha policy framework covers extensive technical commitments across all participating regions and institutions today.";
+    const fillerB = "Beta implementation roadmap establishes transparent milestones for energy transition and industrial modernization now.";
+    const fillerC = "Gamma regional cooperation guarantees resilient infrastructure investment and sustainable agricultural growth ahead.";
+    const paragraphs = [
+      `Intro opening statement. Thank you. ${fillerA}`,
+      `${fillerB}`,
+      `${fillerC} Thank you.`,
+    ];
+
+    const chunk0Text = `Intro opening statement. ${fillerA}`;
+    const chunk1Text = fillerB;
+    const chunk2Text = `${fillerC} Thank you.`;
+
+    const chunks: TextChunkMeta[] = [
+      {
+        index: 0,
+        text: chunk0Text,
+        startChar: 0,
+        endChar: chunk0Text.length,
+        weight: 0.34,
+        startSec: 0,
+        durationSec: 10,
+      },
+      {
+        index: 1,
+        text: chunk1Text,
+        startChar: chunk0Text.length + 1,
+        endChar: chunk0Text.length + 1 + chunk1Text.length,
+        weight: 0.33,
+        startSec: 10,
+        durationSec: 10,
+      },
+      {
+        index: 2,
+        text: chunk2Text,
+        startChar: chunk0Text.length + chunk1Text.length + 2,
+        endChar: chunk0Text.length + chunk1Text.length + 2 + chunk2Text.length,
+        weight: 0.33,
+        startSec: 20,
+        durationSec: 10,
+      },
+    ];
+
+    const timeline = buildTextTimeline(paragraphs, chunks, 30);
+    expect(timeline.mode).toBe("chunk-calibrated");
+    expect(resolveTextSyncPosition(timeline, 5, 30).paragraphIndex).toBe(0);
+    expect(resolveTextSyncPosition(timeline, 15, 30).paragraphIndex).toBe(1);
+    expect(resolveTextSyncPosition(timeline, 25, 30).paragraphIndex).toBe(2);
+  });
+
+  it("enforces monotonic endSec and endRatio in word-timings alignment for overlapping timings", () => {
+    const paragraphs = ["First sentence here. Second sentence here. Third sentence here."];
+    const chunks: TextChunkMeta[] = [
+      {
+        index: 0,
+        text: paragraphs[0],
+        startChar: 0,
+        endChar: paragraphs[0].length,
+        weight: 1,
+        startSec: 0,
+        durationSec: 10,
+        wordTimings: [
+          { startSec: 0.5, endSec: 6.0, text: "First" },
+          { startSec: 1.0, endSec: 1.5, text: "sentence" },
+          { startSec: 1.6, endSec: 2.0, text: "here" },
+          { startSec: 2.5, endSec: 3.0, text: "Second" },
+          { startSec: 3.1, endSec: 3.5, text: "sentence" },
+          { startSec: 3.6, endSec: 4.0, text: "here" },
+          { startSec: 7.0, endSec: 7.5, text: "Third" },
+          { startSec: 7.6, endSec: 8.0, text: "sentence" },
+          { startSec: 8.1, endSec: 9.0, text: "here" },
+        ],
+      },
+    ];
+
+    const timeline = buildTextTimeline(paragraphs, chunks, 10);
+    expect(timeline.mode).toBe("word-timings");
+    for (let i = 1; i < timeline.sentences.length; i++) {
+      expect(timeline.sentences[i].endSec).toBeGreaterThanOrEqual(
+        timeline.sentences[i - 1].endSec
+      );
+      expect(timeline.sentences[i].endRatio).toBeGreaterThanOrEqual(
+        timeline.sentences[i - 1].endRatio
+      );
+    }
   });
 });

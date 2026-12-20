@@ -1,0 +1,398 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tagName:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag_name: ${{ steps.resolve.outputs.tag_name }}
+      commit_sha: ${{ steps.resolve.outputs.commit_sha }}
+      is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
+      skip_release: ${{ steps.resolve.outputs.skip_release }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve release tag and immutable commit
+        id: resolve
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          INPUT_TAG_NAME: ${{ inputs.tagName }}
+        with:
+          script: |
+            const fs = require('fs');
+            const { execFileSync } = require('child_process');
+
+            const SEMVER_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+            const git = (args) =>
+              execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+            const resolveTagCommit = (tag) => {
+              try {
+                return git(['rev-parse', '-q', '--verify', `refs/tags/${tag}^{commit}`]);
+              } catch {
+                return null;
+              }
+            };
+
+            const validateReleaseTag = (tag) => {
+              if (!SEMVER_TAG_RE.test(tag)) {
+                core.setFailed(
+                  `Invalid release tag "${tag}": tag must start with "v" followed by valid SemVer (e.g. v0.1.0).`
+                );
+                return false;
+              }
+              try {
+                git(['check-ref-format', `refs/tags/${tag}`]);
+              } catch {
+                core.setFailed(`Invalid release tag name: "${tag}"`);
+                return false;
+              }
+              return true;
+            };
+
+            const inputTag = (process.env.INPUT_TAG_NAME || '').trim();
+            let tagName = '';
+            let commitSha = '';
+
+            if (context.eventName === 'push') {
+              if (!context.ref || !context.ref.startsWith('refs/tags/')) {
+                core.setFailed(`Expected tag ref for push event, got: ${context.ref}`);
+                return;
+              }
+              tagName = context.ref.slice('refs/tags/'.length);
+              if (!validateReleaseTag(tagName)) {
+                return;
+              }
+              commitSha = resolveTagCommit(tagName) || git(['rev-parse', '--verify', 'HEAD']);
+            } else if (inputTag) {
+              if (!validateReleaseTag(inputTag)) {
+                return;
+              }
+              tagName = inputTag;
+              commitSha = resolveTagCommit(tagName) || git(['rev-parse', '--verify', 'HEAD']);
+            } else {
+              const conf = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8'));
+              tagName = `v${conf.version}`;
+              if (!validateReleaseTag(tagName)) {
+                return;
+              }
+              const headSha = git(['rev-parse', '--verify', 'HEAD']);
+              const existingTagSha = resolveTagCommit(tagName);
+              if (existingTagSha && existingTagSha !== headSha) {
+                core.setFailed(
+                  `Tag ${tagName} already exists at ${existingTagSha}, which differs from HEAD (${headSha}). Pass inputs.tagName explicitly or dispatch from the tagged commit.`
+                );
+                return;
+              }
+              commitSha = headSha;
+            }
+
+            if (!/^[0-9a-f]{40}$/i.test(commitSha)) {
+              core.setFailed(`Resolved commit SHA is invalid: "${commitSha}"`);
+              return;
+            }
+
+            const expectedVersion = tagName.slice(1);
+            const isPrerelease = expectedVersion.includes('-');
+
+            let skipRelease = false;
+            if (context.eventName === 'push') {
+              const { owner, repo } = context.repo;
+              let existingRelease = null;
+              try {
+                const response = await github.rest.repos.getReleaseByTag({
+                  owner,
+                  repo,
+                  tag: tagName,
+                });
+                existingRelease = response.data;
+              } catch (err) {
+                if (!err || err.status !== 404) {
+                  throw err;
+                }
+              }
+
+              if (existingRelease && !existingRelease.draft) {
+                const releaseTarget = (existingRelease.target_commitish || '').trim();
+                if (
+                  /^[0-9a-f]{40}$/i.test(releaseTarget) &&
+                  releaseTarget.toLowerCase() !== commitSha.toLowerCase()
+                ) {
+                  core.setFailed(
+                    `Release ${tagName} is already published at ${releaseTarget}, which differs from pushed tag commit ${commitSha}.`
+                  );
+                  return;
+                }
+                core.notice(
+                  `Release ${tagName} is already published (${existingRelease.html_url || existingRelease.id}) for commit ${commitSha}; skipping duplicate release workflow run.`
+                );
+                skipRelease = true;
+              }
+            }
+
+            core.setOutput('tag_name', tagName);
+            core.setOutput('commit_sha', commitSha);
+            core.setOutput('is_prerelease', String(isPrerelease));
+            core.setOutput('skip_release', String(skipRelease));
+
+  test:
+    needs: prepare
+    if: needs.prepare.outputs.skip_release != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Install Linux system dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            curl \
+            wget \
+            file \
+            pkg-config \
+            libxdo-dev \
+            libssl-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libwebkit2gtk-4.1-dev \
+            libdbus-1-dev \
+            libfuse2 \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-tools \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad \
+            gstreamer1.0-libav \
+            patchelf
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri -> target
+          key: release-test-${{ matrix.os }}
+
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test
+      - run: npx vite build
+
+      - working-directory: src-tauri
+        run: cargo fmt --check
+      - working-directory: src-tauri
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - working-directory: src-tauri
+        run: cargo test --locked
+
+  create-release:
+    needs: [prepare, test]
+    if: needs.prepare.outputs.skip_release != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.release.outputs.release_id }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Create or update draft release
+        id: release
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
+          COMMIT_SHA: ${{ needs.prepare.outputs.commit_sha }}
+        with:
+          script: |
+            const fs = require('fs');
+            const tagName = (process.env.TAG_NAME || '').trim();
+            const commitSha = (process.env.COMMIT_SHA || '').trim();
+            if (!/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(tagName) || !/^[0-9a-f]{40}$/i.test(commitSha)) {
+              core.setFailed(`Invalid release inputs from prepare job: tagName="${tagName}", commitSha="${commitSha}"`);
+              return;
+            }
+            const expectedVersion = tagName.slice(1);
+            const pkgVersion = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
+            const tauriVersion = JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json', 'utf8')).version;
+            const cargoToml = fs.readFileSync('src-tauri/Cargo.toml', 'utf8');
+            const pkgSectionMatch = cargoToml.match(/\[package\][\s\S]*?(?=\r?\n\[|$)/);
+            const cargoVersionMatch =
+              pkgSectionMatch && pkgSectionMatch[0].match(/^\s*version\s*=\s*"([^"]+)"/m);
+            const cargoVersion = cargoVersionMatch ? cargoVersionMatch[1] : null;
+            if (
+              !expectedVersion ||
+              pkgVersion !== expectedVersion ||
+              tauriVersion !== expectedVersion ||
+              cargoVersion !== expectedVersion
+            ) {
+              core.setFailed(
+                `Version mismatch for tag ${tagName}: package.json=${pkgVersion}, src-tauri/tauri.conf.json=${tauriVersion}, src-tauri/Cargo.toml=${cargoVersion}`
+              );
+              return;
+            }
+            const isPrerelease = expectedVersion.includes('-');
+            const { owner, repo } = context.repo;
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              owner,
+              repo,
+              per_page: 100,
+            });
+            if (releases.some((r) => r.tag_name === tagName && !r.draft)) {
+              core.setFailed(`Release ${tagName} is already published and cannot be overwritten.`);
+              return;
+            }
+            const existingDraft = releases.find((r) => r.tag_name === tagName && r.draft);
+            let releaseId;
+            if (existingDraft) {
+              releaseId = existingDraft.id;
+              await github.rest.repos.updateRelease({
+                owner,
+                repo,
+                release_id: releaseId,
+                target_commitish: commitSha,
+                prerelease: isPrerelease,
+              });
+              for (const asset of existingDraft.assets || []) {
+                await github.rest.repos.deleteReleaseAsset({
+                  owner,
+                  repo,
+                  asset_id: asset.id,
+                });
+              }
+            } else {
+              const created = await github.rest.repos.createRelease({
+                owner,
+                repo,
+                tag_name: tagName,
+                target_commitish: commitSha,
+                name: `Kabin ${tagName}`,
+                body: 'See the assets below to download and install this version of Kabin.',
+                draft: true,
+                prerelease: isPrerelease,
+              });
+              releaseId = created.data.id;
+            }
+            core.setOutput('release_id', String(releaseId));
+            core.setOutput('tag_name', tagName);
+
+  publish-tauri:
+    needs: [prepare, test, create-release]
+    if: needs.prepare.outputs.skip_release != 'true'
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            args: ''
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            args: '--target aarch64-apple-darwin'
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+            args: '--target x86_64-apple-darwin'
+          - platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            args: ''
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Install Linux system dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            curl \
+            wget \
+            file \
+            pkg-config \
+            libxdo-dev \
+            libssl-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libwebkit2gtk-4.1-dev \
+            libdbus-1-dev \
+            libfuse2 \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-tools \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad \
+            gstreamer1.0-libav \
+            patchelf
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.platform }}-${{ matrix.target }}
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          args: ${{ matrix.args }}

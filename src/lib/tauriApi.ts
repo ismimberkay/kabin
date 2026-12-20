@@ -1,16 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AppSettings,
   CacheStats,
   DailyUsageStats,
+  LanguageDirection,
+  MixSettings,
   PolishTextRequest,
   PolishTextResult,
-  ProviderInfo,
   SaveSessionPayload,
   SessionMetadata,
   SourceDocument,
+  TtsEngine,
   TtsRequest,
   TtsResult,
   UpdateCheckResult,
@@ -18,6 +18,66 @@ import type {
 } from "../types/app";
 
 const DESKTOP_ONLY_ERROR = "Bu özellik yalnızca Kabin masaüstü uygulamasında çalışır.";
+
+export interface SaveSessionMixSettingsPayload extends MixSettings {
+  sessionId: string;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function assertArrayBuffer(value: unknown, context = "read_binary_file"): ArrayBuffer {
+  if (value instanceof ArrayBuffer) {
+    return value;
+  }
+  if (ArrayBuffer.isView(value)) {
+    const view = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    return view.slice().buffer;
+  }
+  throw new Error(`Beklenmeyen ikili dosya yanıtı (${context}).`);
+}
+
+export function assertAppSettings(value: unknown, context = "settings"): AppSettings {
+  if (
+    !isPlainRecord(value) ||
+    typeof value.defaultGeminiModel !== "string" ||
+    typeof value.defaultOriginalGain !== "number" ||
+    typeof value.defaultTranslationGain !== "number" ||
+    typeof value.onboardingCompleted !== "boolean"
+  ) {
+    throw new Error(`Geçersiz uygulama ayarları yanıtı (${context}).`);
+  }
+  return value as unknown as AppSettings;
+}
+
+export function assertSessionMetadata(value: unknown, context = "session"): SessionMetadata {
+  if (
+    !isPlainRecord(value) ||
+    typeof value.id !== "string" ||
+    typeof value.sourceTitle !== "string" ||
+    typeof value.originalAudioPath !== "string" ||
+    typeof value.cleanAudioPath !== "string" ||
+    typeof value.mixAudioPath !== "string" ||
+    typeof value.durationSec !== "number"
+  ) {
+    throw new Error(`Geçersiz oturum verisi yanıtı (${context}).`);
+  }
+  return value as unknown as SessionMetadata;
+}
+
+export function assertTtsResult(value: unknown, context = "tts"): TtsResult {
+  if (
+    !isPlainRecord(value) ||
+    typeof value.cacheKey !== "string" ||
+    typeof value.audioPath !== "string" ||
+    typeof value.engineUsed !== "string" ||
+    !Array.isArray(value.chunks)
+  ) {
+    throw new Error(`Geçersiz seslendirme yanıtı (${context}).`);
+  }
+  return value as unknown as TtsResult;
+}
 
 export function isTauriRuntime(): boolean {
   if (typeof window === "undefined") {
@@ -37,33 +97,23 @@ function assertTauriRuntime(): void {
 
 async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   assertTauriRuntime();
-  return invoke<T>(cmd, args);
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (err) {
+    throw err instanceof Error ? err : new Error(typeof err === "string" ? err : String(err));
+  }
 }
 
 export async function pickSourceFile(): Promise<string | null> {
-  assertTauriRuntime();
-  const selected = await open({
-    multiple: false,
-    directory: false,
-    title: "Konuşma Metni Seç",
-    filters: [
-      {
-        name: "Belgeler (.txt, .docx, .pdf)",
-        extensions: ["txt", "docx", "pdf"],
-      },
-    ],
-  });
-  return typeof selected === "string" ? selected : null;
+  return invokeTauri<string | null>("pick_source_file");
+}
+
+export async function pickExternalAudioFile(): Promise<string | null> {
+  return invokeTauri<string | null>("pick_external_audio_file");
 }
 
 export async function pickDirectory(): Promise<string | null> {
-  assertTauriRuntime();
-  const selected = await open({
-    multiple: false,
-    directory: true,
-    title: "Kayıt Klasörü Seç",
-  });
-  return typeof selected === "string" ? selected : null;
+  return invokeTauri<string | null>("pick_output_directory");
 }
 
 export async function readSourceFile(path: string): Promise<SourceDocument> {
@@ -71,20 +121,33 @@ export async function readSourceFile(path: string): Promise<SourceDocument> {
 }
 
 export async function prepareTts(request: TtsRequest): Promise<TtsResult> {
-  return invokeTauri<TtsResult>("prepare_tts", { request });
+  const result = await invokeTauri<unknown>("prepare_tts", { request });
+  return assertTtsResult(result, "prepare_tts");
 }
 
 export async function previewVoice(
-  engine: "gemini-lite" | "edge",
+  engine: TtsEngine,
   voice: string,
-  language: "en-tr" | "tr-en"
+  language: LanguageDirection,
+  model?: string
 ): Promise<TtsResult> {
-  return invokeTauri<TtsResult>("preview_voice", { engine, voice, language });
+  const result = await invokeTauri<unknown>("preview_voice", {
+    engine,
+    voice,
+    language,
+    model: model ?? null,
+  });
+  return assertTtsResult(result, "preview_voice");
 }
 
 export async function readBinaryFile(path: string): Promise<Uint8Array> {
-  const buffer = await invokeTauri<ArrayBuffer>("read_binary_file", { path });
-  return new Uint8Array(buffer);
+  const raw = await invokeTauri<unknown>("read_binary_file", { path });
+  return new Uint8Array(assertArrayBuffer(raw, "read_binary_file"));
+}
+
+export async function readExternalAudioFile(path: string): Promise<Uint8Array> {
+  const raw = await invokeTauri<unknown>("read_external_audio_file", { path });
+  return new Uint8Array(assertArrayBuffer(raw, "read_external_audio_file"));
 }
 
 export async function getCacheStats(): Promise<CacheStats> {
@@ -96,22 +159,20 @@ export async function clearTtsCache(): Promise<CacheStats> {
 }
 
 export async function saveSession(payload: SaveSessionPayload): Promise<SessionMetadata> {
-  return invokeTauri<SessionMetadata>("save_session", { payload });
+  const result = await invokeTauri<unknown>("save_session", { payload });
+  return assertSessionMetadata(result, "save_session");
 }
 
 export async function updateSessionMix(payload: UpdateMixPayload): Promise<SessionMetadata> {
-  return invokeTauri<SessionMetadata>("update_session_mix", { payload });
+  const result = await invokeTauri<unknown>("update_session_mix", { payload });
+  return assertSessionMetadata(result, "update_session_mix");
 }
 
-export async function saveSessionMixSettings(payload: {
-  sessionId: string;
-  originalGain: number;
-  translationGain: number;
-  syncOffsetMs: number;
-  normalize: boolean;
-  stereoSplit: boolean;
-}): Promise<SessionMetadata> {
-  return invokeTauri<SessionMetadata>("save_session_mix_settings", { payload });
+export async function saveSessionMixSettings(
+  payload: SaveSessionMixSettingsPayload
+): Promise<SessionMetadata> {
+  const result = await invokeTauri<unknown>("save_session_mix_settings", { payload });
+  return assertSessionMetadata(result, "save_session_mix_settings");
 }
 
 export async function saveSessionMp3(
@@ -123,15 +184,19 @@ export async function saveSessionMp3(
 }
 
 export async function listSessions(): Promise<SessionMetadata[]> {
-  return invokeTauri<SessionMetadata[]>("list_sessions");
+  const raw = await invokeTauri<unknown>("list_sessions");
+  if (!Array.isArray(raw)) {
+    throw new Error("Geçersiz oturum listesi yanıtı (list_sessions).");
+  }
+  return raw.map((item) => assertSessionMetadata(item, "list_sessions"));
 }
 
 export async function trashSession(sessionId: string): Promise<SessionMetadata[]> {
-  return invokeTauri<SessionMetadata[]>("trash_session", { sessionId });
-}
-
-export async function listTtsProviders(): Promise<ProviderInfo[]> {
-  return invokeTauri<ProviderInfo[]>("list_tts_providers");
+  const raw = await invokeTauri<unknown>("trash_session", { sessionId });
+  if (!Array.isArray(raw)) {
+    throw new Error("Geçersiz oturum listesi yanıtı (trash_session).");
+  }
+  return raw.map((item) => assertSessionMetadata(item, "trash_session"));
 }
 
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
@@ -139,19 +204,23 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
 }
 
 export async function getSettings(): Promise<AppSettings> {
-  return invokeTauri<AppSettings>("get_settings");
+  const result = await invokeTauri<unknown>("get_settings");
+  return assertAppSettings(result, "get_settings");
 }
 
 export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
-  return invokeTauri<AppSettings>("save_settings", { settings });
+  const result = await invokeTauri<unknown>("save_settings", { settings });
+  return assertAppSettings(result, "save_settings");
 }
 
 export async function setGeminiApiKey(apiKey: string): Promise<AppSettings> {
-  return invokeTauri<AppSettings>("set_gemini_api_key", { apiKey });
+  const result = await invokeTauri<unknown>("set_gemini_api_key", { apiKey });
+  return assertAppSettings(result, "set_gemini_api_key");
 }
 
 export async function clearGeminiApiKey(): Promise<AppSettings> {
-  return invokeTauri<AppSettings>("clear_gemini_api_key");
+  const result = await invokeTauri<unknown>("clear_gemini_api_key");
+  return assertAppSettings(result, "clear_gemini_api_key");
 }
 
 export async function openPathInExplorer(path: string): Promise<void> {
@@ -159,8 +228,7 @@ export async function openPathInExplorer(path: string): Promise<void> {
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
-  assertTauriRuntime();
-  return openUrl(url);
+  return invokeTauri<void>("open_external_url", { url });
 }
 
 export async function getDailyUsage(): Promise<DailyUsageStats> {

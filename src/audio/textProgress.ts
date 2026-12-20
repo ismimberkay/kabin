@@ -134,7 +134,7 @@ function normalizeTokenForAlignment(raw: string): string {
 
 function isAbbreviationBeforeDot(text: string, dotIndex: number): boolean {
   let start = dotIndex - 1;
-  while (start >= 0 && /[\p{L}.]/u.test(text[start])) {
+  while (start >= 0 && /[\p{L}\p{M}.]/u.test(text[start])) {
     start -= 1;
   }
   const token = text.slice(start + 1, dotIndex);
@@ -147,11 +147,11 @@ function isAbbreviationBeforeDot(text: string, dotIndex: number): boolean {
     return true;
   }
 
-  if (token.length === 1 && /[\p{L}]/u.test(token)) {
+  if (/^[\p{L}]\p{M}*$/u.test(token)) {
     return true;
   }
 
-  if (/^([\p{L}]\.)+[\p{L}]$/u.test(token)) {
+  if (/^([\p{L}]\p{M}*\.)+[\p{L}]\p{M}*$/u.test(token)) {
     return true;
   }
 
@@ -385,7 +385,7 @@ interface TextWordRef {
 }
 
 function extractNormalizedWords(text: string): string[] {
-  const rawMatches = text.match(/[\p{L}\p{N}]+/gu);
+  const rawMatches = text.match(/[\p{L}\p{M}\p{N}]+/gu);
   if (!rawMatches) {
     return [];
   }
@@ -577,14 +577,16 @@ function alignSentencesWithWordTimings(
   }
 
   let prevStart = 0;
+  let prevEnd = 0;
   for (let i = 0; i < sentences.length; i++) {
     const rawStart = Math.max(prevStart, sentenceStarts[i] ?? prevStart);
-    const rawEnd = Math.max(rawStart, sentenceEnds[i] ?? rawStart);
+    const rawEnd = Math.max(rawStart, prevEnd, sentenceEnds[i] ?? rawStart);
     sentences[i].startSec = rawStart;
     sentences[i].endSec = rawEnd;
     sentences[i].startRatio = rawStart / effectiveEnd;
     sentences[i].endRatio = rawEnd / effectiveEnd;
     prevStart = rawStart;
+    prevEnd = rawEnd;
   }
 
   return true;
@@ -618,7 +620,7 @@ function extractCalibratedChunks(chunks?: TextChunkMeta[]): CalibratedChunk[] {
       !Number.isFinite(c.durationSec) ||
       c.durationSec <= 0
     ) {
-      return [];
+      continue;
     }
 
     const normText = c.text.replace(/\s+/g, " ").trim();
@@ -672,6 +674,7 @@ function assignSentencesToChunks(
   totalSentenceChars = Math.max(1, totalSentenceChars);
 
   let consumedChars = 0;
+  let prevOwner = 0;
 
   for (let i = 0; i < sentences.length; i++) {
     const normSent = sentences[i].text.replace(/\s+/g, " ").trim();
@@ -685,12 +688,20 @@ function assignSentencesToChunks(
       }
     }
 
+    const expectedPos = Math.floor(
+      ((consumedChars + normSent.length / 2) / totalSentenceChars) * totalLen
+    );
+    const maxLead = Math.max(240, Math.floor(totalLen * 0.25));
+    if (matchPos >= 0 && matchPos > expectedPos + maxLead) {
+      matchPos = -1;
+    }
+
     let anchorPos: number;
     if (matchPos >= 0) {
       anchorPos = matchPos + Math.floor(normSent.length / 2);
       searchCursor = matchPos + Math.max(1, Math.min(normSent.length, probe.length));
     } else {
-      anchorPos = Math.floor(((consumedChars + normSent.length / 2) / totalSentenceChars) * totalLen);
+      anchorPos = expectedPos;
     }
 
     consumedChars += normSent.length;
@@ -702,6 +713,8 @@ function assignSentencesToChunks(
         break;
       }
     }
+    owner = Math.max(prevOwner, owner);
+    prevOwner = owner;
     assignments[i] = owner;
   }
 

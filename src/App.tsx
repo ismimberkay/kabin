@@ -8,17 +8,23 @@ import {
   revertInlineTextChange,
 } from "./audio/textDiff";
 import type { TextDiffChange } from "./audio/textDiff";
-import type { AppliedMicConstraints, MicOptions, VuLevels } from "./audio/types";
+import type { AppliedMicConstraints, MicOptions } from "./audio/types";
 import { DevToolsPanel } from "./components/DevToolsPanel";
 import { MixStudio } from "./components/MixStudio";
 import { PracticeBooth } from "./components/PracticeBooth";
 import { SessionArchive } from "./components/SessionArchive";
 import type { AppViewMode } from "./components/SessionArchive";
-import { SettingsModal } from "./components/SettingsModal";
+import {
+  EDGE_EN_VOICE_OPTIONS,
+  EDGE_TR_VOICE_OPTIONS,
+  GEMINI_VOICE_OPTIONS,
+  SettingsModal,
+} from "./components/SettingsModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { SourceInputPanel } from "./components/SourceInputPanel";
 import type { PolishFeedback } from "./components/SourceInputPanel";
 import { SpeechControls } from "./components/SpeechControls";
+import type { VuMeterLevels } from "./components/VuMeter";
 import { WelcomeOnboardingModal } from "./components/WelcomeOnboardingModal";
 import {
   clearGeminiApiKey,
@@ -29,9 +35,13 @@ import {
   getSettings,
   isTauriRuntime,
   listSessions,
+  pickExternalAudioFile,
+  pickSourceFile,
   polishSpeechText,
   prepareTts,
   readBinaryFile,
+  readExternalAudioFile,
+  readSourceFile,
   saveSettings,
   setGeminiApiKey,
   trashSession,
@@ -83,13 +93,38 @@ function hasStoredGeminiKey(appSettings: AppSettings): boolean {
   return Boolean(appSettings.hasApiKey || appSettings.geminiApiKey.trim().length > 0);
 }
 
-function createEmptyDailyUsage(): DailyUsageStats {
+function canRestoreFocusTo(el: HTMLElement | null): el is HTMLElement {
+  if (
+    !el ||
+    el === document.body ||
+    el === document.documentElement ||
+    !el.isConnected ||
+    el.hasAttribute("disabled") ||
+    el.closest("[inert]")
+  ) {
+    return false;
+  }
+  let cur: HTMLElement | null = el;
+  while (cur) {
+    if (cur.inert) {
+      return false;
+    }
+    cur = cur.parentElement;
+  }
+  return true;
+}
+
+function getLocalDateKey(): string {
   const now = new Date();
   const yyyy = now.getFullYear();
   const mm = String(now.getMonth() + 1).padStart(2, "0");
   const dd = String(now.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function createEmptyDailyUsage(): DailyUsageStats {
   return {
-    date: `${yyyy}-${mm}-${dd}`,
+    date: getLocalDateKey(),
     geminiTtsCalls: 0,
     cacheHitsSaved: 0,
     geminiTextPolishCalls: 0,
@@ -344,6 +379,23 @@ function isValidSpeedLevel(value: string): value is SpeedLevel {
   );
 }
 
+function resolveExternalAudioMime(name: string): string {
+  const lower = name.trim().toLowerCase();
+  if (lower.endsWith(".wav")) {
+    return "audio/wav";
+  }
+  if (lower.endsWith(".m4a")) {
+    return "audio/mp4";
+  }
+  if (lower.endsWith(".ogg")) {
+    return "audio/ogg";
+  }
+  if (lower.endsWith(".flac")) {
+    return "audio/flac";
+  }
+  return "audio/mpeg";
+}
+
 function resolveToneRequestKey(presetId: string, customTone: string): string {
   const trimmed = customTone.trim();
   if (trimmed.length > 0) {
@@ -377,6 +429,14 @@ export function App() {
   const [expandSettingsApiGuide, setExpandSettingsApiGuide] = useState(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [blindMode, setBlindMode] = useState(false);
+  const [externalAudio, setExternalAudio] = useState<{
+    name: string;
+    path: string;
+    bytes: Uint8Array;
+    durationSec: number;
+  } | null>(null);
 
   const [sourceTitle, setSourceTitle] = useState("");
   const [sourceText, setSourceText] = useState("");
@@ -398,7 +458,6 @@ export function App() {
   const [isRefreshingDevices, setIsRefreshingDevices] = useState(false);
   const [micRetryNonce, setMicRetryNonce] = useState(0);
   const [micError, setMicError] = useState<string | null>(null);
-  const [vu, setVu] = useState<VuLevels>({ rms: 0, peak: 0, clipping: false });
   const [isMicMonitoring, setIsMicMonitoring] = useState(false);
   const [isLoopbackEnabled, setIsLoopbackEnabled] = useState(false);
   const [appliedConstraints, setAppliedConstraints] = useState<AppliedMicConstraints | null>(null);
@@ -409,6 +468,9 @@ export function App() {
 
   const [isPreparingTts, setIsPreparingTts] = useState(false);
   const [isStartingPractice, setIsStartingPractice] = useState(false);
+  const [isLoadingSourceFile, setIsLoadingSourceFile] = useState(false);
+  const [isLoadingExternalAudio, setIsLoadingExternalAudio] = useState(false);
+  const [isExportingMix, setIsExportingMix] = useState(false);
   const [prepareError, setPrepareError] = useState<string | null>(null);
   const [preparedAudio, setPreparedAudio] = useState<PreparedAudioState | null>(null);
   const [hasUnsavedMix, setHasUnsavedMix] = useState(false);
@@ -418,16 +480,57 @@ export function App() {
     useState<RecordingDiagnostics | null>(null);
 
   const micMonitorRef = useRef<MicMonitor | null>(null);
+  const vuSubscribersRef = useRef<Set<(levels: VuMeterLevels) => void>>(new Set());
+  const prepareReqIdRef = useRef(0);
+  const polishReqIdRef = useRef(0);
+  const sourceFileReqIdRef = useRef(0);
+  const retryExternalReqIdRef = useRef(0);
+  const autoTitleReqIdRef = useRef(0);
+  const settingsLoadedOkRef = useRef(false);
+  const dailyUsageDateRef = useRef<string | null>(null);
+  dailyUsageDateRef.current = dailyUsage?.date ?? null;
+  const pendingRetryPrepareErrorRef = useRef<string | null>(null);
+  const awaitingRetryEffectFlushRef = useRef<boolean>(false);
+  const unsavedDialogRef = useRef<HTMLDivElement | null>(null);
+  const prevFocusedBeforeUnsavedRef = useRef<HTMLElement | null>(null);
   const loopbackRef = useRef<boolean>(false);
+
+  const emitVuLevels = useCallback((levels: VuMeterLevels) => {
+    for (const listener of vuSubscribersRef.current) {
+      listener(levels);
+    }
+  }, []);
+
+  const subscribeVuLevels = useCallback((cb: (levels: VuMeterLevels) => void) => {
+    vuSubscribersRef.current.add(cb);
+    return () => {
+      vuSubscribersRef.current.delete(cb);
+    };
+  }, []);
   const filePickerTriggerRef = useRef<(() => void) | null>(null);
+  const isSettingsBusyRef = useRef<boolean>(false);
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
+  const engineRef = useRef<TtsEngine>(engine);
+  engineRef.current = engine;
+  const sessionsRef = useRef<SessionMetadata[]>(sessions);
+  sessionsRef.current = sessions;
+  const selectedSessionIdRef = useRef<string | null>(selectedSessionId);
+  selectedSessionIdRef.current = selectedSessionId;
   const sourceTextRef = useRef<string>(sourceText);
   sourceTextRef.current = sourceText;
   const sourceTitleRef = useRef<string>(sourceTitle);
   sourceTitleRef.current = sourceTitle;
   const inlineChangesRef = useRef<TextDiffChange[]>(inlineChanges);
   inlineChangesRef.current = inlineChanges;
+  const activeViewRef = useRef<AppViewMode>(activeView);
+  activeViewRef.current = activeView;
+  const studioStageRef = useRef<StudioStage>(studioStage);
+  studioStageRef.current = studioStage;
+
+  const handleSettingsBusyChange = useCallback((busy: boolean) => {
+    isSettingsBusyRef.current = busy;
+  }, []);
 
   const refreshDailyUsage = useCallback(async () => {
     if (!isTauriRuntime()) {
@@ -460,33 +563,66 @@ export function App() {
     }
   }, []);
 
-  const reloadSessionsAndCache = useCallback(async () => {
-    try {
-      const [loadedSessions, loadedCache] = await Promise.all([
-        listSessions(),
-        getCacheStats(),
-      ]);
-      setSessions(loadedSessions);
-      setCacheStats(loadedCache);
-    } catch {
-      return;
-    } finally {
-      setCacheStatsLoaded(true);
+  const reloadSessionsAndCache = useCallback(async (): Promise<SessionMetadata[]> => {
+    const [sessionsRes, cacheRes] = await Promise.allSettled([
+      listSessions(),
+      getCacheStats(),
+    ]);
+    if (sessionsRes.status === "fulfilled") {
+      sessionsRef.current = sessionsRes.value;
+      setSessions(sessionsRes.value);
+      setSelectedSessionId((current) => {
+        if (current && sessionsRes.value.some((item) => item.id === current)) {
+          selectedSessionIdRef.current = current;
+          return current;
+        }
+        const fallbackId = sessionsRes.value[0]?.id ?? null;
+        selectedSessionIdRef.current = fallbackId;
+        return fallbackId;
+      });
+    } else {
+      sessionsRef.current = [];
+      setSessions([]);
+      selectedSessionIdRef.current = null;
+      setSelectedSessionId(null);
     }
+    if (cacheRes.status === "fulfilled") {
+      setCacheStats(cacheRes.value);
+    }
+    setCacheStatsLoaded(true);
+    return sessionsRes.status === "fulfilled" ? sessionsRes.value : [];
   }, []);
 
+  const refreshDiagnostics = useCallback(async () => {
+    const [cacheRes] = await Promise.allSettled([
+      isTauriRuntime() ? getCacheStats() : Promise.resolve(null),
+      refreshDailyUsage(),
+    ]);
+    if (cacheRes.status === "fulfilled" && cacheRes.value !== null) {
+      setCacheStats(cacheRes.value);
+      setCacheStatsLoaded(true);
+    }
+  }, [refreshDailyUsage]);
+
   useEffect(() => {
+    let cancelled = false;
+
     const boot = async () => {
-      try {
-        const [loadedSettings, loadedSessions, loadedCache, loadedUsage] = await Promise.all([
-          getSettings(),
-          listSessions(),
-          getCacheStats(),
-          getDailyUsage().catch(() => createEmptyDailyUsage()),
-        ]);
+      const [settingsRes, sessionsRes, cacheRes, usageRes] = await Promise.allSettled([
+        getSettings(),
+        listSessions(),
+        getCacheStats(),
+        getDailyUsage(),
+      ]);
+      if (cancelled) {
+        return;
+      }
+
+      if (settingsRes.status === "fulfilled") {
+        settingsLoadedOkRef.current = true;
         const normalizedSettings: AppSettings = {
           ...DEFAULT_APP_SETTINGS,
-          ...loadedSettings,
+          ...settingsRes.value,
         };
         const hasKey = hasStoredGeminiKey(normalizedSettings);
         settingsRef.current = normalizedSettings;
@@ -497,31 +633,66 @@ export function App() {
         setNoiseSuppression(normalizedSettings.noiseSuppression);
         setHideTextDuringPractice(normalizedSettings.hideTextDuringPractice);
         if (normalizedSettings.defaultGeminiModel === "gemini-3.8-flash-tts" && hasKey) {
+          engineRef.current = "gemini-flash";
           setEngine("gemini-flash");
         } else if (normalizedSettings.onboardingCompleted && !hasKey) {
+          engineRef.current = "edge";
           setEngine("edge");
         }
         if (!normalizedSettings.onboardingCompleted && !hasKey) {
           setIsWelcomeOpen(true);
         }
-        setSessions(loadedSessions);
-        setCacheStats(loadedCache);
-        setDailyUsage(loadedUsage);
-        if (loadedSessions.length > 0) {
-          setSelectedSessionId(loadedSessions[0].id);
-        }
-      } catch {
+      } else {
+        settingsLoadedOkRef.current = false;
         setSettings(DEFAULT_APP_SETTINGS);
-        setDailyUsage(createEmptyDailyUsage());
         setIsWelcomeOpen(true);
-      } finally {
-        setCacheStatsLoaded(true);
       }
+
+      if (sessionsRes.status === "fulfilled") {
+        sessionsRef.current = sessionsRes.value;
+        setSessions(sessionsRes.value);
+        if (sessionsRes.value.length > 0) {
+          selectedSessionIdRef.current = sessionsRes.value[0].id;
+          setSelectedSessionId(sessionsRes.value[0].id);
+        }
+      } else if (isTauriRuntime()) {
+        const msg =
+          sessionsRes.reason instanceof Error
+            ? `Oturum arşivi yüklenemedi: ${sessionsRes.reason.message}`
+            : "Oturum arşivi yüklenemedi.";
+        pendingRetryPrepareErrorRef.current = msg;
+        setPrepareError(msg);
+      }
+
+      if (cacheRes.status === "fulfilled") {
+        setCacheStats(cacheRes.value);
+      }
+
+      if (usageRes.status === "fulfilled") {
+        setDailyUsage(usageRes.value);
+      } else {
+        setDailyUsage(createEmptyDailyUsage());
+      }
+
+      setCacheStatsLoaded(true);
       await refreshDevices();
     };
 
     void boot();
+    return () => {
+      cancelled = true;
+    };
   }, [refreshDevices]);
+
+  useEffect(() => {
+    const handleWindowFocus = () => {
+      if (dailyUsageDateRef.current && dailyUsageDateRef.current !== getLocalDateKey()) {
+        void refreshDailyUsage();
+      }
+    };
+    window.addEventListener("focus", handleWindowFocus);
+    return () => window.removeEventListener("focus", handleWindowFocus);
+  }, [refreshDailyUsage]);
 
   const micOptions = useMemo<MicOptions>(
     () => ({
@@ -547,7 +718,7 @@ export function App() {
       }
       setIsMicMonitoring(false);
       setAppliedConstraints(null);
-      setVu({ rms: 0, peak: 0, clipping: false });
+      emitVuLevels({ rms: 0, peak: 0, clipped: false });
       return;
     }
 
@@ -559,21 +730,38 @@ export function App() {
       setMicError(null);
       try {
         const applied = await monitor.start(
-          micOptions,
+          {
+            ...micOptions,
+            onDeviceLost: () => {
+              if (!cancelled && micMonitorRef.current === monitor) {
+                monitor.setMonitorOutput(false);
+                void monitor.stop();
+                setIsMicMonitoring(false);
+                setAppliedConstraints(null);
+                loopbackRef.current = false;
+                setIsLoopbackEnabled(false);
+                emitVuLevels({ rms: 0, peak: 0, clipped: false });
+                setMicError("Mikrofon bağlantısı kesildi. Cihazı kontrol edip yeniden deneyin.");
+              }
+            },
+          },
           (levels) => {
             if (!cancelled) {
-              setVu(levels);
+              emitVuLevels({ rms: levels.rms, peak: levels.peak, clipped: levels.clipping });
             }
           },
           loopbackRef.current,
         );
-        if (!cancelled) {
-          setIsMicMonitoring(true);
-          setAppliedConstraints(applied);
-          const updatedDevices = await listAudioInputDevices();
-          if (!cancelled && updatedDevices.length > 0) {
-            setDevices(updatedDevices);
-          }
+        if (cancelled) {
+          monitor.setMonitorOutput(false);
+          void monitor.stop();
+          return;
+        }
+        setIsMicMonitoring(true);
+        setAppliedConstraints(applied);
+        const updatedDevices = await listAudioInputDevices();
+        if (!cancelled && updatedDevices.length > 0) {
+          setDevices(updatedDevices);
         }
       } catch (err) {
         if (!cancelled) {
@@ -600,7 +788,7 @@ export function App() {
         micMonitorRef.current = null;
       }
     };
-  }, [activeView, studioStage, micOptions, micRetryNonce]);
+  }, [activeView, studioStage, micOptions, micRetryNonce, emitVuLevels]);
 
   const handleToggleLoopback = useCallback((enabled: boolean) => {
     loopbackRef.current = enabled;
@@ -609,9 +797,67 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    awaitingRetryEffectFlushRef.current = false;
+    prepareReqIdRef.current += 1;
+    setIsPreparingTts(false);
     setPreparedAudio(null);
-    setPrepareError(null);
-  }, [sourceText, language, speed, tonePresetId, customTone, engine]);
+    if (pendingRetryPrepareErrorRef.current !== null) {
+      setPrepareError(pendingRetryPrepareErrorRef.current);
+      pendingRetryPrepareErrorRef.current = null;
+    } else {
+      setPrepareError(null);
+    }
+  }, [
+    sourceText,
+    language,
+    speed,
+    tonePresetId,
+    customTone,
+    engine,
+    settings.defaultEdgeVoiceEn,
+    settings.defaultEdgeVoiceTr,
+    settings.defaultGeminiVoice,
+    settings.defaultGeminiModel,
+    settings.hasApiKey,
+    settings.apiKeyHint,
+  ]);
+
+  useEffect(() => {
+    awaitingRetryEffectFlushRef.current = false;
+    pendingRetryPrepareErrorRef.current = null;
+  });
+
+  useEffect(() => {
+    pendingRetryPrepareErrorRef.current = null;
+  }, [activeView, studioStage, prepareError]);
+
+  useEffect(() => {
+    polishReqIdRef.current += 1;
+    setIsPolishing(false);
+  }, [language, tonePresetId, customTone]);
+
+  useEffect(() => {
+    if (activeView !== "studio" || studioStage !== "setup") {
+      sourceFileReqIdRef.current += 1;
+      setIsLoadingSourceFile(false);
+      retryExternalReqIdRef.current += 1;
+      setIsLoadingExternalAudio(false);
+      prepareReqIdRef.current += 1;
+      setIsPreparingTts(false);
+    }
+    if (activeView !== "archive") {
+      setIsExportingMix(false);
+    }
+  }, [activeView, studioStage]);
+
+  useEffect(() => {
+    if (externalAudio !== null) {
+      prepareReqIdRef.current += 1;
+      setIsPreparingTts(false);
+      setPreparedAudio(null);
+      setPrepareError(null);
+    }
+  }, [externalAudio]);
 
   const triggerAutoTitleIfBlank = useCallback(
     (textForTitle: string, dir: LanguageDirection) => {
@@ -623,26 +869,37 @@ export function App() {
         return;
       }
 
+      const reqId = ++autoTitleReqIdRef.current;
+
       void generateSpeechTitle(textForTitle, dir)
         .then((generated) => {
           if (
+            autoTitleReqIdRef.current === reqId &&
+            sourceTextRef.current.trim() === textForTitle &&
             generated &&
             generated.trim().length > 0 &&
             sourceTitleRef.current.trim().length === 0
           ) {
             setSourceTitle(generated.trim());
           }
-          void refreshDailyUsage();
         })
-        .catch(() => null);
+        .catch(() => null)
+        .finally(() => {
+          void refreshDailyUsage();
+        });
     },
     [refreshDailyUsage],
   );
 
   const handleSourceTextChange = useCallback((nextText: string) => {
+    sourceFileReqIdRef.current += 1;
+    setIsLoadingSourceFile(false);
+    polishReqIdRef.current += 1;
+    setIsPolishing(false);
     const prevText = sourceTextRef.current;
     setSourceText(nextText);
     if (nextText.trim().length === 0) {
+      autoTitleReqIdRef.current += 1;
       setPrePolishText(null);
       setInlineChanges([]);
       setPolishFeedback(null);
@@ -657,6 +914,14 @@ export function App() {
   }, []);
 
   const handleFileTextLoaded = useCallback((loadedText: string, loadedTitle: string) => {
+    if (activeViewRef.current !== "studio" || studioStageRef.current !== "setup") {
+      return;
+    }
+    sourceFileReqIdRef.current += 1;
+    setIsLoadingSourceFile(false);
+    polishReqIdRef.current += 1;
+    autoTitleReqIdRef.current += 1;
+    setIsPolishing(false);
     setSourceText(loadedText);
     if (loadedTitle.length > 0) {
       setSourceTitle(loadedTitle);
@@ -667,8 +932,211 @@ export function App() {
     setPolishError(null);
   }, []);
 
+  const handleLoadSourceFile = useCallback(async (): Promise<boolean> => {
+    if (
+      isLoadingSourceFile ||
+      isLoadingExternalAudio ||
+      isPreparingTts ||
+      isPolishing ||
+      isStartingPractice
+    ) {
+      return false;
+    }
+    retryExternalReqIdRef.current += 1;
+    setIsLoadingExternalAudio(false);
+    const reqId = ++sourceFileReqIdRef.current;
+    setIsLoadingSourceFile(true);
+    try {
+      const path = await pickSourceFile();
+      if (
+        !path ||
+        sourceFileReqIdRef.current !== reqId ||
+        activeViewRef.current !== "studio" ||
+        studioStageRef.current !== "setup"
+      ) {
+        return false;
+      }
+      const doc = await readSourceFile(path);
+      if (
+        sourceFileReqIdRef.current !== reqId ||
+        activeViewRef.current !== "studio" ||
+        studioStageRef.current !== "setup"
+      ) {
+        return false;
+      }
+      handleFileTextLoaded(doc.text, doc.title.trim());
+      return true;
+    } catch (err) {
+      if (
+        sourceFileReqIdRef.current === reqId &&
+        activeViewRef.current === "studio" &&
+        studioStageRef.current === "setup"
+      ) {
+        throw err;
+      }
+      return false;
+    } finally {
+      if (sourceFileReqIdRef.current === reqId) {
+        setIsLoadingSourceFile(false);
+      }
+    }
+  }, [
+    handleFileTextLoaded,
+    isLoadingExternalAudio,
+    isLoadingSourceFile,
+    isPolishing,
+    isPreparingTts,
+    isStartingPractice,
+  ]);
+
+  const handlePickExternalAudio = useCallback(async () => {
+    if (isLoadingExternalAudio || isPreparingTts || isPolishing || isStartingPractice) {
+      return;
+    }
+    sourceFileReqIdRef.current += 1;
+    setIsLoadingSourceFile(false);
+    const reqId = ++retryExternalReqIdRef.current;
+    setIsLoadingExternalAudio(false);
+    setPrepareError(null);
+    try {
+      const pickedPath = await pickExternalAudioFile();
+      if (
+        !pickedPath ||
+        retryExternalReqIdRef.current !== reqId ||
+        studioStageRef.current !== "setup" ||
+        activeViewRef.current !== "studio"
+      ) {
+        return;
+      }
+      setIsLoadingExternalAudio(true);
+      try {
+        const bytes = await readExternalAudioFile(pickedPath);
+        const decoded = await decodeAudioBytes(bytes);
+        if (
+          retryExternalReqIdRef.current !== reqId ||
+          studioStageRef.current !== "setup" ||
+          activeViewRef.current !== "studio"
+        ) {
+          return;
+        }
+        const name = pickedPath.split(/[\\/]/).pop() ?? pickedPath;
+        setPreparedAudio(null);
+        setExternalAudio({ name, path: pickedPath, bytes, durationSec: decoded.duration });
+        if (sourceTitleRef.current.trim().length === 0) {
+          setSourceTitle(name.replace(/\.[^.]+$/, ""));
+        }
+      } finally {
+        if (retryExternalReqIdRef.current === reqId) {
+          setIsLoadingExternalAudio(false);
+        }
+      }
+    } catch (err) {
+      if (
+        retryExternalReqIdRef.current === reqId &&
+        studioStageRef.current === "setup" &&
+        activeViewRef.current === "studio"
+      ) {
+        setPrepareError(err instanceof Error ? err.message : "Ses dosyası yüklenemedi.");
+      }
+    }
+  }, [isLoadingExternalAudio, isPolishing, isPreparingTts, isStartingPractice]);
+
+  const handleExternalAudioFileSelected = useCallback(
+    async (file: File) => {
+      if (isLoadingExternalAudio || isPreparingTts || isPolishing || isStartingPractice) {
+        return;
+      }
+      sourceFileReqIdRef.current += 1;
+      setIsLoadingSourceFile(false);
+      const reqId = ++retryExternalReqIdRef.current;
+      setIsLoadingExternalAudio(false);
+      if (isTauriRuntime()) {
+        setPrepareError(
+          "Masaüstü uygulamasında sürükle-bırak ile ses dosyası yüklenemez; lütfen \"Ses Dosyası\" düğmesini kullan.",
+        );
+        return;
+      }
+      setPrepareError(null);
+      setIsLoadingExternalAudio(true);
+      try {
+        const buffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        const decoded = await decodeAudioBytes(bytes);
+        if (
+          retryExternalReqIdRef.current !== reqId ||
+          studioStageRef.current !== "setup" ||
+          activeViewRef.current !== "studio"
+        ) {
+          return;
+        }
+        setPreparedAudio(null);
+        setExternalAudio({
+          name: file.name,
+          path: file.name,
+          bytes,
+          durationSec: decoded.duration,
+        });
+        if (sourceTitleRef.current.trim().length === 0) {
+          setSourceTitle(file.name.replace(/\.[^.]+$/, ""));
+        }
+      } catch (err) {
+        if (
+          retryExternalReqIdRef.current === reqId &&
+          studioStageRef.current === "setup" &&
+          activeViewRef.current === "studio"
+        ) {
+          setPrepareError(err instanceof Error ? err.message : "Ses dosyası okunamadı.");
+        }
+      } finally {
+        if (retryExternalReqIdRef.current === reqId) {
+          setIsLoadingExternalAudio(false);
+        }
+      }
+    },
+    [isLoadingExternalAudio, isPolishing, isPreparingTts, isStartingPractice],
+  );
+
+  const handleClearExternalAudio = useCallback(() => {
+    if (isPreparingTts || isStartingPractice || isLoadingExternalAudio) {
+      return;
+    }
+    retryExternalReqIdRef.current += 1;
+    setIsLoadingExternalAudio(false);
+    setExternalAudio(null);
+    setPreparedAudio(null);
+  }, [isLoadingExternalAudio, isPreparingTts, isStartingPractice]);
+
+  const handleSelectSampleSpeech = useCallback(
+    (sample: { title: string; text: string; language: LanguageDirection }) => {
+      sourceFileReqIdRef.current += 1;
+      setIsLoadingSourceFile(false);
+      retryExternalReqIdRef.current += 1;
+      setIsLoadingExternalAudio(false);
+      polishReqIdRef.current += 1;
+      autoTitleReqIdRef.current += 1;
+      setIsPolishing(false);
+      setExternalAudio(null);
+      setSourceTitle(sample.title);
+      setSourceText(sample.text);
+      setLanguage(sample.language);
+      setPrePolishText(null);
+      setInlineChanges([]);
+      setPolishFeedback(null);
+      setPolishError(null);
+    },
+    [],
+  );
+
   const handleLoadSampleSpeech = useCallback(() => {
+    sourceFileReqIdRef.current += 1;
+    setIsLoadingSourceFile(false);
+    retryExternalReqIdRef.current += 1;
+    setIsLoadingExternalAudio(false);
+    polishReqIdRef.current += 1;
+    autoTitleReqIdRef.current += 1;
+    setIsPolishing(false);
     const sample = language === "tr-en" ? SAMPLE_SPEECH_TR : SAMPLE_SPEECH;
+    setExternalAudio(null);
     setSourceTitle(sample.title);
     setSourceText(sample.text);
     setLanguage(sample.language);
@@ -681,48 +1149,83 @@ export function App() {
     setPolishError(null);
   }, [language]);
 
-  const handleLoadDevSpeech = useCallback((key: DevTestSpeechKey) => {
-    const sample = DEV_TEST_SPEECHES[key];
-    setSourceTitle(sample.title);
-    setSourceText(sample.text);
-    setLanguage(sample.language);
-    setSpeed(sample.speed);
-    setTonePresetId(sample.tonePresetId);
-    setCustomTone("");
-    setPrePolishText(null);
-    setInlineChanges([]);
-    setPolishFeedback(null);
-    setPolishError(null);
-    if (!isRecording) {
+  const handleLoadDevSpeech = useCallback(
+    (key: DevTestSpeechKey) => {
+      if (
+        !import.meta.env.DEV ||
+        isRecording ||
+        studioStage === "booth" ||
+        isStartingPractice ||
+        isExportingMix ||
+        isLoadingExternalAudio
+      ) {
+        return;
+      }
+      sourceFileReqIdRef.current += 1;
+      setIsLoadingSourceFile(false);
+      retryExternalReqIdRef.current += 1;
+      setIsLoadingExternalAudio(false);
+      prepareReqIdRef.current += 1;
+      setIsPreparingTts(false);
+      polishReqIdRef.current += 1;
+      autoTitleReqIdRef.current += 1;
+      setIsPolishing(false);
+      setHasUnsavedMix(false);
+      setPendingNavigation(null);
+      const sample = DEV_TEST_SPEECHES[key];
+      setExternalAudio(null);
+      setSourceTitle(sample.title);
+      setSourceText(sample.text);
+      setLanguage(sample.language);
+      setSpeed(sample.speed);
+      setTonePresetId(sample.tonePresetId);
+      setCustomTone("");
+      setPrePolishText(null);
+      setInlineChanges([]);
+      setPolishFeedback(null);
+      setPolishError(null);
       setActiveView("studio");
       setStudioStage("setup");
-    }
-  }, [isRecording]);
+    },
+    [isExportingMix, isLoadingExternalAudio, isRecording, isStartingPractice, studioStage],
+  );
 
   const handlePolishSpeech = useCallback(async () => {
-    if (sourceText.trim().length === 0 || isPolishing || isPreparingTts) {
+    if (
+      sourceText.trim().length === 0 ||
+      isPolishing ||
+      isPreparingTts ||
+      isLoadingSourceFile ||
+      isLoadingExternalAudio
+    ) {
       return;
     }
 
     const originalSnapshot = sourceText;
+    const reqId = ++polishReqIdRef.current;
     setIsPolishing(true);
     setPolishError(null);
-
-    triggerAutoTitleIfBlank(originalSnapshot.trim(), language);
 
     try {
       if (!isTauriRuntime()) {
         const cleaned = polishSpeechBrowserFallback(originalSnapshot);
+        if (polishReqIdRef.current !== reqId) {
+          return;
+        }
         const didChange = cleaned !== originalSnapshot;
         const changes = computeInlineTextChanges(originalSnapshot, cleaned);
         setPrePolishText(didChange ? originalSnapshot : null);
         setSourceText(cleaned);
+        sourceTextRef.current = cleaned;
         setInlineChanges(changes);
         setPolishFeedback({
           mode: "local",
           notice: KEYLESS_POLISH_NOTICE,
           unchanged: !didChange,
         });
+        if (cleaned.trim().length > 0) {
+          triggerAutoTitleIfBlank(cleaned.trim(), language);
+        }
         return;
       }
 
@@ -731,25 +1234,38 @@ export function App() {
         language,
         tone: resolveToneRequestKey(tonePresetId, customTone),
       });
+      if (polishReqIdRef.current !== reqId) {
+        return;
+      }
 
       const didChange = result.text !== originalSnapshot;
       const changes = computeInlineTextChanges(originalSnapshot, result.text);
       setPrePolishText(didChange ? originalSnapshot : null);
       setSourceText(result.text);
+      sourceTextRef.current = result.text;
       setInlineChanges(changes);
       setPolishFeedback({
         mode: result.mode,
         notice: result.notice,
         unchanged: !didChange,
       });
+      if (result.text.trim().length > 0) {
+        triggerAutoTitleIfBlank(result.text.trim(), language);
+      }
       await refreshDailyUsage();
     } catch (err) {
-      setPolishError(err instanceof Error ? err.message : "Konuşma metni düzenlenemedi.");
+      if (polishReqIdRef.current === reqId) {
+        setPolishError(err instanceof Error ? err.message : "Konuşma metni düzenlenemedi.");
+      }
     } finally {
-      setIsPolishing(false);
+      if (polishReqIdRef.current === reqId) {
+        setIsPolishing(false);
+      }
     }
   }, [
     customTone,
+    isLoadingExternalAudio,
+    isLoadingSourceFile,
     isPolishing,
     isPreparingTts,
     language,
@@ -760,39 +1276,53 @@ export function App() {
   ]);
 
   const handleUndoPolish = useCallback(() => {
-    if (prePolishText === null) {
+    if (prePolishText === null || isPreparingTts || isStartingPractice || isLoadingExternalAudio) {
       return;
     }
+    polishReqIdRef.current += 1;
+    setIsPolishing(false);
     setSourceText(prePolishText);
     setPrePolishText(null);
     setInlineChanges([]);
     setPolishFeedback(null);
     setPolishError(null);
-  }, [prePolishText]);
+  }, [isLoadingExternalAudio, isPreparingTts, isStartingPractice, prePolishText]);
 
-  const handleRevertSingleChange = useCallback((changeId: string) => {
-    const reverted = revertInlineTextChange(
-      sourceTextRef.current,
-      inlineChangesRef.current,
-      changeId,
-    );
-    setSourceText(reverted.text);
-    setInlineChanges(reverted.changes);
-    if (reverted.changes.length === 0) {
-      setPrePolishText(null);
-      setPolishFeedback(null);
-    }
-  }, []);
+  const handleRevertSingleChange = useCallback(
+    (changeId: string) => {
+      if (isPreparingTts || isStartingPractice || isLoadingExternalAudio) {
+        return;
+      }
+      polishReqIdRef.current += 1;
+      setIsPolishing(false);
+      const reverted = revertInlineTextChange(
+        sourceTextRef.current,
+        inlineChangesRef.current,
+        changeId,
+      );
+      setSourceText(reverted.text);
+      setInlineChanges(reverted.changes);
+      if (reverted.changes.length === 0) {
+        setPrePolishText(null);
+        setPolishFeedback(null);
+      }
+    },
+    [isLoadingExternalAudio, isPreparingTts, isStartingPractice],
+  );
 
   const handlePrepareSpeech = useCallback(async (): Promise<PreparedAudioState | null> => {
     if (sourceText.trim().length === 0) {
       setPrepareError("Önce seslendirilecek konuşma metnini gir veya bir dosya yükle.");
       return null;
     }
-    if (isPreparingTts || isPolishing) {
+    if (isPreparingTts || isPolishing || isLoadingSourceFile || isLoadingExternalAudio) {
       return null;
     }
 
+    const reqId = ++prepareReqIdRef.current;
+    retryExternalReqIdRef.current += 1;
+    setIsLoadingExternalAudio(false);
+    setExternalAudio(null);
     setIsPreparingTts(true);
     setPrepareError(null);
     setPreparedAudio(null);
@@ -829,6 +1359,10 @@ export function App() {
       const bytes = await readBinaryFile(result.audioPath);
       const decoded = await decodeAudioBytes(bytes);
 
+      if (prepareReqIdRef.current !== reqId) {
+        return null;
+      }
+
       const nextPrepared: PreparedAudioState = {
         result,
         bytes,
@@ -850,15 +1384,21 @@ export function App() {
       }
       return nextPrepared;
     } catch (err) {
-      setPrepareError(err instanceof Error ? err.message : "Konuşma sesi hazırlanamadı.");
+      if (prepareReqIdRef.current === reqId) {
+        setPrepareError(err instanceof Error ? err.message : "Konuşma sesi hazırlanamadı.");
+      }
       await refreshDailyUsage();
       return null;
     } finally {
-      setIsPreparingTts(false);
+      if (prepareReqIdRef.current === reqId) {
+        setIsPreparingTts(false);
+      }
     }
   }, [
     customTone,
     engine,
+    isLoadingExternalAudio,
+    isLoadingSourceFile,
     isPolishing,
     isPreparingTts,
     language,
@@ -874,61 +1414,124 @@ export function App() {
   ]);
 
   const handleStartPractice = useCallback(async () => {
-    if (sourceText.trim().length === 0 || isPreparingTts || isPolishing) {
+    if (
+      (sourceText.trim().length === 0 && !externalAudio) ||
+      isPreparingTts ||
+      isPolishing ||
+      isStartingPractice ||
+      isLoadingSourceFile ||
+      isLoadingExternalAudio
+    ) {
       return;
     }
 
-    let readyAudio = preparedAudio;
-    if (!readyAudio) {
-      setIsStartingPractice(true);
-      try {
-        readyAudio = await handlePrepareSpeech();
-      } finally {
-        setIsStartingPractice(false);
-      }
-      if (!readyAudio) {
-        return;
-      }
+    if (externalAudio !== null && isTauriRuntime() && !/[\\/]/.test(externalAudio.path)) {
+      setPrepareError(
+        "Harici ses dosyasının disk yolu doğrulanamadı. Lütfen \"Ses Dosyası\" düğmesiyle dosyayı yeniden seç.",
+      );
+      return;
     }
 
-    loopbackRef.current = false;
-    setIsLoopbackEnabled(false);
-    const monitor = micMonitorRef.current;
-    micMonitorRef.current = null;
-    if (monitor) {
-      monitor.setMonitorOutput(false);
-      await monitor.stop();
+    setIsStartingPractice(true);
+    try {
+      let readyAudio = preparedAudio;
+      if (externalAudio !== null) {
+        const mimeType = resolveExternalAudioMime(externalAudio.name);
+        readyAudio = {
+          result: {
+            cacheKey: `external-${externalAudio.name}`,
+            audioPath: externalAudio.path,
+            mimeType,
+            fromCache: true,
+            engineUsed: "external",
+            fallbackNotice: null,
+            chunks: [],
+          },
+          bytes: externalAudio.bytes,
+          durationSec: externalAudio.durationSec,
+        };
+        setPreparedAudio(readyAudio);
+      } else if (!readyAudio) {
+        readyAudio = await handlePrepareSpeech();
+        if (!readyAudio) {
+          return;
+        }
+      }
+
+      if (activeViewRef.current !== "studio") {
+        return;
+      }
+
+      loopbackRef.current = false;
+      setIsLoopbackEnabled(false);
+      const monitor = micMonitorRef.current;
+      micMonitorRef.current = null;
+      if (monitor) {
+        monitor.setMonitorOutput(false);
+        await monitor.stop();
+      }
+      setIsMicMonitoring(false);
+      setAppliedConstraints(null);
+
+      if (activeViewRef.current !== "studio") {
+        return;
+      }
+
+      setIsSettingsOpen(false);
+      setIsShortcutsOpen(false);
+      setStudioStage("booth");
+    } finally {
+      setIsStartingPractice(false);
     }
-    setIsMicMonitoring(false);
-    setAppliedConstraints(null);
-    setStudioStage("booth");
-  }, [handlePrepareSpeech, isPolishing, isPreparingTts, preparedAudio, sourceText]);
+  }, [
+    externalAudio,
+    handlePrepareSpeech,
+    isLoadingExternalAudio,
+    isLoadingSourceFile,
+    isPolishing,
+    isPreparingTts,
+    isStartingPractice,
+    preparedAudio,
+    sourceText,
+  ]);
 
   const completeOnboarding = useCallback((openGeminiGuide: boolean) => {
     setIsWelcomeOpen(false);
     if (!openGeminiGuide) {
+      engineRef.current = "edge";
       setEngine("edge");
     }
     const next: AppSettings = { ...settingsRef.current, onboardingCompleted: true };
     settingsRef.current = next;
     setSettings(next);
-    void saveSettings({ ...next, geminiApiKey: "" }).catch(() => undefined);
+    if (settingsLoadedOkRef.current) {
+      void saveSettings({ ...next, geminiApiKey: "" }).catch(() => undefined);
+    }
     if (openGeminiGuide) {
       setExpandSettingsApiGuide(true);
       setIsSettingsOpen(true);
     }
   }, []);
 
+  const anyModalOpen = isWelcomeOpen || isSettingsOpen || isShortcutsOpen || pendingNavigation !== null;
+  const isBoothView = activeView === "studio" && studioStage === "booth" && preparedAudio !== null;
+
   const handleResetOnboarding = useCallback(() => {
+    if (isRecording || isBoothView || isStartingPractice || isExportingMix) {
+      return;
+    }
     setIsSettingsOpen(false);
     setIsShortcutsOpen(false);
+    setPendingNavigation(null);
     setExpandSettingsApiGuide(false);
     const next: AppSettings = { ...settingsRef.current, onboardingCompleted: false };
     settingsRef.current = next;
     setSettings(next);
-    void saveSettings({ ...next, geminiApiKey: "" }).catch(() => undefined);
+    if (settingsLoadedOkRef.current) {
+      void saveSettings({ ...next, geminiApiKey: "" }).catch(() => undefined);
+    }
     setIsWelcomeOpen(true);
-  }, []);
+  }, [isBoothView, isExportingMix, isRecording, isStartingPractice]);
 
   const handleChooseGeminiSetup = useCallback(() => {
     completeOnboarding(true);
@@ -948,40 +1551,120 @@ export function App() {
   }, []);
 
   const handleReloadPage = useCallback(() => {
+    if (isRecording || isBoothView || isStartingPractice || isExportingMix) {
+      return;
+    }
     window.location.reload();
-  }, []);
+  }, [isBoothView, isExportingMix, isRecording, isStartingPractice]);
 
-  const anyModalOpen = isWelcomeOpen || isSettingsOpen || isShortcutsOpen || pendingNavigation !== null;
+  useEffect(() => {
+    if (studioStage === "booth" && !preparedAudio) {
+      setStudioStage("setup");
+    }
+  }, [studioStage, preparedAudio]);
 
   useEffect(() => {
     if (!pendingNavigation) {
       return;
     }
-    const handleEsc = (event: KeyboardEvent) => {
+    prevFocusedBeforeUnsavedRef.current = document.activeElement as HTMLElement | null;
+    const focusableSelector =
+      'button:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
+    const getLiveFocusables = (container: HTMLElement) =>
+      Array.from(container.querySelectorAll<HTMLElement>(focusableSelector)).filter(
+        (el) => el.getClientRects().length > 0,
+      );
+
+    const initialDialog = unsavedDialogRef.current;
+    if (initialDialog) {
+      const initialFocusables = getLiveFocusables(initialDialog);
+      if (initialFocusables.length > 0) {
+        initialFocusables[0].focus();
+      } else {
+        initialDialog.focus();
+      }
+    }
+
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         setPendingNavigation(null);
+        return;
+      }
+      if (event.key === "Tab") {
+        const dialog = unsavedDialogRef.current;
+        if (!dialog) {
+          return;
+        }
+        const focusables = getLiveFocusables(dialog);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          dialog.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (event.shiftKey) {
+          if (document.activeElement === first || !dialog.contains(document.activeElement)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !dialog.contains(document.activeElement)) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
-    window.addEventListener("keydown", handleEsc);
-    return () => window.removeEventListener("keydown", handleEsc);
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      window.removeEventListener("keydown", handleKey);
+      const prev = prevFocusedBeforeUnsavedRef.current;
+      if (canRestoreFocusTo(prev)) {
+        prev.focus();
+      } else {
+        const mainEl = document.querySelector("main");
+        if (!mainEl?.inert && !mainEl?.hasAttribute("inert")) {
+          document
+            .querySelector<HTMLElement>(
+              'main button:not([disabled]):not([tabindex="-1"]), aside button:not([disabled]):not([tabindex="-1"])',
+            )
+            ?.focus();
+        }
+      }
+    };
   }, [pendingNavigation]);
 
   useEffect(() => {
     const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
 
     const handleGlobalKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
       const hasCommandMod = isApple ? event.metaKey : event.ctrlKey;
 
       if (import.meta.env.DEV && hasCommandMod && event.shiftKey && (event.key === "r" || event.key === "R")) {
         event.preventDefault();
-        window.location.reload();
+        if (!isRecording && !isBoothView && !isStartingPractice && !isExportingMix) {
+          window.location.reload();
+        }
         return;
       }
 
       if (hasCommandMod && event.key === ",") {
         event.preventDefault();
-        if (!isRecording && !isWelcomeOpen) {
+        if (
+          !isRecording &&
+          !isBoothView &&
+          !isStartingPractice &&
+          !isExportingMix &&
+          !isWelcomeOpen &&
+          pendingNavigation === null &&
+          !(isSettingsOpen && isSettingsBusyRef.current)
+        ) {
           setIsShortcutsOpen(false);
           setExpandSettingsApiGuide(false);
           setIsSettingsOpen((prev) => !prev);
@@ -995,10 +1678,24 @@ export function App() {
       if (isSetupVisible && hasCommandMod && event.key === "Enter") {
         event.preventDefault();
         if (event.shiftKey) {
-          if (sourceText.trim().length > 0 && !isPreparingTts && !isPolishing) {
+          if (
+            (sourceText.trim().length > 0 || externalAudio !== null) &&
+            !isPreparingTts &&
+            !isPolishing &&
+            !isStartingPractice &&
+            !isLoadingSourceFile &&
+            !isLoadingExternalAudio
+          ) {
             void handleStartPractice();
           }
-        } else if (sourceText.trim().length > 0 && !isPreparingTts && !isPolishing) {
+        } else if (
+          sourceText.trim().length > 0 &&
+          !isPreparingTts &&
+          !isPolishing &&
+          !isStartingPractice &&
+          !isLoadingSourceFile &&
+          !isLoadingExternalAudio
+        ) {
           void handlePrepareSpeech();
         }
         return;
@@ -1006,7 +1703,13 @@ export function App() {
 
       if (isSetupVisible && hasCommandMod && !event.shiftKey && (event.key === "o" || event.key === "O")) {
         event.preventDefault();
-        if (!isPreparingTts && !isPolishing) {
+        if (
+          !isPreparingTts &&
+          !isPolishing &&
+          !isStartingPractice &&
+          !isLoadingSourceFile &&
+          !isLoadingExternalAudio
+        ) {
           filePickerTriggerRef.current?.();
         }
         return;
@@ -1024,9 +1727,17 @@ export function App() {
         return;
       }
 
-      if (event.key === "?" && !isRecording && !isWelcomeOpen) {
+      if (
+        event.key === "?" &&
+        !isRecording &&
+        !isBoothView &&
+        !isStartingPractice &&
+        !isExportingMix &&
+        !isWelcomeOpen &&
+        !isSettingsOpen &&
+        pendingNavigation === null
+      ) {
         event.preventDefault();
-        setIsSettingsOpen(false);
         setIsShortcutsOpen((prev) => !prev);
       }
     };
@@ -1036,13 +1747,20 @@ export function App() {
   }, [
     activeView,
     anyModalOpen,
+    externalAudio,
     handlePrepareSpeech,
     handleStartPractice,
+    isBoothView,
+    isExportingMix,
+    isLoadingExternalAudio,
+    isLoadingSourceFile,
     isPolishing,
     isPreparingTts,
     isRecording,
+    isSettingsOpen,
+    isStartingPractice,
     isWelcomeOpen,
-    preparedAudio,
+    pendingNavigation,
     sourceText,
     studioStage,
   ]);
@@ -1050,12 +1768,15 @@ export function App() {
   const handleSaveApiKey = async (apiKey: string) => {
     const saved = await setGeminiApiKey(apiKey);
     const normalized: AppSettings = { ...DEFAULT_APP_SETTINGS, ...saved };
+    settingsLoadedOkRef.current = true;
     settingsRef.current = normalized;
     setSettings(normalized);
     if (hasStoredGeminiKey(normalized)) {
       if (normalized.defaultGeminiModel === "gemini-3.8-flash-tts") {
+        engineRef.current = "gemini-flash";
         setEngine("gemini-flash");
-      } else if (engine === "edge") {
+      } else if (engineRef.current === "edge") {
+        engineRef.current = "gemini-lite";
         setEngine("gemini-lite");
       }
     }
@@ -1064,38 +1785,75 @@ export function App() {
   const handleClearApiKey = async () => {
     const saved = await clearGeminiApiKey();
     const normalized: AppSettings = { ...DEFAULT_APP_SETTINGS, ...saved };
+    settingsLoadedOkRef.current = true;
     settingsRef.current = normalized;
     setSettings(normalized);
     if (!hasStoredGeminiKey(normalized)) {
+      engineRef.current = "edge";
       setEngine("edge");
     }
   };
 
   const handleSaveSettings = async (next: AppSettings, pendingApiKey?: string) => {
-    if (pendingApiKey && pendingApiKey.trim().length > 0) {
-      const withKey = await setGeminiApiKey(pendingApiKey.trim());
-      const normalizedKey: AppSettings = { ...DEFAULT_APP_SETTINGS, ...withKey };
-      settingsRef.current = normalizedKey;
-      setSettings(normalizedKey);
-    }
+    const hadKeyBefore = hasStoredGeminiKey(settingsRef.current);
+    const prevDefaultGeminiModel = settingsRef.current.defaultGeminiModel;
+    const prevOutputDir = settingsRef.current.outputDir ?? null;
+    const trimmedKey = pendingApiKey?.trim() ?? "";
+    const addedNewKey = trimmedKey.length > 0;
+
     const payload: AppSettings = { ...next, geminiApiKey: "", onboardingCompleted: true };
     const saved = await saveSettings(payload);
-    const normalized: AppSettings = { ...DEFAULT_APP_SETTINGS, ...saved };
+    let normalized: AppSettings = { ...DEFAULT_APP_SETTINGS, ...saved };
+    settingsLoadedOkRef.current = true;
     settingsRef.current = normalized;
     setSettings(normalized);
     if (normalized.preferredMicId) {
       setSelectedMicId(normalized.preferredMicId);
     }
+    if (
+      (normalized.outputDir ?? null) !== prevOutputDir &&
+      (externalAudio !== null || isLoadingExternalAudio)
+    ) {
+      retryExternalReqIdRef.current += 1;
+      setIsLoadingExternalAudio(false);
+      setExternalAudio(null);
+      setPreparedAudio(null);
+      const notice =
+        "Kayıt klasörü değiştiği için seçili harici ses temizlendi; gerekirse yeniden seçebilirsin.";
+      pendingRetryPrepareErrorRef.current = notice;
+      setPrepareError(notice);
+    }
+    if (addedNewKey) {
+      try {
+        const withKey = await setGeminiApiKey(trimmedKey);
+        normalized = { ...DEFAULT_APP_SETTINGS, ...withKey };
+        settingsRef.current = normalized;
+        setSettings(normalized);
+      } catch (err) {
+        if ((normalized.outputDir ?? null) !== prevOutputDir) {
+          void reloadSessionsAndCache();
+        }
+        throw err;
+      }
+    }
     if (hasStoredGeminiKey(normalized)) {
-      if (normalized.defaultGeminiModel === "gemini-3.8-flash-tts") {
-        setEngine("gemini-flash");
-      } else if (engine === "edge") {
-        setEngine("gemini-lite");
+      const currentEngine = engineRef.current;
+      const targetGeminiEngine: TtsEngine =
+        normalized.defaultGeminiModel === "gemini-3.8-flash-tts"
+          ? "gemini-flash"
+          : "gemini-lite";
+      if (currentEngine === "edge") {
+        if (addedNewKey || !hadKeyBefore) {
+          engineRef.current = targetGeminiEngine;
+          setEngine(targetGeminiEngine);
+        }
       } else if (
-        engine === "gemini-flash" &&
-        normalized.defaultGeminiModel !== "gemini-3.8-flash-tts"
+        addedNewKey ||
+        !hadKeyBefore ||
+        normalized.defaultGeminiModel !== prevDefaultGeminiModel
       ) {
-        setEngine("gemini-lite");
+        engineRef.current = targetGeminiEngine;
+        setEngine(targetGeminiEngine);
       }
     }
     await reloadSessionsAndCache();
@@ -1111,6 +1869,9 @@ export function App() {
           | "autoGainControl"
           | "noiseSuppression"
           | "hideTextDuringPractice"
+          | "defaultGeminiVoice"
+          | "defaultEdgeVoiceEn"
+          | "defaultEdgeVoiceTr"
         >
       >,
     ) => {
@@ -1123,96 +1884,268 @@ export function App() {
   );
 
   const handleClearCache = useCallback(async () => {
+    const inBooth =
+      activeViewRef.current === "studio" && studioStageRef.current === "booth";
+    if (
+      isRecording ||
+      inBooth ||
+      isPreparingTts ||
+      isStartingPractice ||
+      isLoadingExternalAudio ||
+      isExportingMix
+    ) {
+      throw new Error(
+        "Aktif kayıt, ses hazırlama veya dışa aktarma sürerken önbellek temizlenemez.",
+      );
+    }
+    prepareReqIdRef.current += 1;
     const nextStats = await clearTtsCache();
     setCacheStats(nextStats);
     setPreparedAudio(null);
-  }, []);
+    if (studioStage === "booth" || studioStageRef.current === "booth") {
+      setStudioStage("setup");
+    }
+  }, [
+    isExportingMix,
+    isLoadingExternalAudio,
+    isPreparingTts,
+    isRecording,
+    isStartingPractice,
+    studioStage,
+  ]);
 
   const selectedSession = useMemo(
     () => sessions.find((item) => item.id === selectedSessionId) ?? sessions[0] ?? null,
     [sessions, selectedSessionId],
   );
 
-  const applyNavigation = useCallback((nav: PendingNavigation) => {
-    setHasUnsavedMix(false);
-    setPendingNavigation(null);
-    if (nav.type === "view") {
-      setActiveView(nav.view);
-      if (nav.view === "studio") {
-        setStudioStage("setup");
+  const applyNavigation = useCallback(
+    (nav: PendingNavigation) => {
+      sourceFileReqIdRef.current += 1;
+      setIsLoadingSourceFile(false);
+      const retryReqId = ++retryExternalReqIdRef.current;
+      setIsLoadingExternalAudio(false);
+      awaitingRetryEffectFlushRef.current = false;
+      pendingRetryPrepareErrorRef.current = null;
+      setHasUnsavedMix(false);
+      setPendingNavigation(null);
+      if (nav.type === "view") {
+        if (nav.view !== "studio") {
+          prepareReqIdRef.current += 1;
+          setIsPreparingTts(false);
+        }
+        setActiveView(nav.view);
+        if (nav.view === "studio") {
+          setStudioStage("setup");
+        }
+        return;
       }
-      return;
-    }
-    if (nav.type === "session") {
-      setSelectedSessionId(nav.session.id);
-      setActiveView("archive");
-      return;
-    }
-    const session = nav.session;
-    setSourceTitle(session.sourceTitle);
-    setSourceText(session.sourceText);
-    setLanguage(session.language === "tr-en" ? "tr-en" : "en-tr");
-    if (isValidSpeedLevel(session.speed)) {
-      setSpeed(session.speed);
-    }
-    setPreparedAudio(null);
-    setPrepareError(null);
-    setPrePolishText(null);
-    setInlineChanges([]);
-    setPolishFeedback(null);
-    setPolishError(null);
-    setStudioStage("setup");
-    setActiveView("studio");
-  }, []);
+      if (nav.type === "session") {
+        prepareReqIdRef.current += 1;
+        setIsPreparingTts(false);
+        selectedSessionIdRef.current = nav.session.id;
+        setSelectedSessionId(nav.session.id);
+        setActiveView("archive");
+        return;
+      }
+      const session = nav.session;
+      prepareReqIdRef.current += 1;
+      setIsPreparingTts(false);
+      polishReqIdRef.current += 1;
+      autoTitleReqIdRef.current += 1;
+      awaitingRetryEffectFlushRef.current = true;
+      setIsPolishing(false);
+      setBlindMode(false);
+      setExternalAudio(null);
+      setSourceTitle(session.sourceTitle);
+      setSourceText(session.sourceText);
+      const nextLanguage: LanguageDirection = session.language === "tr-en" ? "tr-en" : "en-tr";
+      setLanguage(nextLanguage);
+      if (isValidSpeedLevel(session.speed)) {
+        setSpeed(session.speed);
+      }
+      const trimmedTone = session.tone.trim();
+      const matchedPreset = TONE_PRESETS.find(
+        (preset) => preset.id === trimmedTone || preset.label === trimmedTone,
+      );
+      if (matchedPreset) {
+        setTonePresetId(matchedPreset.id);
+        setCustomTone("");
+      } else if (trimmedTone.length > 0) {
+        setCustomTone(trimmedTone);
+      } else {
+        setCustomTone("");
+      }
+      if (
+        session.engineUsed === "gemini-lite" ||
+        session.engineUsed === "gemini-flash" ||
+        session.engineUsed === "edge"
+      ) {
+        engineRef.current = session.engineUsed;
+        setEngine(session.engineUsed);
+      }
+      const sessionVoice = session.voice?.trim();
+      if (sessionVoice) {
+        if (session.engineUsed === "edge") {
+          const validEdgeVoices =
+            nextLanguage === "tr-en" ? EDGE_TR_VOICE_OPTIONS : EDGE_EN_VOICE_OPTIONS;
+          if (validEdgeVoices.some((option) => option.id === sessionVoice)) {
+            persistAudioPref(
+              nextLanguage === "tr-en"
+                ? { defaultEdgeVoiceTr: sessionVoice }
+                : { defaultEdgeVoiceEn: sessionVoice },
+            );
+          }
+        } else if (
+          (session.engineUsed === "gemini-lite" || session.engineUsed === "gemini-flash") &&
+          GEMINI_VOICE_OPTIONS.some((option) => option.id === sessionVoice)
+        ) {
+          persistAudioPref({ defaultGeminiVoice: sessionVoice });
+        }
+      }
+      setPreparedAudio(null);
+      setPrepareError(null);
+      setPrePolishText(null);
+      setInlineChanges([]);
+      setPolishFeedback(null);
+      setPolishError(null);
+      setStudioStage("setup");
+      setActiveView("studio");
+
+      if (session.engineUsed.trim().toLowerCase() === "external") {
+        const audioPath = session.originalAudioPath?.trim();
+        if (!audioPath) {
+          const missingMsg =
+            "Önceki oturumun harici ses dosyası bulunamadı. Dosyayı yeniden seçebilirsin.";
+          pendingRetryPrepareErrorRef.current = missingMsg;
+          setPrepareError(missingMsg);
+          return;
+        }
+        setIsLoadingExternalAudio(true);
+        void (async () => {
+          try {
+            const bytes = await readBinaryFile(audioPath);
+            const decoded = await decodeAudioBytes(bytes);
+            if (
+              retryExternalReqIdRef.current !== retryReqId ||
+              studioStageRef.current !== "setup" ||
+              activeViewRef.current !== "studio"
+            ) {
+              return;
+            }
+            const fileName = audioPath.split(/[\\/]/).pop() ?? session.sourceTitle;
+            setPreparedAudio(null);
+            setExternalAudio({
+              name: fileName,
+              path: audioPath,
+              bytes,
+              durationSec: decoded.duration,
+            });
+          } catch (err) {
+            if (
+              retryExternalReqIdRef.current !== retryReqId ||
+              studioStageRef.current !== "setup" ||
+              activeViewRef.current !== "studio"
+            ) {
+              return;
+            }
+            const msg =
+              err instanceof Error
+                ? `Harici ses dosyası yeniden yüklenemedi: ${err.message}`
+                : "Önceki oturumun harici ses dosyası yeniden yüklenemedi.";
+            if (awaitingRetryEffectFlushRef.current) {
+              pendingRetryPrepareErrorRef.current = msg;
+            }
+            setPrepareError(msg);
+          } finally {
+            if (retryExternalReqIdRef.current === retryReqId) {
+              setIsLoadingExternalAudio(false);
+            }
+          }
+        })();
+      }
+    },
+    [persistAudioPref],
+  );
 
   const handleSelectSession = (session: SessionMetadata) => {
-    if (isRecording) {
+    if (isRecording || isBoothView || isStartingPractice || isExportingMix) {
       return;
     }
     if (activeView === "archive" && hasUnsavedMix && selectedSession?.id !== session.id) {
       setPendingNavigation({ type: "session", session });
       return;
     }
-    setSelectedSessionId(session.id);
-    setActiveView("archive");
+    applyNavigation({ type: "session", session });
   };
 
   const handleSessionSaved = async (saved: SessionMetadata) => {
+    setBlindMode(false);
     setStudioStage("setup");
+    setSessions((prev) => {
+      const next = [saved, ...prev.filter((item) => item.id !== saved.id)];
+      sessionsRef.current = next;
+      return next;
+    });
+    selectedSessionIdRef.current = saved.id;
     setSelectedSessionId(saved.id);
     setActiveView("archive");
     await reloadSessionsAndCache();
   };
 
   const handleSessionUpdated = (updated: SessionMetadata) => {
-    setSessions((prev) =>
-      prev.map((item) => (item.id === updated.id ? updated : item)),
-    );
+    setSessions((prev) => {
+      const next = prev.map((item) => (item.id === updated.id ? updated : item));
+      sessionsRef.current = next;
+      return next;
+    });
   };
 
   const handleTrashSession = useCallback(
     async (sessionId: string) => {
-      if (isRecording) {
+      if (isRecording || isBoothView || isStartingPractice || isExportingMix) {
         return;
       }
-      const prevIndex = sessions.findIndex((item) => item.id === sessionId);
+      const prevIndex = sessionsRef.current.findIndex((item) => item.id === sessionId);
       const remaining = await trashSession(sessionId);
+      try {
+        window.localStorage.removeItem(`kabin.markers.v1.${sessionId}`);
+        window.localStorage.removeItem(`kabin.rubric.v1.${sessionId}`);
+        window.localStorage.removeItem(`kabin.wavSaved.v1.${sessionId}`);
+      } catch {
+      }
+      const currentSelectedId = selectedSessionIdRef.current;
+      const effectiveSelectedId =
+        currentSelectedId !== null &&
+        sessionsRef.current.some((item) => item.id === currentSelectedId)
+          ? currentSelectedId
+          : (sessionsRef.current[0]?.id ?? null);
+      sessionsRef.current = remaining;
       setSessions(remaining);
-      if (selectedSessionId === sessionId || selectedSession?.id === sessionId) {
+      if (
+        effectiveSelectedId === sessionId ||
+        (currentSelectedId !== null && !remaining.some((item) => item.id === currentSelectedId))
+      ) {
         setHasUnsavedMix(false);
         setPendingNavigation(null);
         if (remaining.length === 0) {
+          selectedSessionIdRef.current = null;
           setSelectedSessionId(null);
         } else {
           const nextIndex = Math.min(Math.max(0, prevIndex), remaining.length - 1);
-          setSelectedSessionId(remaining[nextIndex].id);
+          const nextId = remaining[nextIndex].id;
+          selectedSessionIdRef.current = nextId;
+          setSelectedSessionId(nextId);
         }
       }
     },
-    [isRecording, selectedSession?.id, selectedSessionId, sessions],
+    [isBoothView, isExportingMix, isRecording, isStartingPractice],
   );
 
   const handleRetryWithSameText = (session: SessionMetadata) => {
+    if (isRecording || isBoothView || isStartingPractice || isExportingMix) {
+      return;
+    }
     if (activeView === "archive" && hasUnsavedMix) {
       setPendingNavigation({ type: "retry", session });
       return;
@@ -1221,17 +2154,14 @@ export function App() {
   };
 
   const handleSelectView = (view: AppViewMode) => {
-    if (isRecording) {
+    if (isRecording || isBoothView || isStartingPractice || isExportingMix) {
       return;
     }
     if (activeView === "archive" && view !== "archive" && hasUnsavedMix) {
       setPendingNavigation({ type: "view", view });
       return;
     }
-    setActiveView(view);
-    if (view === "studio") {
-      setStudioStage("setup");
-    }
+    applyNavigation({ type: "view", view });
   };
 
   const toneDisplayLabel = resolveToneDisplayLabel(tonePresetId, customTone);
@@ -1245,95 +2175,147 @@ export function App() {
     : null;
 
   const activeStep: 1 | 2 | 3 =
-    activeView === "archive" ? 3 : studioStage === "booth" ? 2 : 1;
+    activeView === "archive" ? 3 : isBoothView ? 2 : 1;
+
+  const activeVoice = useMemo(() => {
+    const resolvedEngine = preparedAudio?.result.engineUsed.trim().toLowerCase();
+    if (externalAudio !== null || resolvedEngine === "external") {
+      return undefined;
+    }
+    const resultVoice = preparedAudio?.result.voiceUsed?.trim();
+    if (resultVoice) {
+      return resultVoice;
+    }
+    if (resolvedEngine === "edge") {
+      return language === "tr-en" ? settings.defaultEdgeVoiceTr : settings.defaultEdgeVoiceEn;
+    }
+    if (resolvedEngine === "gemini-lite" || resolvedEngine === "gemini-flash") {
+      return settings.defaultGeminiVoice;
+    }
+    return engine === "edge"
+      ? language === "tr-en"
+        ? settings.defaultEdgeVoiceTr
+        : settings.defaultEdgeVoiceEn
+      : settings.defaultGeminiVoice;
+  }, [
+    engine,
+    externalAudio,
+    language,
+    preparedAudio,
+    settings.defaultEdgeVoiceEn,
+    settings.defaultEdgeVoiceTr,
+    settings.defaultGeminiVoice,
+  ]);
 
   return (
     <div className="flex h-[100dvh] overflow-hidden bg-surface-canvas text-ink-primary">
-      <SessionArchive
-        activeView={activeView}
-        onSelectView={handleSelectView}
-        sessions={sessions}
-        selectedSessionId={selectedSession?.id ?? null}
-        onSelectSession={handleSelectSession}
-        onTrashSession={handleTrashSession}
-        cacheStats={cacheStats}
-        isRecording={isRecording}
-        onOpenSettings={() => {
-          if (!isRecording) {
-            setExpandSettingsApiGuide(false);
-            setIsSettingsOpen(true);
+      <div inert={anyModalOpen} className="flex h-full shrink-0">
+        <SessionArchive
+          activeView={activeView}
+          onSelectView={handleSelectView}
+          sessions={sessions}
+          selectedSessionId={selectedSession?.id ?? null}
+          onSelectSession={handleSelectSession}
+          onTrashSession={handleTrashSession}
+          cacheStats={cacheStats}
+          isRecording={isRecording}
+          boothLocked={isBoothView || isStartingPractice || isExportingMix}
+          collapsed={isSidebarCollapsed || isBoothView}
+          onToggleCollapse={
+            isBoothView ? undefined : () => setIsSidebarCollapsed((prev) => !prev)
           }
-        }}
-        onOpenShortcuts={() => {
-          if (!isRecording) {
-            setIsShortcutsOpen(true);
-          }
-        }}
-      />
+          onOpenSettings={() => {
+            if (
+              !isRecording &&
+              !isBoothView &&
+              !isStartingPractice &&
+              !isExportingMix &&
+              pendingNavigation === null
+            ) {
+              setExpandSettingsApiGuide(false);
+              setIsSettingsOpen(true);
+            }
+          }}
+          onOpenShortcuts={() => {
+            if (
+              !isRecording &&
+              !isBoothView &&
+              !isStartingPractice &&
+              !isExportingMix &&
+              pendingNavigation === null
+            ) {
+              setIsShortcutsOpen(true);
+            }
+          }}
+        />
+      </div>
 
       <main
+        inert={anyModalOpen}
         className={`studio-scrollbar min-w-0 flex-1 overflow-y-auto px-4 py-4 lg:px-6 lg:py-5 ${
           import.meta.env.DEV ? "pb-12" : ""
         }`}
       >
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
-          <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line-subtle pb-3">
-            <h1 className="text-base font-semibold tracking-tight text-ink-primary">
-              {activeView === "archive" ? "Miks ve Kayıt Arşivi" : "Simultane Çeviri Stüdyosu"}
-            </h1>
+          {!isBoothView && (
+            <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line-subtle pb-3">
+              <h1 className="text-base font-semibold tracking-tight text-ink-primary">
+                {activeView === "archive" ? "Miks ve Kayıt Arşivi" : "Simültane Çeviri Stüdyosu"}
+              </h1>
 
-            <nav aria-label="Çalışma akışı" className="flex items-center gap-2 font-mono text-[11px] text-ink-muted">
-              <button
-                type="button"
-                disabled={isRecording}
-                aria-current={activeStep === 1 ? "step" : undefined}
-                onClick={() => handleSelectView("studio")}
-                className={`studio-btn inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 disabled:cursor-not-allowed disabled:opacity-50 ${
-                  activeStep === 1
-                    ? "font-semibold text-ink-primary"
-                    : "text-ink-muted hover:text-ink-primary"
-                }`}
-              >
-                {activeStep === 1 && (
-                  <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
-                )}
-                <span>1 · Metin & Ses</span>
-              </button>
-              <span aria-hidden="true" className="text-line-strong">
-                →
-              </span>
-              <span
-                aria-current={activeStep === 2 ? "step" : undefined}
-                className={`inline-flex items-center gap-1.5 px-1 py-0.5 ${
-                  activeStep === 2 ? "font-semibold text-accent-amber" : "text-ink-muted"
-                }`}
-              >
-                {activeStep === 2 && (
-                  <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
-                )}
-                <span>2 · Canlı Kabin</span>
-              </span>
-              <span aria-hidden="true" className="text-line-strong">
-                →
-              </span>
-              <button
-                type="button"
-                disabled={isRecording}
-                aria-current={activeStep === 3 ? "step" : undefined}
-                onClick={() => handleSelectView("archive")}
-                className={`studio-btn inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 disabled:cursor-not-allowed disabled:opacity-50 ${
-                  activeStep === 3
-                    ? "font-semibold text-ink-primary"
-                    : "text-ink-muted hover:text-ink-primary"
-                }`}
-              >
-                {activeStep === 3 && (
-                  <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
-                )}
-                <span>3 · Miks</span>
-              </button>
-            </nav>
-          </header>
+              <nav aria-label="Çalışma akışı" className="flex items-center gap-2 font-mono text-[11px] text-ink-muted">
+                <button
+                  type="button"
+                  disabled={isRecording || isStartingPractice || isExportingMix}
+                  aria-current={activeStep === 1 ? "step" : undefined}
+                  onClick={() => handleSelectView("studio")}
+                  className={`studio-btn inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 disabled:cursor-not-allowed disabled:opacity-50 ${
+                    activeStep === 1
+                      ? "font-semibold text-ink-primary"
+                      : "text-ink-muted hover:text-ink-primary"
+                  }`}
+                >
+                  {activeStep === 1 && (
+                    <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
+                  )}
+                  <span>1 · Metin & Ses</span>
+                </button>
+                <span aria-hidden="true" className="text-line-strong">
+                  →
+                </span>
+                <span
+                  aria-current={activeStep === 2 ? "step" : undefined}
+                  className={`inline-flex items-center gap-1.5 px-1 py-0.5 ${
+                    activeStep === 2 ? "font-semibold text-accent-amber" : "text-ink-muted"
+                  }`}
+                >
+                  {activeStep === 2 && (
+                    <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
+                  )}
+                  <span>2 · Canlı Kabin</span>
+                </span>
+                <span aria-hidden="true" className="text-line-strong">
+                  →
+                </span>
+                <button
+                  type="button"
+                  disabled={isRecording || isStartingPractice || isExportingMix}
+                  aria-current={activeStep === 3 ? "step" : undefined}
+                  onClick={() => handleSelectView("archive")}
+                  className={`studio-btn inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 disabled:cursor-not-allowed disabled:opacity-50 ${
+                    activeStep === 3
+                      ? "font-semibold text-ink-primary"
+                      : "text-ink-muted hover:text-ink-primary"
+                  }`}
+                >
+                  {activeStep === 3 && (
+                    <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
+                  )}
+                  <span>3 · Miks</span>
+                </button>
+              </nav>
+            </header>
+          )}
 
           {activeView === "studio" && studioStage === "setup" && (
             <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
@@ -1347,7 +2329,18 @@ export function App() {
                   onTitleChange={setSourceTitle}
                   onTextChange={handleSourceTextChange}
                   onFileTextLoaded={handleFileTextLoaded}
+                  isLoadingFile={isLoadingSourceFile}
+                  isLoadingExternalAudio={isLoadingExternalAudio}
+                  onLoadFile={handleLoadSourceFile}
+                  isModalOpen={anyModalOpen}
                   onLoadSampleSpeech={handleLoadSampleSpeech}
+                  onSelectSampleSpeech={handleSelectSampleSpeech}
+                  onPickExternalAudio={isTauriRuntime() ? () => void handlePickExternalAudio() : undefined}
+                  onExternalAudioFileSelected={(file) => void handleExternalAudioFileSelected(file)}
+                  externalAudioName={externalAudio?.name ?? null}
+                  onClearExternalAudio={handleClearExternalAudio}
+                  blindMode={blindMode}
+                  onToggleBlindMode={setBlindMode}
                   onPolishSpeech={() => void handlePolishSpeech()}
                   isPolishing={isPolishing}
                   canUndoPolish={prePolishText !== null}
@@ -1359,6 +2352,9 @@ export function App() {
                   onPrepareSpeech={() => void handlePrepareSpeech()}
                   onStartPractice={() => void handleStartPractice()}
                   onOpenApiTutorial={() => {
+                    if (isStartingPractice || isExportingMix) {
+                      return;
+                    }
                     setExpandSettingsApiGuide(true);
                     setIsSettingsOpen(true);
                   }}
@@ -1367,7 +2363,7 @@ export function App() {
                   prepareError={prepareError}
                   preparedSummary={preparedSummary}
                   filePickerTriggerRef={filePickerTriggerRef}
-                  disabled={isPreparingTts}
+                  disabled={isPreparingTts || isStartingPractice}
                 />
               </div>
 
@@ -1386,9 +2382,13 @@ export function App() {
                   onCustomToneChange={setCustomTone}
                   engine={engine}
                   onEngineChange={setEngine}
+                  defaultGeminiModel={settings.defaultGeminiModel}
                   hasGeminiApiKey={hasStoredGeminiKey(settings)}
                   dailyUsage={dailyUsage}
                   onOpenApiTutorial={() => {
+                    if (isStartingPractice || isExportingMix) {
+                      return;
+                    }
                     setExpandSettingsApiGuide(true);
                     setIsSettingsOpen(true);
                   }}
@@ -1407,9 +2407,32 @@ export function App() {
                   onRetryMic={() => setMicRetryNonce((prev) => prev + 1)}
                   isRefreshingDevices={isRefreshingDevices}
                   micError={micError}
-                  vuRms={vu.rms}
-                  vuPeak={vu.peak}
-                  vuClipping={vu.clipping}
+                  vuRms={0}
+                  vuPeak={0}
+                  vuClipping={false}
+                  subscribeVuLevels={subscribeVuLevels}
+                  edgeVoice={
+                    language === "tr-en"
+                      ? settings.defaultEdgeVoiceTr
+                      : settings.defaultEdgeVoiceEn
+                  }
+                  edgeVoiceOptions={
+                    language === "tr-en" ? EDGE_TR_VOICE_OPTIONS : EDGE_EN_VOICE_OPTIONS
+                  }
+                  onEdgeVoiceChange={(voiceId) => {
+                    persistAudioPref(
+                      language === "tr-en"
+                        ? { defaultEdgeVoiceTr: voiceId }
+                        : { defaultEdgeVoiceEn: voiceId },
+                    );
+                  }}
+                  onOpenVoiceSettings={() => {
+                    if (isStartingPractice || isExportingMix) {
+                      return;
+                    }
+                    setExpandSettingsApiGuide(false);
+                    setIsSettingsOpen(true);
+                  }}
                   isMicMonitoring={isMicMonitoring}
                   isLoopbackEnabled={isLoopbackEnabled}
                   onToggleLoopback={handleToggleLoopback}
@@ -1429,7 +2452,13 @@ export function App() {
                     setNoiseSuppression(val);
                     persistAudioPref({ noiseSuppression: val });
                   }}
-                  disabled={isPreparingTts}
+                  isModalOpen={anyModalOpen}
+                  disabled={
+                    isPreparingTts ||
+                    isStartingPractice ||
+                    isPolishing ||
+                    isLoadingExternalAudio
+                  }
                 />
               </div>
             </div>
@@ -1442,10 +2471,12 @@ export function App() {
               language={language}
               speed={speed}
               toneLabel={toneDisplayLabel}
+              voice={activeVoice}
               ttsResult={preparedAudio.result}
               ttsAudioBytes={preparedAudio.bytes}
               micOptions={micOptions}
               initialHideText={hideTextDuringPractice}
+              blindMode={blindMode}
               defaultOriginalGain={settings.defaultOriginalGain}
               defaultTranslationGain={settings.defaultTranslationGain}
               isModalOpen={anyModalOpen}
@@ -1464,9 +2495,11 @@ export function App() {
                   defaultOriginalGain={settings.defaultOriginalGain}
                   defaultTranslationGain={settings.defaultTranslationGain}
                   isModalOpen={anyModalOpen}
+                  onReloadSessions={reloadSessionsAndCache}
                   onSessionUpdated={handleSessionUpdated}
                   onRetryWithSameText={handleRetryWithSameText}
                   onUnsavedChange={setHasUnsavedMix}
+                  onExportBusyChange={setIsExportingMix}
                 />
               ) : (
                 <div className="mx-auto flex min-h-[65dvh] max-w-lg flex-col items-center justify-center gap-4 text-center">
@@ -1478,7 +2511,7 @@ export function App() {
                       Miks Arşivin Henüz Boş
                     </h2>
                     <p className="text-sm leading-relaxed text-ink-secondary">
-                      Stüdyo görünümünde ilk simultane pratiğini tamamladığında temiz kaydın ve simülasyon miksin burada açılacak.
+                      Stüdyo görünümünde ilk simültane pratiğini tamamladığında temiz kaydın ve simülasyon miksin burada açılacak.
                     </p>
                   </div>
                   <button
@@ -1499,6 +2532,7 @@ export function App() {
         isOpen={isWelcomeOpen}
         onChooseGeminiSetup={handleChooseGeminiSetup}
         onContinueWithEdge={handleContinueWithEdge}
+        onDismiss={handleContinueWithEdge}
       />
 
       <SettingsModal
@@ -1507,11 +2541,14 @@ export function App() {
         settings={settings}
         cacheStats={cacheStats}
         cacheStatsLoaded={cacheStatsLoaded}
+        isPreparingTts={isPreparingTts || isStartingPractice || isLoadingExternalAudio}
+        onBusyChange={handleSettingsBusyChange}
         onClose={handleCloseSettings}
         onSave={handleSaveSettings}
         onSaveApiKey={handleSaveApiKey}
         onClearApiKey={handleClearApiKey}
         onClearCache={handleClearCache}
+        onRefreshDiagnostics={refreshDiagnostics}
       />
 
       <ShortcutsModal
@@ -1529,7 +2566,9 @@ export function App() {
           onClick={() => setPendingNavigation(null)}
         >
           <div
-            className="w-full max-w-md space-y-4 border border-line-default bg-surface-card p-5"
+            ref={unsavedDialogRef}
+            tabIndex={-1}
+            className="w-full max-w-md space-y-4 border border-line-default bg-surface-card p-5 outline-none"
             style={{ borderRadius: "var(--radius-panel)", boxShadow: "var(--shadow-modal)" }}
             onClick={(event) => event.stopPropagation()}
           >
@@ -1566,12 +2605,20 @@ export function App() {
         </div>
       )}
 
-      {import.meta.env.DEV && (
+      {import.meta.env.DEV && !anyModalOpen && (
         <DevToolsPanel
           onReload={handleReloadPage}
           onResetOnboarding={handleResetOnboarding}
           onLoadDevSpeech={handleLoadDevSpeech}
           onClearCache={handleClearCache}
+          actionsDisabled={
+            isRecording ||
+            isBoothView ||
+            isStartingPractice ||
+            isExportingMix ||
+            isPreparingTts ||
+            isLoadingExternalAudio
+          }
           lastTtsEngine={lastTtsDiag?.engine ?? null}
           lastTtsFromCache={lastTtsDiag?.fromCache ?? null}
           lastTtsDurationSec={lastTtsDiag?.durationSec ?? null}

@@ -1,3 +1,4 @@
+use reqwest::header::HeaderValue;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
@@ -14,6 +15,7 @@ const SPLIT_TARGET_CHARS: usize = 420;
 const SPLIT_MIN_CHARS: usize = 200;
 const TITLE_INPUT_MAX_CHARS: usize = 2500;
 const TITLE_MAX_CHARS: usize = 60;
+const MAX_GEMINI_TEXT_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct GeminiTextResponse {
@@ -171,10 +173,7 @@ fn is_standalone_page_number(line: &str) -> bool {
     match tokens.len() {
         2 => true,
         3 => tokens[2].chars().all(|c| c.is_ascii_digit() || c == '/'),
-        4 => {
-            matches!(tokens[2], "of" | "/" | "-")
-                && tokens[3].chars().all(|c| c.is_ascii_digit())
-        }
+        4 => matches!(tokens[2], "of" | "/" | "-") && tokens[3].chars().all(|c| c.is_ascii_digit()),
         _ => false,
     }
 }
@@ -218,7 +217,7 @@ fn should_dehyphenate(prev: &str, next: &str) -> bool {
         return false;
     }
     let without_hyphen = &prev[..prev.len() - 1];
-    let Some(before_hyphen) = without_hyphen.chars().last() else {
+    let Some(before_hyphen) = without_hyphen.chars().next_back() else {
         return false;
     };
     let Some(first_next) = next.chars().next() else {
@@ -397,11 +396,44 @@ fn is_numeric_footnote_inner(inner: &str) -> bool {
     has_digit
 }
 
-fn is_stage_cue_inner(inner: &str) -> bool {
-    let cleaned = inner
-        .trim()
-        .trim_matches(|c: char| matches!(c, '.' | '!' | ',' | ';' | ':' | ' ' | '\t'))
-        .to_lowercase();
+fn lowercase_en_turkish_safe(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            'İ' => out.push('i'),
+            '\u{0307}' => {}
+            _ => {
+                for lc in ch.to_lowercase() {
+                    if lc != '\u{0307}' {
+                        out.push(lc);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn lowercase_tr(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            'İ' => out.push('i'),
+            'I' => out.push('ı'),
+            '\u{0307}' => {}
+            _ => {
+                for lc in ch.to_lowercase() {
+                    if lc != '\u{0307}' {
+                        out.push(lc);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_stage_cue_normalized(cleaned: &str) -> bool {
     if cleaned.is_empty() {
         return false;
     }
@@ -469,7 +501,25 @@ fn is_stage_cue_inner(inner: &str) -> bool {
         }
     }
 
-    has_core || cleaned == "clears throat" || cleaned == "background noise" || cleaned == "overlapping speech"
+    has_core
+        || cleaned == "clears throat"
+        || cleaned == "background noise"
+        || cleaned == "overlapping speech"
+}
+
+fn is_stage_cue_inner(inner: &str) -> bool {
+    let stripped = inner
+        .trim()
+        .trim_matches(|c: char| matches!(c, '.' | '!' | ',' | ';' | ':' | ' ' | '\t'));
+    if stripped.is_empty() {
+        return false;
+    }
+    let tr = lowercase_tr(stripped);
+    if is_stage_cue_normalized(&tr) {
+        return true;
+    }
+    let en = lowercase_en_turkish_safe(stripped);
+    is_stage_cue_normalized(&en)
 }
 
 fn strip_footnotes_and_cues(input: &str) -> String {
@@ -684,9 +734,9 @@ fn strip_markdown_fences(text: &str) -> String {
             Some(idx) => &after_open[idx + 1..],
             None => after_open,
         };
-        if let Some(before_close) = body.trim_end().strip_suffix("```") {
-            return before_close.trim().to_string();
-        }
+        let body_trimmed = body.trim_end();
+        let unwrapped = body_trimmed.strip_suffix("```").unwrap_or(body_trimmed);
+        return unwrapped.trim().to_string();
     }
     trimmed.to_string()
 }
@@ -761,6 +811,46 @@ fn summarize_gemini_error(status: StatusCode, body_text: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct GeminiTextError {
+    pub message: String,
+    pub rate_limited: bool,
+}
+
+impl std::fmt::Display for GeminiTextError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+fn is_valid_gemini_model_name(model: &str) -> bool {
+    let trimmed = model.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 128
+        && !trimmed.contains("..")
+        && !trimmed.starts_with('.')
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn is_rate_limited(status: StatusCode, body_text: &str) -> bool {
+    status == StatusCode::TOO_MANY_REQUESTS || body_text.contains("RESOURCE_EXHAUSTED")
+}
+
+fn should_try_next_model(status: StatusCode, rate_limited: bool) -> bool {
+    if rate_limited {
+        return false;
+    }
+    matches!(
+        status,
+        StatusCode::BAD_REQUEST
+            | StatusCode::NOT_FOUND
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::INTERNAL_SERVER_ERROR
+    )
+}
+
 fn is_auth_failure(status: StatusCode, body_text: &str) -> bool {
     status == StatusCode::UNAUTHORIZED
         || status == StatusCode::FORBIDDEN
@@ -788,6 +878,9 @@ fn select_discovered_flash_text_models(body_text: &str, already_tried: &[&str]) 
             continue;
         }
         let id = raw_name.strip_prefix("models/").unwrap_or(&raw_name).trim();
+        if !is_valid_gemini_model_name(id) {
+            continue;
+        }
         let lower = id.to_ascii_lowercase();
         if !lower.starts_with("gemini-") || !lower.contains("flash") {
             continue;
@@ -800,7 +893,11 @@ fn select_discovered_flash_text_models(body_text: &str, already_tried: &[&str]) 
             || lower.contains("-robotics")
             || lower.contains("-computer-use")
             || lower.contains("-live");
-        if is_excluded || already_tried.iter().any(|tried| tried.eq_ignore_ascii_case(id)) {
+        if is_excluded
+            || already_tried
+                .iter()
+                .any(|tried| tried.eq_ignore_ascii_case(id))
+        {
             continue;
         }
         if lower.contains("flash-lite") {
@@ -817,14 +914,55 @@ fn select_discovered_flash_text_models(body_text: &str, already_tried: &[&str]) 
     flash_lite
 }
 
+async fn read_bounded_response_text(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, String> {
+    if response
+        .content_length()
+        .map(|len| len > max_bytes as u64)
+        .unwrap_or(false)
+    {
+        return Err("yanıt boyut sınırını aşıyor".to_string());
+    }
+
+    let initial_cap = response
+        .content_length()
+        .and_then(|len| usize::try_from(len).ok())
+        .map(|len| len.min(max_bytes).min(64 * 1024))
+        .unwrap_or(0);
+    let mut bytes = Vec::with_capacity(initial_cap);
+
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if bytes.len().saturating_add(chunk.len()) > max_bytes {
+                    return Err("yanıt boyut sınırını aşıyor".to_string());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(_) => return Err("yanıt okunamadı".to_string()),
+        }
+    }
+
+    String::from_utf8(bytes).map_err(|_| "yanıt okunamadı".to_string())
+}
+
 async fn discover_flash_text_models(
     client: &reqwest::Client,
     api_key: &str,
     already_tried: &[&str],
 ) -> Vec<String> {
+    let Ok(mut api_key_header) = HeaderValue::from_str(api_key) else {
+        return Vec::new();
+    };
+    api_key_header.set_sensitive(true);
+
     let Ok(response) = client
         .get("https://generativelanguage.googleapis.com/v1beta/models")
-        .header("x-goog-api-key", api_key)
+        .timeout(Duration::from_secs(15))
+        .header("x-goog-api-key", api_key_header)
         .send()
         .await
     else {
@@ -835,7 +973,8 @@ async fn discover_flash_text_models(
         return Vec::new();
     }
 
-    let Ok(body_text) = response.text().await else {
+    let Ok(body_text) = read_bounded_response_text(response, MAX_GEMINI_TEXT_RESPONSE_BYTES).await
+    else {
         return Vec::new();
     };
 
@@ -848,10 +987,28 @@ async fn request_gemini_text_for_model(
     model: &str,
     system_instruction: &str,
     user_text: &str,
-) -> Result<String, (StatusCode, String, bool)> {
-    let endpoint = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    );
+) -> Result<String, (StatusCode, String, bool, bool)> {
+    if !is_valid_gemini_model_name(model) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("geçersiz model adı: {model}"),
+            false,
+            false,
+        ));
+    }
+
+    let mut api_key_header = HeaderValue::from_str(api_key).map_err(|_| {
+        (
+            StatusCode::UNAUTHORIZED,
+            "geçersiz veya yetkisiz API anahtarı".to_string(),
+            true,
+            false,
+        )
+    })?;
+    api_key_header.set_sensitive(true);
+
+    let endpoint =
+        format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
 
     let payload = json!({
         "systemInstruction": {
@@ -871,81 +1028,126 @@ async fn request_gemini_text_for_model(
 
     let response = client
         .post(&endpoint)
-        .header("x-goog-api-key", api_key)
+        .timeout(Duration::from_secs(60))
+        .header("x-goog-api-key", api_key_header)
         .json(&payload)
         .send()
         .await
-        .map_err(|_| (StatusCode::BAD_GATEWAY, "bağlantı hatası".to_string(), false))?;
+        .map_err(|_| {
+            (
+                StatusCode::BAD_GATEWAY,
+                "bağlantı hatası".to_string(),
+                false,
+                false,
+            )
+        })?;
 
     let status = response.status();
-    let body_text = response
-        .text()
+    let body_text = read_bounded_response_text(response, MAX_GEMINI_TEXT_RESPONSE_BYTES)
         .await
-        .map_err(|_| (status, "yanıt okunamadı".to_string(), false))?;
+        .map_err(|msg| (status, msg, false, false))?;
 
     if !status.is_success() {
         let auth_err = is_auth_failure(status, &body_text);
+        let rate_limited = is_rate_limited(status, &body_text);
         let summary = summarize_gemini_error(status, &body_text);
-        return Err((status, summary, auth_err));
+        return Err((status, summary, auth_err, rate_limited));
     }
 
-    extract_polished_text(&body_text).map_err(|msg| (status, msg, false))
+    extract_polished_text(&body_text).map_err(|msg| (status, msg, false, false))
 }
 
 async fn run_gemini_text_request(
+    client: &reqwest::Client,
     api_key: &str,
     system_instruction: &str,
     user_text: &str,
-) -> Result<String, String> {
+) -> Result<String, GeminiTextError> {
     let key = api_key.trim();
     if key.is_empty() {
-        return Err("API anahtarı eksik".to_string());
+        return Err(GeminiTextError {
+            message: "API anahtarı eksik".to_string(),
+            rate_limited: false,
+        });
     }
-
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|_| "HTTP istemcisi hatası".to_string())?;
 
     let mut last_error = "bilinmeyen hata".to_string();
 
     for model in POLISH_TEXT_MODELS {
-        match request_gemini_text_for_model(&client, key, model, system_instruction, user_text)
-            .await
+        match request_gemini_text_for_model(client, key, model, system_instruction, user_text).await
         {
             Ok(text) => return Ok(text),
-            Err((_, summary, true)) => return Err(summary),
-            Err((status, summary, false)) => {
+            Err((_, summary, true, _)) => {
+                return Err(GeminiTextError {
+                    message: summary,
+                    rate_limited: false,
+                });
+            }
+            Err((_, summary, _, true)) => {
+                return Err(GeminiTextError {
+                    message: summary,
+                    rate_limited: true,
+                });
+            }
+            Err((status, summary, false, false)) => {
                 last_error = summary;
-                let should_try_next = matches!(
-                    status,
-                    StatusCode::BAD_REQUEST
-                        | StatusCode::NOT_FOUND
-                        | StatusCode::TOO_MANY_REQUESTS
-                        | StatusCode::SERVICE_UNAVAILABLE
-                        | StatusCode::INTERNAL_SERVER_ERROR
-                );
-                if !should_try_next {
-                    return Err(last_error);
+                if !should_try_next_model(status, false) {
+                    return Err(GeminiTextError {
+                        message: last_error,
+                        rate_limited: false,
+                    });
                 }
             }
         }
     }
 
-    let discovered = discover_flash_text_models(&client, key, POLISH_TEXT_MODELS).await;
+    let discovered = discover_flash_text_models(client, key, POLISH_TEXT_MODELS).await;
     for model in discovered {
-        match request_gemini_text_for_model(&client, key, &model, system_instruction, user_text)
+        match request_gemini_text_for_model(client, key, &model, system_instruction, user_text)
             .await
         {
             Ok(text) => return Ok(text),
-            Err((_, summary, true)) => return Err(summary),
-            Err((_, summary, false)) => {
+            Err((_, summary, true, _)) => {
+                return Err(GeminiTextError {
+                    message: summary,
+                    rate_limited: false,
+                });
+            }
+            Err((_, summary, _, true)) => {
+                return Err(GeminiTextError {
+                    message: summary,
+                    rate_limited: true,
+                });
+            }
+            Err((_, summary, false, false)) => {
                 last_error = summary;
             }
         }
     }
 
-    Err(last_error)
+    Err(GeminiTextError {
+        message: last_error,
+        rate_limited: false,
+    })
+}
+
+pub async fn polish_speech_gemini_with_client(
+    client: &reqwest::Client,
+    api_key: &str,
+    raw: &str,
+    language: &str,
+    tone: &str,
+) -> Result<String, GeminiTextError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(GeminiTextError {
+            message: "Düzenlenecek metin boş olamaz.".to_string(),
+            rate_limited: false,
+        });
+    }
+
+    let system_instruction = build_polish_system_instruction(language, tone);
+    run_gemini_text_request(client, api_key, &system_instruction, trimmed).await
 }
 
 pub async fn polish_speech_gemini(
@@ -954,13 +1156,16 @@ pub async fn polish_speech_gemini(
     language: &str,
     tone: &str,
 ) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("Düzenlenecek metin boş olamaz.".to_string());
-    }
-
-    let system_instruction = build_polish_system_instruction(language, tone);
-    run_gemini_text_request(api_key, &system_instruction, trimmed).await
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|_| "HTTP istemcisi hatası".to_string())?;
+    polish_speech_gemini_with_client(&client, api_key, raw, language, tone)
+        .await
+        .map_err(|e| e.message)
 }
 
 pub fn build_title_system_instruction(language: &str) -> String {
@@ -986,10 +1191,10 @@ pub fn sanitize_generated_title(raw: &str) -> Option<String> {
         .to_string();
 
     let stripped = first_line
-        .trim_start_matches(|c: char| matches!(c, '#' | '-' | '*' | '>' | '•'))
+        .trim_start_matches(['#', '-', '*', '>', '•'])
         .trim()
-        .trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '“' | '”' | '‘' | '’' | '«' | '»'))
-        .trim_end_matches(|c: char| matches!(c, '.' | ':' | ';' | '!' | '?'))
+        .trim_matches(['"', '\'', '`', '*', '“', '”', '‘', '’', '«', '»'])
+        .trim_end_matches(['.', ':', ';', '!', '?'])
         .trim();
 
     let collapsed = collapse_spaces(stripped);
@@ -1024,22 +1229,45 @@ pub fn sanitize_generated_title(raw: &str) -> Option<String> {
     }
 }
 
+pub async fn generate_speech_title_gemini_with_client(
+    client: &reqwest::Client,
+    api_key: &str,
+    raw: &str,
+    language: &str,
+) -> Result<String, GeminiTextError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(GeminiTextError {
+            message: "Başlık üretilecek metin boş.".to_string(),
+            rate_limited: false,
+        });
+    }
+
+    let snippet: String = trimmed.chars().take(TITLE_INPUT_MAX_CHARS).collect();
+    let system_instruction = build_title_system_instruction(language);
+    let raw_title = run_gemini_text_request(client, api_key, &system_instruction, &snippet).await?;
+
+    sanitize_generated_title(&raw_title).ok_or_else(|| GeminiTextError {
+        message: "Geçerli bir başlık üretilemedi.".to_string(),
+        rate_limited: false,
+    })
+}
+
 pub async fn generate_speech_title_gemini(
     api_key: &str,
     raw: &str,
     language: &str,
 ) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("Başlık üretilecek metin boş.".to_string());
-    }
-
-    let snippet: String = trimmed.chars().take(TITLE_INPUT_MAX_CHARS).collect();
-    let system_instruction = build_title_system_instruction(language);
-    let raw_title = run_gemini_text_request(api_key, &system_instruction, &snippet).await?;
-
-    sanitize_generated_title(&raw_title)
-        .ok_or_else(|| "Geçerli bir başlık üretilemedi.".to_string())
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|_| "HTTP istemcisi hatası".to_string())?;
+    generate_speech_title_gemini_with_client(&client, api_key, raw, language)
+        .await
+        .map_err(|e| e.message)
 }
 
 #[cfg(test)]
@@ -1070,7 +1298,9 @@ Sayfa 3
         assert!(!cleaned.contains("- 2 -"));
         assert!(!cleaned.contains("Sayfa 3"));
         assert!(!cleaned.contains("---"));
-        assert!(cleaned.contains("gathered here today to discuss climate resilience across Europe."));
+        assert!(
+            cleaned.contains("gathered here today to discuss climate resilience across Europe.")
+        );
         assert!(cleaned.contains("accelerate grid modernization. Second, local municipalities"));
         assert!(cleaned.contains("1. Expand cross-border interconnectors."));
         assert!(cleaned.contains("2. Support clean industrial transitions."));
@@ -1217,7 +1447,10 @@ Sayfa 3
         let picked = select_discovered_flash_text_models(&body, POLISH_TEXT_MODELS);
         assert_eq!(
             picked,
-            vec!["gemini-3.9-flash-lite".to_string(), "gemini-3.9-flash".to_string()]
+            vec![
+                "gemini-3.9-flash-lite".to_string(),
+                "gemini-3.9-flash".to_string()
+            ]
         );
     }
 
@@ -1289,9 +1522,73 @@ Next steps:
 2. Launch training grants";
 
         let cleaned = polish_speech_local(raw);
-        assert!(cleaned.contains("- Modernize power grids\n- Expand rail transport\n• Protect vulnerable households"));
+        assert!(cleaned.contains(
+            "- Modernize power grids\n- Expand rail transport\n• Protect vulnerable households"
+        ));
         assert!(cleaned.contains("1. Approve regional budget\n2. Launch training grants"));
         assert!(!cleaned.contains("grids - Expand"));
         assert!(!cleaned.contains("budget 2. Launch"));
+    }
+
+    #[test]
+    fn rate_limit_429_bails_immediately_without_retrying_other_models() {
+        assert!(!should_try_next_model(StatusCode::TOO_MANY_REQUESTS, true));
+        assert!(should_try_next_model(StatusCode::NOT_FOUND, false));
+        assert!(is_rate_limited(
+            StatusCode::TOO_MANY_REQUESTS,
+            r#"{"error":{"status":"RESOURCE_EXHAUSTED"}}"#
+        ));
+    }
+
+    #[test]
+    fn discovered_models_reject_path_injection_names() {
+        let body = json!({
+            "models": [
+                {
+                    "name": "models/gemini-flash/../evil",
+                    "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                    "name": "models/gemini-flash?key=1",
+                    "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                    "name": "models/gemini-3.9-flash-lite",
+                    "supportedGenerationMethods": ["generateContent"]
+                }
+            ]
+        })
+        .to_string();
+
+        let picked = select_discovered_flash_text_models(&body, POLISH_TEXT_MODELS);
+        assert_eq!(picked, vec!["gemini-3.9-flash-lite".to_string()]);
+    }
+
+    #[test]
+    fn stage_cue_matching_handles_turkish_and_english_uppercase_i() {
+        assert!(is_stage_cue_inner("ALKIŞ"));
+        assert!(is_stage_cue_inner("ALKIŞLAR"));
+        assert!(is_stage_cue_inner("SESSİZLİK"));
+        assert!(is_stage_cue_inner("KISA SESSİZLİK"));
+        assert!(is_stage_cue_inner("MÜZİK"));
+        assert!(is_stage_cue_inner("SILENCE"));
+        assert!(is_stage_cue_inner("INAUDIBLE"));
+        assert!(is_stage_cue_inner("LIGHT APPLAUSE"));
+
+        let cleaned = polish_speech_local("Merhaba [ALKIŞ] dünya (SESSİZLİK) [INAUDIBLE].");
+        assert_eq!(cleaned, "Merhaba dünya.");
+    }
+
+    #[test]
+    fn strip_markdown_fences_handles_unclosed_leading_fences() {
+        assert_eq!(
+            strip_markdown_fences("```text\nDistinguished delegates, welcome."),
+            "Distinguished delegates, welcome."
+        );
+        assert_eq!(
+            strip_markdown_fences("```\nLine one.\n\nLine two."),
+            "Line one.\n\nLine two."
+        );
+        assert_eq!(strip_markdown_fences("```"), "");
     }
 }

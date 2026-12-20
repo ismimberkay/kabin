@@ -1,42 +1,54 @@
 # Kabin
 
-[![Tauri v2 · Rust · React](https://img.shields.io/badge/Tauri_v2-Rust_%2B_React-0F172A)](#setup)
-[![Local-Only Storage](https://img.shields.io/badge/Storage-Local--Only-15803D)](#privacy--network)
+[![Tauri v2 · Rust · React](https://img.shields.io/badge/Tauri_v2-Rust_%2B_React-0F172A)](#installation--setup)
+[![Local-First Storage](https://img.shields.io/badge/Storage-Local--First-15803D)](#privacy--network)
 [![Version 0.1.0](https://img.shields.io/badge/Version-0.1.0-1D4ED8)](#features)
 [![License: MIT](https://img.shields.io/badge/License-MIT-B45309)](#license)
 
 **A desktop simultaneous interpreting studio that pairs speech synthesis with synchronized microphone recording—so students can practice EN ↔ TR booth delivery, review dual-track mixes, and archive sessions locally.**
 
-Built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, **Vite**, and **Tailwind CSS**. Runs as a native desktop application (primary target Windows 10/11, with macOS Keychain and Linux Secret Service keyring backends configured in Rust). Microphone capture, VU metering, dual-track WAV mixing, and MP3 export run locally on the machine; only speech text leaves the device when synthesizing TTS audio or running optional Gemini proofreading, plus a manual check against the GitHub Releases API.
+Built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, **Vite**, and **Tailwind CSS**. Runs as a native desktop application on Windows, macOS, and Linux with a Turkish user interface. Microphone capture (`AudioWorklet`), VU metering, off-thread dual-track WAV mixing (`mixWorker.ts`), and Web Worker MP3 export run locally on the machine; only speech text leaves the device when synthesizing uncached TTS audio or running optional Gemini proofreading and auto-titling, alongside an on-demand check against the GitHub Releases API.
 
-> **Quick Start:** Run `npm ci && npm run tauri dev` from the repository root (requires Node.js 22+ and Rust stable).
+> **Quick Start:** Download a prebuilt installer from [GitHub Releases](https://github.com/ismimberkay/kabin/releases) once tagged, or run `npm ci && npm run tauri dev` from the repository root (requires Node.js 22+ and Rust stable).
 
 ---
 
 ## Quick Navigation
 
-**For Users:** [Why This App?](#why-this-app) · [Features](#features) · [Privacy & Network](#privacy--network) · [Known Limitations](#known-limitations)
+**For Users:** [Why This App?](#why-this-app) · [Features](#features) · [Privacy & Network](#privacy--network) · [Screenshots](#screenshots) · [Known Limitations](#known-limitations)
 
-**For Developers:** [Setup](#setup) · [Scripts & Testing](#scripts--testing) · [Project Structure](#project-structure) · [License](#license)
+**For Developers:** [Installation & Setup](#installation--setup) · [Scripts & Testing](#scripts--testing) · [Project Structure](#project-structure) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](#license)
 
 ---
 
 ## Why This App?
 
-* **Booth-realistic practice without manual setup:** Import `.txt`, `.docx`, or `.pdf` speeches (or paste text), select EN → TR or TR → EN direction, speaking pace (`~100` to `~170` WPM), and tone, then record your live interpretation synchronized against the synthesized source track.
-* **Post-session mix review and archiving:** Adjust original vs. interpreter gain, sync offset, normalization, and L/R stereo split after recording, export `clean.mp3` or `mix.mp3`, and search past attempts organized automatically as `<slug>_deneme-XX`.
-* **Local-first storage with strict secret isolation:** Recordings, transcripts, and TTS caches stay on disk under your control, while an optional Gemini API key is stored in the OS keyring and redacted before crossing the Tauri IPC boundary.
+* **Booth-realistic practice without manual setup:** Import `.txt`, `.docx`, or `.pdf` scripts (or paste text) for TTS, or import external `.mp3`, `.wav`, `.m4a`, `.ogg`, or `.flac` recordings directly without TTS; choose EN → TR or TR → EN direction, pace (`~100` to `~170` WPM), and speaking tone, then record live interpreting with cough-mute (`M`), blind mode, exam lock, and booth notes & glossary.
+* **Post-session dual-track mixing and archiving:** Review recordings with variable speed (`0.75x–1.5x`), A-B looping, synced transcript, error markers, and a self-evaluation rubric; adjust original vs. interpreter gain, sync offset (`ms`), loudness normalization, and L/R stereo split via off-thread WAV mixing (`mixWorker.ts`), export `clean.mp3` or `mix.mp3`, and search past attempts saved automatically as `<slug>_deneme-XX`.
+* **Local-first storage with scoped IPC boundaries:** Audio recordings, transcripts, and SHA-256 TTS caches stay on your disk, filesystem and external-URL IPC commands are strictly scoped in Rust (`open_external_url`, `open_path_in_explorer`, `read_binary_file`, with internal output-directory validation via `validate_output_dir`), and an optional Gemini API key is stored in the OS keyring (`crypto-rust` DH-encrypted D-Bus on Linux) with IPC redaction.
 
 ---
 
-## Setup
+## Installation & Setup
 
-**Requirements:** Node.js 22+, Rust stable toolchain (`cargo`, `rustc`), and Tauri v2 OS prerequisites (WebView2 + MSVC Build Tools on Windows; Xcode Command Line Tools on macOS; `webkit2gtk` + `libsecret` dev packages on Linux).
+### Prebuilt Binaries (GitHub Releases)
+
+Once a version tag (`v*`) is published, download the desktop installer for your platform from [GitHub Releases](https://github.com/ismimberkay/kabin/releases):
+
+* **Windows:** `.msi` or NSIS `.exe` installer
+* **macOS (13.3+):** Apple Silicon (`aarch64`) or Intel (`x86_64`) `.dmg`
+* **Linux:** `.AppImage`, `.deb`, or `.rpm` package
+
+> **Unsigned macOS binaries (Apple Silicon / Gatekeeper):** Prebuilt macOS releases require macOS `13.3+` and are not notarized by default. After dragging `Kabin.app` into `/Applications`, macOS Gatekeeper may block first launch or report the app as damaged—remove the quarantine attribute with `xattr -cr /Applications/Kabin.app` or approve it via **System Settings → Privacy & Security → Open Anyway**.
+
+### Build from Source
+
+**Requirements:** Node.js `22+`, Rust stable toolchain (`cargo`, `rustc`), and Tauri v2 OS prerequisites (WebView2 + MSVC Build Tools on Windows; macOS `13.3+` with Xcode Command Line Tools on macOS; `build-essential`, `curl`, `wget`, `file`, `pkg-config`, `libxdo-dev`, `libssl-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libwebkit2gtk-4.1-dev`, `libdbus-1-dev`, `libgstreamer1.0-dev`, `libgstreamer-plugins-base1.0-dev`, `gstreamer1.0-tools`, `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`, `gstreamer1.0-plugins-bad`, `gstreamer1.0-libav`, `patchelf` on Ubuntu/Debian, plus `libfuse2` on Ubuntu 22.04 / Debian 12 or `libfuse2t64` on Ubuntu 24.04+ when bundling `.AppImage`).
 
 1. Clone the repository and install frontend dependencies:
 
 ```bash
-git clone https://github.com/berkaymanci/kabin.git
+git clone https://github.com/ismimberkay/kabin.git
 cd kabin
 npm ci
 ```
@@ -47,13 +59,15 @@ npm ci
 npm run tauri dev
 ```
 
+Development mode (`npm run tauri dev`) enables the in-app developer tools drawer (`DevToolsPanel`, opened via the bottom-right `DEV` button) for inspecting state and diagnostics, and binds `Ctrl/Cmd+Shift+R` to reload the WebView. Production builds (`npm run tauri build`) hide and exclude it automatically.
+
 3. Build a production desktop bundle:
 
 ```bash
 npm run tauri build
 ```
 
-Optional update-check repository override when testing forks:
+Optional update-check repository override when testing forks (debug/development builds only):
 
 ```bash
 # macOS / Linux
@@ -69,32 +83,44 @@ $env:KABIN_GITHUB_REPO = "owner/kabin"; npm run tauri dev
 
 | Area | Capability |
 | --- | --- |
-| **Document Import** | Reads `.txt`, `.docx`, and `.pdf` files up to `25 MB`; enforces a `20 MB` uncompressed XML cap on `word/document.xml` to prevent zip-bomb OOMs. |
-| **Speech Synthesis (TTS)** | Pluggable `ProviderRegistry` supporting `gemini-lite` (`gemini-3.8-flash-lite-tts`), `gemini-flash` (`gemini-3.8-flash-tts`), and key-free `edge` (Microsoft Edge Neural TTS) with `3000`-character chunking and automatic fallback to Edge when unconfigured or rate-limited. |
-| **Booth Controls** | EN → TR and TR → EN directions, 4 pace presets (`~100`, `~120`, `~145`, `~170` WPM), 6 speaking tone presets, default voices (`Kore`, `en-US-AndrewMultilingualNeural`, `tr-TR-AhmetNeural`), live volume adjustment, and practice-time text hiding (enabled by default). |
-| **Text Proofreading** | Optional Gemini-assisted proofread-only speech cleanup with inline diff review and per-word undo, plus offline local paragraph/format cleanup when no API key is configured. |
-| **Recording & Mix Studio** | Web Audio API microphone capture (`AudioWorklet` with fallback) with real-time VU meter; dual-track mixer with default `0.30` original / `0.80` translation gain, sync offset (`ms`), normalization, L/R stereo split, WAV save, and `@breezystack/lamejs` MP3 export. |
+| **Document & Audio Import** | Reads `.txt`, `.docx`, and `.pdf` files up to `25 MB` (`20 MB` uncompressed `word/document.xml` zip-bomb cap for `.docx`; `200`-page and `2 MB` extracted-text caps for `.pdf`), and imports external `.mp3`, `.wav`, `.m4a`, `.ogg`, or `.flac` audio files up to `150 MB` via `read_external_audio_file` for practicing directly against real recordings without TTS. |
+| **Speech Synthesis (TTS)** | Pluggable `ProviderRegistry` supporting `gemini-lite` (`gemini-3.8-flash-lite-tts`, default) and `gemini-flash` (`gemini-3.8-flash-tts`) with 8 Gemini voices, plus key-free `edge` (`kothok-edge-tts`, using Microsoft's unofficial Edge Read Aloud endpoint) with 18 English voices across 5 accent groups and 2 Turkish voices, in-Settings voice preview, text chunking, and automatic fallback to Edge when unconfigured or rate-limited (`429`). |
+| **Booth Controls** | EN → TR and TR → EN directions, 4 pace presets (`~100`, `~120`, `~145`, `~170` WPM), 6 speaking tone presets (`diplomatic`, `state-address`, `executive`, `broadcast-anchor`, `academic`, `conversational`), live volume adjustment, cough-mute (`M`), blind mode (setup-stage text hiding, off by default), practice-time text hiding (enabled by default), exam lock, and booth notes & glossary. |
+| **Text Proofreading & Auto-Title** | Optional Gemini proofread-only cleanup and 3–6 word auto-title generation (tries `gemini-3.5-flash-lite`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-2.5-flash`, then dynamically discovers up to 2 compatible Flash text models via `/v1beta/models`) with inline diff review and per-word undo; falls back to offline local formatting cleanup (dehyphenation, standalone page numbers, dividers, footnotes, stage cues, mega-paragraph splitting) when no API key is configured or Gemini fails. |
+| **Recording & Mix Studio** | Web Audio API microphone capture via static same-origin `AudioWorklet` (`public/pcm-recorder-worklet.js`, with fallback) and live VU meter; Mix Studio with variable playback speed (`0.75x–1.5x`), A-B loop, synced transcript, error markers & self-evaluation rubric, dual-track gain (`0.30` original / `0.80` translation default), sync offset (`ms`), normalization, L/R stereo split, off-thread Web Worker WAV mixing (`src/audio/mixWorker.ts`), and Web Worker `@breezystack/lamejs` MP3 export. |
 | **Session Archive** | Saves `original.*`, `clean.wav`, `mix.wav`, `session.json`, and optional `clean.mp3` / `mix.mp3` into `~/Documents/Kabin/<slug>_deneme-XX` (configurable output folder); search, filter, and non-destructive deletion to OS Recycle Bin / Trash. |
-| **Security & IPC Boundaries** | Explicit Content Security Policy in `tauri.conf.json`; `read_binary_file` scoped to canonical `tts_cache` and sessions directories; `open_path_in_explorer` restricted to canonical app directories; `save_session` validates `ttsAudioPath` stays inside `tts_cache`. |
+| **Security & IPC Boundaries** | Strict CSP (`script-src 'self'; worker-src 'self'`, no `blob:`) in `src-tauri/tauri.conf.json`; `opener:default` removed in favor of scoped `open_external_url` (`https://aistudio.google.com/apikey` and `https://github.com/ismimberkay/kabin/releases/*`); `read_binary_file` and `read_external_audio_file` (`150 MB` cap, dotfile/sensitive-dir/UNC blocking); `save_session` verifies `tts_cache` paths and performs a bounded `150 MB` streaming copy for external audio; `open_path_in_explorer` and `validate_output_dir` block system/root/UNC paths; macOS `Info.plist` microphone permission; DH-encrypted Linux D-Bus keyring (`crypto-rust`) and Unix `0600` fallback `settings.json` permissions. See [SECURITY.md](SECURITY.md). |
 
 ---
 
 ## Privacy & Network
 
-Kabin has no backend server, telemetry, or analytics. Audio recordings, session metadata (`session.json`), settings (`settings.json`), daily usage counters, and TTS cache files remain strictly on your local disk. When offline, existing archived sessions, local text cleanup, and previously cached TTS audio continue to work; new speech synthesis and update checks require internet access.
+Kabin has no backend server, telemetry, or analytics. Audio recordings, session metadata (`session.json`), settings (`settings.json`), daily usage counters, and TTS cache files stay on your local disk. When offline, archived sessions, dual-track mixing, MP3 export, local text cleanup, and previously cached TTS audio continue to work; synthesizing uncached speeches, Gemini proofreading/auto-titling, and release checks require internet access.
 
 | Source | Data Provided | Cache TTL |
 | --- | --- | --- |
-| **Google Gemini API** (`generativelanguage.googleapis.com`) | Optional TTS audio synthesis, speech proofreading, and auto-title generation using your own API key (sent only when configured and triggered). | TTS audio + `.timing.json` cached on disk by SHA-256 key until manually cleared in Settings. |
-| **Microsoft Edge Read Aloud** (`kothok-edge-tts`) | Key-free neural TTS synthesis when Edge engine is selected or used as fallback. | TTS audio + `.timing.json` cached on disk by SHA-256 key until manually cleared in Settings. |
-| **GitHub Releases API** (`api.github.com/repos/berkaymanci/kabin/releases/latest`) | Latest release tag and notes on manual check from Settings (`8 s` timeout; release URLs allowlisted to `https://github.com/`). | None (fetched on demand only). |
+| **Google Gemini API** (`generativelanguage.googleapis.com`) | Optional TTS synthesis (`gemini-3.8-flash-lite-tts`, `gemini-3.8-flash-tts`), speech proofreading, and auto-title generation (`gemini-3.5-flash-lite`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-2.5-flash`, plus `/v1beta/models` Flash text discovery) using your own API key (sent only when configured and triggered). | TTS audio + `.timing.json` cached on disk by SHA-256 key until manually cleared in Settings. |
+| **Microsoft Edge Read Aloud** (`kothok-edge-tts`) | Key-free neural TTS synthesis via Microsoft's unofficial Edge Read Aloud endpoint when Edge is selected or used as fallback. Intended for personal, non-commercial practice; endpoint availability may change without notice. | TTS audio + `.timing.json` cached on disk by SHA-256 key until manually cleared in Settings. |
+| **GitHub Releases API** (`api.github.com/repos/ismimberkay/kabin/releases/latest`) | Latest release tag and notes on manual check from Settings (`8 s` timeout, `512 KB` response cap; release URLs allowlisted strictly to `https://github.com/ismimberkay/kabin/releases/*`). | None (fetched on demand only). |
 
 | Permission | Why it is needed |
 | --- | --- |
-| **Microphone access (WebView)** | Captures the interpreter voice track during practice sessions and drives the live VU meter. |
-| **Tauri `dialog:default`** | Opens native OS file/folder pickers for importing `.txt` / `.docx` / `.pdf` scripts and choosing a custom recordings folder. |
-| **Tauri `opener:default`** | Opens verified Kabin session folders in the OS file manager and opens allowlisted `https://github.com/` release pages in the default browser. |
-| **OS Keyring (`app.kabin.studio` / `gemini_api_key`)** | Stores the optional Gemini API key in Windows Credential Manager, macOS Keychain, or Linux Secret Service; only a masked hint (e.g. `AIza••••7xQ2`) and `hasApiKey` boolean cross IPC to the UI. |
+| **Microphone access (WebView & macOS `Info.plist`)** | Captures the interpreter voice track during practice sessions via `public/pcm-recorder-worklet.js` and drives the live VU meter (`NSMicrophoneUsageDescription` declared in `src-tauri/Info.plist`). |
+| **Rust-mediated native file & folder pickers (`pick_source_file`, `pick_external_audio_file`, `pick_output_directory`)** | `src-tauri/capabilities/default.json` grants only `core:default` (`dialog:default` and `opener:default` are excluded from WebView capabilities). Native OS pickers are invoked strictly via Rust IPC commands that register user-selected canonical paths in backend `AuthorizedPaths` tracking for importing `.txt` / `.docx` / `.pdf` scripts, importing external `.mp3` / `.wav` / `.m4a` / `.ogg` / `.flac` audio, and choosing a custom recordings folder. |
+| **Scoped Rust `open_external_url` & `open_path_in_explorer`** | `opener:default` is excluded from capabilities; `open_path_in_explorer` reveals verified Kabin session and app data folders in the OS file manager, and `open_external_url` opens only `https://aistudio.google.com/apikey` and `https://github.com/ismimberkay/kabin/releases/*` in the default browser. |
+| **OS Keyring (`app.kabin.studio` / `gemini_api_key`)** | Stores the optional Gemini API key in Windows Credential Manager, macOS Keychain, or Linux Secret Service (`sync-secret-service` with DH-encrypted D-Bus via `crypto-rust`), migrating and scrubbing any legacy plaintext key in `settings.json`. If the OS keyring is unavailable or write fails, Kabin falls back to storing the key locally in `settings.json` (`apiKeyInKeyring: false`, written with `0600` permissions on Unix). Across Tauri IPC, only `hasApiKey` and a masked hint (e.g. `AIza••••7xQ2`) are exposed to the UI. |
+
+---
+
+## Screenshots
+
+The desktop UI is localized in Turkish and organized around three views:
+
+* **Practice Booth (`Pratik Kabini`):** Document or external audio import, speech/voice controls, blind mode, exam lock, cough-mute (`M`), notes & glossary, and live VU-metered microphone recording.
+* **Mix Studio (`Mikser Stüdyosu`):** Dual-track playback with variable speed (`0.75x–1.5x`), A-B loop, synced transcript, error markers, self-evaluation rubric, original/interpreter gain, sync offset, normalization, L/R stereo split, and off-thread WAV/MP3 export.
+* **Session Archive (`Kayıt Arşivi`):** Searchable local session history with folder reveal and Recycle Bin / Trash removal.
+
+Desktop screenshots will be attached once the first tagged GitHub Release is published.
 
 ---
 
@@ -108,11 +134,12 @@ npx tsc --noEmit
 npm test
 
 # Build frontend assets
-npm run build
+npx vite build
 
-# Check and test Rust backend
+# Format, lint, and test Rust backend
 cd src-tauri
-cargo check --all-targets
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
@@ -125,26 +152,44 @@ cargo test
 
 ```text
 kabin/
-├── .github/workflows/ci.yml       # Frontend + Windows Rust CI pipeline
-├── package.json                   # Frontend dependencies and npm scripts
+├── .github/
+│   ├── ISSUE_TEMPLATE/             # Bug report and feature request templates
+│   ├── PULL_REQUEST_TEMPLATE.md    # Pull request verification checklist
+│   └── workflows/
+│       ├── ci.yml                  # Frontend + cross-OS Rust fmt/clippy/test pipeline
+│       └── release.yml             # Cross-OS Tauri draft GitHub Release workflow on v* tags
+├── CONTRIBUTING.md                 # Local setup, code style, and PR guidelines
+├── LICENSE                         # MIT license
+├── SECURITY.md                     # Vulnerability reporting and security model summary
+├── package.json                    # Frontend metadata, dependencies, and npm scripts
+├── public/
+│   ├── favicon.svg                 # Source vector icon for web and desktop icon generation
+│   └── pcm-recorder-worklet.js     # Static same-origin AudioWorklet for PCM microphone capture
 ├── src/
-│   ├── App.tsx                    # Main workspace state and view routing
-│   ├── audio/                     # Recorder, sync player, WAV mixer, MP3 encoder, diff/sync helpers
-│   ├── components/                # Practice booth, mix studio, archive, settings, onboarding UI
-│   ├── lib/tauriApi.ts            # Runtime-guarded Tauri IPC wrappers
-│   └── types/app.ts               # Shared TypeScript interfaces and presets
+│   ├── App.tsx                     # Main workspace state, shortcuts, and view routing
+│   ├── audio/                      # Recorder, sync player, WAV mixer, diff/progress helpers
+│   │   ├── mixWorker.ts            # Off-thread Web Worker for dual-track WAV mixing
+│   │   ├── mp3Worker.ts            # Off-thread Web Worker for MP3 encoding
+│   │   └── __tests__/              # Vitest audio, MP3, diff, and text-progress unit tests
+│   ├── components/                 # Practice booth, mix studio, archive, settings, onboarding, shortcuts, dev drawer
+│   ├── lib/tauriApi.ts             # Runtime-guarded Tauri IPC wrappers
+│   ├── styles/tokens.css           # Design tokens and theme variables
+│   └── types/app.ts                # Shared TypeScript interfaces and presets
 └── src-tauri/
-    ├── Cargo.toml                 # Rust dependencies and OS-specific keyring targets
-    ├── tauri.conf.json            # Tauri v2 window, bundle, and strict CSP config
-    ├── capabilities/default.json  # Tauri v2 capability allowlist
+    ├── Cargo.toml                  # Rust dependencies and OS-specific keyring backends
+    ├── Entitlements.plist          # macOS Hardened Runtime audio-input entitlement
+    ├── Info.plist                  # macOS TCC microphone usage description
+    ├── tauri.conf.json             # Tauri v2 window, bundle, and strict CSP config
+    ├── capabilities/default.json   # Tauri v2 capability allowlist
+    ├── icons/                      # Multi-resolution .ico, .icns, PNG, and Windows Appx icons
     └── src/
-        ├── lib.rs                 # App builder, managed state, and IPC command registration
-        ├── commands.rs            # Scoped IPC command handlers
-        ├── docx_reader.rs         # .txt / .docx / .pdf parser with size & zip-bomb guards
-        ├── models.rs              # Shared serde structs and API key redaction helpers
-        ├── updater.rs             # GitHub Releases semver check with URL allowlist
-        ├── storage/               # Settings, OS keyring, SHA-256 TTS cache, session archive, usage
-        └── tts/                   # Provider registry, chunker, Gemini & Edge TTS, text polish, WAV
+        ├── lib.rs                  # App builder, managed state, and IPC command registration
+        ├── commands.rs             # Scoped IPC command handlers
+        ├── docx_reader.rs          # .txt / .docx / .pdf parser with size and zip-bomb guards
+        ├── models.rs               # Shared serde structs and API key redaction helpers
+        ├── updater.rs              # GitHub Releases semver check with URL allowlist
+        ├── storage/                # Settings, OS keyring, SHA-256 TTS cache, session archive, usage stats
+        └── tts/                    # Provider registry, chunker, Gemini & Edge TTS, text polish, WAV utils
 ```
 
 </details>
@@ -153,10 +198,12 @@ kabin/
 
 ## Known Limitations
 
-* **Scanned PDFs are not OCR-processed:** Image-only or password-protected PDFs cannot be extracted and return an error asking for selectable text or an unlocked file.
+* **Turkish-only interface:** The desktop interface copy, controls, and error messages are currently written in Turkish only.
+* **Unofficial Edge TTS endpoint:** Key-free Edge synthesis uses `kothok-edge-tts` against Microsoft's unofficial Edge Read Aloud endpoint; it is intended for personal, non-commercial study and may be rate-limited or break without notice.
+* **Local API key fallback without OS keyring:** On environments where an OS keyring or Linux Secret Service daemon is unavailable, the optional Gemini API key falls back to `settings.json` on local disk (`apiKeyInKeyring: false`, written with `0600` permissions on Unix).
+* **Scanned PDFs are not OCR-processed:** Image-only or password-protected PDFs cannot be extracted and return an error requesting selectable text or an unlocked file.
 * **TTS generation requires internet access:** Synthesizing new uncached scripts depends on Google Gemini or Microsoft Edge endpoints; only previously cached scripts play offline.
-* **Turkish UI localization:** The desktop interface copy and error messages are currently written in Turkish only.
-* **Unsigned release binaries:** Default `npm run tauri build` output is not code-signed unless signing certificates are configured locally.
+* **Unsigned release binaries:** Default builds are not code-signed or notarized unless platform signing certificates are configured; Windows SmartScreen and macOS Gatekeeper (macOS `13.3+`) may warn on first launch. On macOS (including Apple Silicon), copy `Kabin.app` to `/Applications` and run `xattr -cr /Applications/Kabin.app` or allow it under **System Settings → Privacy & Security → Open Anyway**.
 
 ---
 

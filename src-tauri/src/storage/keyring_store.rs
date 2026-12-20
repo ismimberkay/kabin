@@ -57,9 +57,10 @@ impl SecretStore for OsKeyringStore {
     }
 
     fn set_secret(&self, secret: &str) -> Result<(), String> {
+        let trimmed = crate::storage::settings::validate_gemini_api_key(secret)?;
         let entry = self.entry()?;
         entry
-            .set_password(secret)
+            .set_password(trimmed)
             .map_err(|e| format!("Failed to store secret in OS keyring: {e}"))
     }
 
@@ -68,6 +69,34 @@ impl SecretStore for OsKeyringStore {
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(format!("Failed to delete secret from OS keyring: {e}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn os_keyring_set_secret_rejects_invalid_secrets_before_touching_backend() {
+        let store = OsKeyringStore::with_entry("app.kabin.studio.unused.test", "unused_test_user");
+        let oversized = "A".repeat(513);
+
+        for invalid in [
+            "",
+            "   ",
+            "AIza key with spaces",
+            "AIza\tkey",
+            "AIza\nkey",
+            "AIza\rkey",
+            "AIza\0key",
+            "AIzaTürkçeKarakter",
+            oversized.as_str(),
+        ] {
+            assert!(
+                store.set_secret(invalid).is_err(),
+                "expected invalid secret to be rejected before OS keyring call"
+            );
         }
     }
 }

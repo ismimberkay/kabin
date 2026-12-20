@@ -1,253 +1,141 @@
-import { Mp3Encoder } from "@breezystack/lamejs";
 import type { MixSettings } from "../types/app";
+import type { MixMp3RenderResult, MonoMp3RenderResult } from "./mp3Codec";
 import type { Mp3WorkerRequest, Mp3WorkerResponse } from "./mp3Worker";
-import { normalizeRms, resampleLinear, softLimit } from "./mixer";
-import { uint8ToBase64 } from "./wavEncoder";
+import type { AudioWorkerOptions } from "./types";
+
+export type { MixMp3RenderResult, MonoMp3RenderResult } from "./mp3Codec";
 
 let nextWorkerRequestId = 1;
 
-const MP3_BLOCK_SIZE = 1152;
 const DEFAULT_KBPS = 128;
-const SUPPORTED_SAMPLE_RATES = [8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000] as const;
+const DEFAULT_MP3_WORKER_TIMEOUT_MS = 120000;
 
-export interface MixMp3RenderResult {
-  mp3Bytes: Uint8Array;
-  mp3Base64: string;
-  durationSec: number;
+function createAbortError(): Error {
+  const err = new Error("MP3 kodlama işlemi iptal edildi.");
+  err.name = "AbortError";
+  return err;
 }
 
-function floatToInt16(sample: number): number {
-  const finite = Number.isFinite(sample) ? sample : 0;
-  const clamped = Math.max(-1, Math.min(1, finite));
-  const scaled = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
-  return Math.max(-32768, Math.min(32767, scaled));
+function createTimeoutError(): Error {
+  const err = new Error("MP3 kodlama zaman aşımına uğradı.");
+  err.name = "TimeoutError";
+  return err;
 }
 
-function floatArrayToInt16(samples: Float32Array): Int16Array {
-  const pcm = new Int16Array(samples.length);
-  for (let i = 0; i < samples.length; i++) {
-    pcm[i] = floatToInt16(samples[i]);
-  }
-  return pcm;
+function createWorkerBootstrapError(cause: unknown): Error {
+  const message = cause instanceof Error ? cause.message : "Worker başlatılamadı.";
+  const err = new Error(message);
+  err.name = "WorkerBootstrapError";
+  return err;
 }
 
-function resolveSupportedSampleRate(sampleRate: number): number {
-  if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
-    return 44100;
-  }
-  const rounded = Math.round(sampleRate);
-  for (const rate of SUPPORTED_SAMPLE_RATES) {
-    if (rate === rounded) {
-      return rate;
-    }
-  }
-  let nearest: number = SUPPORTED_SAMPLE_RATES[0];
-  let bestDiff = Math.abs(rounded - nearest);
-  for (let i = 1; i < SUPPORTED_SAMPLE_RATES.length; i++) {
-    const candidate = SUPPORTED_SAMPLE_RATES[i];
-    const diff = Math.abs(rounded - candidate);
-    if (diff < bestDiff) {
-      bestDiff = diff;
-      nearest = candidate;
-    }
-  }
-  return nearest;
-}
-
-function resolveBitrate(sampleRate: number, kbps: number): number {
-  const requested = Number.isFinite(kbps) && kbps > 0 ? Math.round(kbps) : DEFAULT_KBPS;
-  if (sampleRate <= 12000) {
-    return Math.min(64, Math.max(8, requested));
-  }
-  if (sampleRate <= 24000) {
-    return Math.min(160, Math.max(16, requested));
-  }
-  return Math.min(320, Math.max(32, requested));
-}
-
-function concatChunks(chunks: Uint8Array[]): Uint8Array {
-  let totalLength = 0;
-  for (let i = 0; i < chunks.length; i++) {
-    totalLength += chunks[i].length;
-  }
-  const output = new Uint8Array(totalLength);
-  let offset = 0;
-  for (let i = 0; i < chunks.length; i++) {
-    output.set(chunks[i], offset);
-    offset += chunks[i].length;
-  }
-  return output;
-}
-
-export function encodeMonoMp3(
-  samples: Float32Array,
-  sampleRate: number,
-  kbps = DEFAULT_KBPS
-): Uint8Array {
-  const targetRate = resolveSupportedSampleRate(sampleRate);
-  const effectiveSamples =
-    samples.length > 0 && targetRate !== Math.round(sampleRate)
-      ? resampleLinear(samples, sampleRate, targetRate)
-      : samples;
-
-  const bitrate = resolveBitrate(targetRate, kbps);
-  const encoder = new Mp3Encoder(1, targetRate, bitrate);
-  const pcm = floatArrayToInt16(effectiveSamples);
-  const chunks: Uint8Array[] = [];
-
-  for (let i = 0; i < pcm.length; i += MP3_BLOCK_SIZE) {
-    const slice = pcm.subarray(i, Math.min(i + MP3_BLOCK_SIZE, pcm.length));
-    const encoded = encoder.encodeBuffer(slice);
-    if (encoded.length > 0) {
-      chunks.push(new Uint8Array(encoded));
-    }
-  }
-
-  const flushed = encoder.flush();
-  if (flushed.length > 0) {
-    chunks.push(new Uint8Array(flushed));
-  }
-
-  return concatChunks(chunks);
-}
-
-export function encodeStereoMp3(
-  left: Float32Array,
-  right: Float32Array,
-  sampleRate: number,
-  kbps = DEFAULT_KBPS
-): Uint8Array {
-  const targetRate = resolveSupportedSampleRate(sampleRate);
-  const needsResample = targetRate !== Math.round(sampleRate);
-
-  const effectiveLeft =
-    left.length > 0 && needsResample ? resampleLinear(left, sampleRate, targetRate) : left;
-  const effectiveRight =
-    right.length > 0 && needsResample ? resampleLinear(right, sampleRate, targetRate) : right;
-
-  const frameCount = Math.max(effectiveLeft.length, effectiveRight.length);
-  const leftPcm = new Int16Array(frameCount);
-  const rightPcm = new Int16Array(frameCount);
-
-  for (let i = 0; i < frameCount; i++) {
-    leftPcm[i] = i < effectiveLeft.length ? floatToInt16(effectiveLeft[i]) : 0;
-    rightPcm[i] = i < effectiveRight.length ? floatToInt16(effectiveRight[i]) : 0;
-  }
-
-  const bitrate = resolveBitrate(targetRate, kbps);
-  const encoder = new Mp3Encoder(2, targetRate, bitrate);
-  const chunks: Uint8Array[] = [];
-
-  for (let i = 0; i < frameCount; i += MP3_BLOCK_SIZE) {
-    const end = Math.min(i + MP3_BLOCK_SIZE, frameCount);
-    const leftSlice = leftPcm.subarray(i, end);
-    const rightSlice = rightPcm.subarray(i, end);
-    const encoded = encoder.encodeBuffer(leftSlice, rightSlice);
-    if (encoded.length > 0) {
-      chunks.push(new Uint8Array(encoded));
-    }
-  }
-
-  const flushed = encoder.flush();
-  if (flushed.length > 0) {
-    chunks.push(new Uint8Array(flushed));
-  }
-
-  return concatChunks(chunks);
-}
-
-export function encodeMixToMp3(
-  original: Float32Array,
-  originalSampleRate: number,
-  translation: Float32Array,
-  translationSampleRate: number,
-  settings: MixSettings,
-  kbps = DEFAULT_KBPS
-): MixMp3RenderResult {
-  const targetRate = Math.max(originalSampleRate, translationSampleRate, 1);
-
-  const origResampled = resampleLinear(original, originalSampleRate, targetRate);
-  const transResampled = resampleLinear(translation, translationSampleRate, targetRate);
-
-  const origTrack = settings.normalize ? normalizeRms(origResampled) : origResampled;
-  const transTrack = settings.normalize ? normalizeRms(transResampled) : transResampled;
-
-  const offsetSamples = Math.round((settings.syncOffsetMs / 1000) * targetRate);
-  const translationEnd = Math.max(0, transTrack.length + offsetSamples);
-  const totalLength = Math.max(origTrack.length, translationEnd);
-
-  const origGain = settings.originalGain;
-  const transGain = settings.translationGain;
-
-  let mp3Bytes: Uint8Array;
-
-  if (settings.stereoSplit) {
-    const left = new Float32Array(totalLength);
-    const right = new Float32Array(totalLength);
-
-    for (let i = 0; i < totalLength; i++) {
-      const o = i < origTrack.length ? origTrack[i] * origGain : 0;
-      const tIdx = i - offsetSamples;
-      const t = tIdx >= 0 && tIdx < transTrack.length ? transTrack[tIdx] * transGain : 0;
-
-      left[i] = softLimit(o * 0.85 + t * 0.65);
-      right[i] = softLimit(o * 0.45 + t * 0.95);
-    }
-
-    mp3Bytes = encodeStereoMp3(left, right, targetRate, kbps);
-  } else {
-    const mono = new Float32Array(totalLength);
-
-    for (let i = 0; i < totalLength; i++) {
-      const o = i < origTrack.length ? origTrack[i] * origGain : 0;
-      const tIdx = i - offsetSamples;
-      const t = tIdx >= 0 && tIdx < transTrack.length ? transTrack[tIdx] * transGain : 0;
-
-      mono[i] = softLimit(o + t);
-    }
-
-    mp3Bytes = encodeMonoMp3(mono, targetRate, kbps);
-  }
-
-  const mp3Base64 = uint8ToBase64(mp3Bytes);
-  const durationSec = totalLength / targetRate;
-
-  return {
-    mp3Bytes,
-    mp3Base64,
-    durationSec,
-  };
-}
-
-function runMp3Worker(request: Mp3WorkerRequest): Promise<Mp3WorkerResponse> {
+function runMp3Worker(
+  request: Mp3WorkerRequest,
+  transfer: Transferable[],
+  options?: AudioWorkerOptions
+): Promise<Mp3WorkerResponse> {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("./mp3Worker.ts", import.meta.url), {
-      type: "module",
-    });
+    if (options?.signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL("./mp3Worker.ts", import.meta.url), {
+        type: "module",
+      });
+    } catch (err) {
+      reject(createWorkerBootstrapError(err));
+      return;
+    }
+
+    const timeoutMs =
+      typeof options?.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+        ? options.timeoutMs
+        : DEFAULT_MP3_WORKER_TIMEOUT_MS;
+
+    let settled = false;
+    let receivedMessage = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
     const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (options?.signal) {
+        options.signal.removeEventListener("abort", onAbort);
+      }
       worker.onmessage = null;
       worker.onerror = null;
       worker.onmessageerror = null;
       worker.terminate();
     };
 
+    const onAbort = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      reject(createAbortError());
+    };
+
+    if (options?.signal) {
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    timer = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      reject(createTimeoutError());
+    }, timeoutMs);
+
     worker.onmessage = (event: MessageEvent<Mp3WorkerResponse>) => {
+      receivedMessage = true;
+      if (settled) {
+        return;
+      }
+      settled = true;
       cleanup();
       resolve(event.data);
     };
 
     worker.onerror = (event: ErrorEvent) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
       cleanup();
+      if (!receivedMessage) {
+        reject(createWorkerBootstrapError(event.error ?? new Error(event.message || "MP3 kodlayıcı worker hatası.")));
+        return;
+      }
       reject(new Error(event.message || "MP3 kodlayıcı worker hatası."));
     };
 
     worker.onmessageerror = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
       cleanup();
       reject(new Error("MP3 kodlayıcı yanıtı okunamadı."));
     };
 
-    worker.postMessage(request);
+    try {
+      worker.postMessage(request, transfer);
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(err instanceof Error ? err : new Error("MP3 kodlama isteği gönderilemedi."));
+      }
+    }
   });
 }
 
@@ -257,10 +145,16 @@ export async function encodeMixToMp3Async(
   translation: Float32Array,
   translationSampleRate: number,
   settings: MixSettings,
-  kbps = DEFAULT_KBPS
+  kbps = DEFAULT_KBPS,
+  options?: AudioWorkerOptions
 ): Promise<MixMp3RenderResult> {
-  if (typeof Worker === "undefined") {
-    return encodeMixToMp3(
+  if (options?.signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const runFallback = async (): Promise<MixMp3RenderResult> => {
+    const codec = await import("./mp3Codec");
+    return codec.encodeMixToMp3(
       original,
       originalSampleRate,
       translation,
@@ -268,29 +162,35 @@ export async function encodeMixToMp3Async(
       settings,
       kbps
     );
+  };
+
+  if (typeof Worker === "undefined") {
+    return runFallback();
   }
 
   let response: Mp3WorkerResponse;
   try {
-    response = await runMp3Worker({
-      id: nextWorkerRequestId++,
-      kind: "mix",
-      original,
-      originalSampleRate,
-      translation,
-      translationSampleRate,
-      settings,
-      kbps,
-    });
-  } catch {
-    return encodeMixToMp3(
-      original,
-      originalSampleRate,
-      translation,
-      translationSampleRate,
-      settings,
-      kbps
+    const clonedOrig = new Float32Array(original);
+    const clonedTrans = new Float32Array(translation);
+    response = await runMp3Worker(
+      {
+        id: nextWorkerRequestId++,
+        kind: "mix",
+        original: clonedOrig,
+        originalSampleRate,
+        translation: clonedTrans,
+        translationSampleRate,
+        settings,
+        kbps,
+      },
+      [clonedOrig.buffer, clonedTrans.buffer],
+      options
     );
+  } catch (err) {
+    if (err instanceof Error && err.name === "WorkerBootstrapError") {
+      return runFallback();
+    }
+    throw err;
   }
 
   if (!response.ok) {
@@ -308,26 +208,44 @@ export async function encodeMixToMp3Async(
   };
 }
 
-export async function encodeMonoMp3Async(
+export async function encodeMonoMp3Base64Async(
   samples: Float32Array,
   sampleRate: number,
-  kbps = DEFAULT_KBPS
-): Promise<Uint8Array> {
+  kbps = DEFAULT_KBPS,
+  options?: AudioWorkerOptions
+): Promise<MonoMp3RenderResult> {
+  if (options?.signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const runFallback = async (): Promise<MonoMp3RenderResult> => {
+    const codec = await import("./mp3Codec");
+    return codec.encodeMonoMp3WithBase64(samples, sampleRate, kbps);
+  };
+
   if (typeof Worker === "undefined") {
-    return encodeMonoMp3(samples, sampleRate, kbps);
+    return runFallback();
   }
 
   let response: Mp3WorkerResponse;
   try {
-    response = await runMp3Worker({
-      id: nextWorkerRequestId++,
-      kind: "mono",
-      samples,
-      sampleRate,
-      kbps,
-    });
-  } catch {
-    return encodeMonoMp3(samples, sampleRate, kbps);
+    const clonedSamples = new Float32Array(samples);
+    response = await runMp3Worker(
+      {
+        id: nextWorkerRequestId++,
+        kind: "mono",
+        samples: clonedSamples,
+        sampleRate,
+        kbps,
+      },
+      [clonedSamples.buffer],
+      options
+    );
+  } catch (err) {
+    if (err instanceof Error && err.name === "WorkerBootstrapError") {
+      return runFallback();
+    }
+    throw err;
   }
 
   if (!response.ok) {
@@ -338,5 +256,18 @@ export async function encodeMonoMp3Async(
     throw new Error("Beklenmeyen MP3 kodlayıcı yanıtı.");
   }
 
-  return response.mp3Bytes;
+  return {
+    mp3Bytes: response.mp3Bytes,
+    mp3Base64: response.mp3Base64,
+  };
+}
+
+export async function encodeMonoMp3Async(
+  samples: Float32Array,
+  sampleRate: number,
+  kbps = DEFAULT_KBPS,
+  options?: AudioWorkerOptions
+): Promise<Uint8Array> {
+  const result = await encodeMonoMp3Base64Async(samples, sampleRate, kbps, options);
+  return result.mp3Bytes;
 }

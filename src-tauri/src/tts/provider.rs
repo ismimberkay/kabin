@@ -1,3 +1,4 @@
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -11,8 +12,9 @@ pub const EDGE_PROVIDER_ID: &str = "edge";
 pub const GEMINI_LITE_DEFAULT_MODEL: &str = "gemini-3.8-flash-lite-tts";
 pub const GEMINI_FLASH_DEFAULT_MODEL: &str = "gemini-3.8-flash-tts";
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct TtsSynthesisContext<'a> {
+    pub http_client: &'a reqwest::Client,
     pub api_key: &'a str,
     pub model: &'a str,
     pub voice: &'a str,
@@ -20,6 +22,21 @@ pub struct TtsSynthesisContext<'a> {
     pub speed: &'a str,
     pub tone: &'a str,
     pub chunks: &'a [TextChunkMeta],
+}
+
+impl fmt::Debug for TtsSynthesisContext<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TtsSynthesisContext")
+            .field("http_client", &self.http_client)
+            .field("api_key", &"[REDACTED]")
+            .field("model", &self.model)
+            .field("voice", &self.voice)
+            .field("language", &self.language)
+            .field("speed", &self.speed)
+            .field("tone", &self.tone)
+            .field("chunks", &self.chunks)
+            .finish()
+    }
 }
 
 pub trait TtsProvider: Send + Sync {
@@ -53,7 +70,8 @@ impl TtsProvider for GeminiLiteProvider {
         } else {
             ctx.model
         };
-        Box::pin(gemini::synthesize_gemini(
+        Box::pin(gemini::synthesize_gemini_with_client(
+            ctx.http_client,
             ctx.api_key,
             model,
             ctx.voice,
@@ -87,7 +105,8 @@ impl TtsProvider for GeminiFlashProvider {
         } else {
             ctx.model
         };
-        Box::pin(gemini::synthesize_gemini(
+        Box::pin(gemini::synthesize_gemini_with_client(
+            ctx.http_client,
             ctx.api_key,
             model,
             ctx.voice,
@@ -146,7 +165,11 @@ impl ProviderRegistry {
 
     pub fn register(&mut self, provider: Box<dyn TtsProvider>) {
         let id = provider.info().id;
-        if let Some(slot) = self.providers.iter_mut().find(|existing| existing.info().id == id) {
+        if let Some(slot) = self
+            .providers
+            .iter_mut()
+            .find(|existing| existing.info().id == id)
+        {
             *slot = provider;
         } else {
             self.providers.push(provider);
@@ -162,7 +185,10 @@ impl ProviderRegistry {
     }
 
     pub fn list(&self) -> Vec<ProviderInfo> {
-        self.providers.iter().map(|provider| provider.info()).collect()
+        self.providers
+            .iter()
+            .map(|provider| provider.info())
+            .collect()
     }
 }
 
@@ -287,7 +313,7 @@ mod tests {
         assert!(!info.requires_api_key);
         assert_eq!(info.default_model.as_deref(), Some("mock-v1"));
 
-        let chunks = vec![TextChunkMeta {
+        let chunks = [TextChunkMeta {
             index: 0,
             text: "Hello booth".to_string(),
             start_char: 0,
@@ -299,7 +325,9 @@ mod tests {
             speech_end_sec: None,
             word_timings: None,
         }];
+        let http_client = reqwest::Client::new();
         let ctx = TtsSynthesisContext {
+            http_client: &http_client,
             api_key: "",
             model: "mock-v1",
             voice: "default",
@@ -333,5 +361,23 @@ mod tests {
         let edge = registry.get("edge").expect("edge should still exist");
         assert_eq!(edge.info().display_name, "Custom Edge Override");
         assert!(edge.info().supports_custom_tone);
+    }
+
+    #[test]
+    fn synthesis_context_debug_redacts_api_key() {
+        let http_client = reqwest::Client::new();
+        let ctx = TtsSynthesisContext {
+            http_client: &http_client,
+            api_key: "AIzaSySuperSecretKey123456",
+            model: "gemini-3.8-flash-lite-tts",
+            voice: "Kore",
+            language: "en-tr",
+            speed: "intermediate",
+            tone: "diplomatic",
+            chunks: &[],
+        };
+        let formatted = format!("{ctx:?}");
+        assert!(!formatted.contains("AIzaSySuperSecretKey123456"));
+        assert!(formatted.contains("[REDACTED]"));
     }
 }

@@ -4,6 +4,7 @@ export interface MicOptions {
   autoGainControl: boolean;
   noiseSuppression: boolean;
   monitorOutput?: boolean;
+  externalContext?: AudioContext;
 }
 
 export interface AppliedMicConstraints {
@@ -19,6 +20,8 @@ export interface VuLevels {
   clipping: boolean;
 }
 
+export type VuLevelsListener = (levels: VuLevels) => void;
+
 export interface RecordedAudio {
   samples: Float32Array;
   sampleRate: number;
@@ -28,6 +31,13 @@ export interface RecordedAudio {
   rmsLevel: number;
   isSilent: boolean;
   captureEngine: "worklet" | "script-processor";
+  recommendedSyncOffsetMs?: number;
+  roundTripLatencyMs?: number;
+}
+
+export interface MonoWavRenderResult {
+  wavBytes: Uint8Array;
+  wavBase64: string;
 }
 
 export interface MixRenderResult {
@@ -35,4 +45,9 @@ export interface MixRenderResult {
   wavBase64: string;
   durationSec: number;
   peakLevel: number;
+}
+
+export interface AudioWorkerOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }

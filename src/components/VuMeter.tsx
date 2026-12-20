@@ -1,9 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
-export interface VuMeterProps {
+export interface VuMeterLevels {
   rms: number;
   peak: number;
-  clipping: boolean;
+  clipped: boolean;
+}
+
+export interface VuMeterProps {
+  rms?: number;
+  peak?: number;
+  clipping?: boolean;
+  subscribeLevels?: (cb: (levels: VuMeterLevels) => void) => () => void;
   label?: string;
   isActive?: boolean;
   compact?: boolean;
@@ -44,14 +51,18 @@ function segmentColorVar(index: number): string {
 }
 
 export function VuMeter({
-  rms,
-  peak,
-  clipping,
+  rms = 0,
+  peak = 0,
+  clipping = false,
+  subscribeLevels,
   label = "Giriş Seviyesi",
   isActive = true,
   compact = false,
 }: VuMeterProps) {
+  const clipTooltipId = useId();
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
+  const [isClipTooltipOpen, setIsClipTooltipOpen] = useState(false);
+  const wakeAnimationRef = useRef<(() => void) | null>(null);
 
   const targetRef = useRef({
     rmsNorm: 0,
@@ -81,10 +92,16 @@ export function VuMeter({
   const targetRmsNorm = isActive ? dbToNormalized(targetRmsDb) : 0;
   const targetPeakNorm = isActive ? dbToNormalized(targetPeakDb) : 0;
 
-  targetRef.current.rmsNorm = targetRmsNorm;
-  targetRef.current.peakNorm = targetPeakNorm;
-  targetRef.current.clipping = Boolean(clipping && isActive);
   targetRef.current.isActive = isActive;
+  if (!subscribeLevels) {
+    targetRef.current.rmsNorm = targetRmsNorm;
+    targetRef.current.peakNorm = targetPeakNorm;
+    targetRef.current.clipping = Boolean(clipping && isActive);
+  } else if (!isActive) {
+    targetRef.current.rmsNorm = 0;
+    targetRef.current.peakNorm = 0;
+    targetRef.current.clipping = false;
+  }
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -99,82 +116,136 @@ export function VuMeter({
     return () => query.removeEventListener("change", onChange);
   }, []);
 
-  const paintMeter = (
-    displayRmsNorm: number,
-    displayPeakNorm: number,
-    isClipLatched: boolean,
-    active: boolean,
-    updateReadout: boolean
-  ): void => {
-    const exactSegments = displayRmsNorm * SEGMENT_COUNT;
-    const peakSegmentIndex =
-      active && displayPeakNorm > 0.015
-        ? Math.min(SEGMENT_COUNT - 1, Math.floor(displayPeakNorm * SEGMENT_COUNT))
-        : -1;
+  const paintMeter = useCallback(
+    (
+      displayRmsNorm: number,
+      displayPeakNorm: number,
+      isClipLatched: boolean,
+      active: boolean,
+      updateReadout: boolean,
+    ): void => {
+      const exactSegments = displayRmsNorm * SEGMENT_COUNT;
+      const peakSegmentIndex =
+        active && displayPeakNorm > 0.015
+          ? Math.min(SEGMENT_COUNT - 1, Math.floor(displayPeakNorm * SEGMENT_COUNT))
+          : -1;
 
-    for (let idx = 0; idx < SEGMENT_COUNT; idx++) {
-      const el = segmentRefs.current[idx];
-      if (!el) {
-        continue;
+      for (let idx = 0; idx < SEGMENT_COUNT; idx++) {
+        const el = segmentRefs.current[idx];
+        if (!el) {
+          continue;
+        }
+        const fill = Math.max(0, Math.min(1, exactSegments - idx));
+        const isPeakCap = idx === peakSegmentIndex && fill < 0.75;
+        if (fill > 0.01) {
+          el.style.backgroundColor = segmentColorVar(idx);
+          el.style.opacity = String(0.32 + fill * 0.68);
+        } else if (isPeakCap) {
+          el.style.backgroundColor = segmentColorVar(idx);
+          el.style.opacity = "0.95";
+        } else {
+          el.style.backgroundColor = "var(--color-meter-track)";
+          el.style.opacity = "0.72";
+        }
       }
-      const fill = Math.max(0, Math.min(1, exactSegments - idx));
-      const isPeakCap = idx === peakSegmentIndex && fill < 0.75;
-      if (fill > 0.01) {
-        el.style.backgroundColor = segmentColorVar(idx);
-        el.style.opacity = String(0.32 + fill * 0.68);
-      } else if (isPeakCap) {
-        el.style.backgroundColor = segmentColorVar(idx);
-        el.style.opacity = "0.95";
+
+      if (peakNeedleTrackRef.current && peakNeedleBarRef.current) {
+        if (active && displayPeakNorm > 0.012) {
+          const clampedPct = Math.max(0, Math.min(99.2, displayPeakNorm * 100));
+          peakNeedleTrackRef.current.style.transform = `translateX(${clampedPct.toFixed(2)}%)`;
+          peakNeedleTrackRef.current.style.opacity = "1";
+          peakNeedleBarRef.current.style.backgroundColor =
+            displayPeakNorm > 0.88
+              ? "var(--color-studio-crimson)"
+              : displayPeakNorm > 0.68
+                ? "var(--color-meter-warn)"
+                : "var(--color-ink-primary)";
+        } else {
+          peakNeedleTrackRef.current.style.opacity = "0";
+        }
+      }
+
+      if (clipBadgeRef.current) {
+        clipBadgeRef.current.classList.toggle("bg-studio-crimson-fill", isClipLatched);
+        clipBadgeRef.current.classList.toggle("text-ink-primary", isClipLatched);
+        clipBadgeRef.current.classList.toggle("border-studio-crimson-border", isClipLatched);
+        clipBadgeRef.current.classList.toggle("bg-surface-input", !isClipLatched);
+        clipBadgeRef.current.classList.toggle("text-ink-muted", !isClipLatched);
+        clipBadgeRef.current.classList.toggle("border-line-subtle", !isClipLatched);
+      }
+
+      if (updateReadout) {
+        const displayDb = normalizedToDb(displayRmsNorm);
+        if (dbTextRef.current) {
+          dbTextRef.current.textContent =
+            active && displayDb > -59.2 ? `${displayDb.toFixed(1)} dB` : "-∞ dB";
+        }
+        if (meterRegionRef.current) {
+          meterRegionRef.current.setAttribute("aria-valuenow", String(Math.round(displayDb)));
+        }
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!isClipTooltipOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsClipTooltipOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isClipTooltipOpen]);
+
+  useEffect(() => {
+    if (!subscribeLevels) {
+      return;
+    }
+
+    if (!isActive) {
+      targetRef.current.rmsNorm = 0;
+      targetRef.current.peakNorm = 0;
+      targetRef.current.clipping = false;
+      if (prefersReducedMotion) {
+        paintMeter(0, 0, false, false, true);
       } else {
-        el.style.backgroundColor = "var(--color-meter-track)";
-        el.style.opacity = "0.72";
+        wakeAnimationRef.current?.();
       }
+      return;
     }
 
-    if (peakNeedleTrackRef.current && peakNeedleBarRef.current) {
-      if (active && displayPeakNorm > 0.012) {
-        const clampedPct = Math.max(0, Math.min(99.2, displayPeakNorm * 100));
-        peakNeedleTrackRef.current.style.transform = `translateX(${clampedPct.toFixed(2)}%)`;
-        peakNeedleTrackRef.current.style.opacity = "1";
-        peakNeedleBarRef.current.style.backgroundColor =
-          displayPeakNorm > 0.88
-            ? "var(--color-studio-crimson)"
-            : displayPeakNorm > 0.68
-              ? "var(--color-meter-warn)"
-              : "var(--color-ink-primary)";
-      } else {
-        peakNeedleTrackRef.current.style.opacity = "0";
+    return subscribeLevels((levels) => {
+      const nextRmsNorm = dbToNormalized(linearToDb(levels.rms));
+      const nextPeakNorm = dbToNormalized(linearToDb(levels.peak));
+      const nextClipped = Boolean(levels.clipped);
+      if (prefersReducedMotion) {
+        targetRef.current.rmsNorm = nextRmsNorm;
+        targetRef.current.peakNorm = nextPeakNorm;
+        targetRef.current.clipping = nextClipped;
+        paintMeter(nextRmsNorm, nextPeakNorm, nextClipped, true, true);
+        return;
       }
-    }
-
-    if (clipBadgeRef.current) {
-      clipBadgeRef.current.classList.toggle("bg-studio-crimson-fill", isClipLatched);
-      clipBadgeRef.current.classList.toggle("text-ink-primary", isClipLatched);
-      clipBadgeRef.current.classList.toggle("bg-surface-input", !isClipLatched);
-      clipBadgeRef.current.classList.toggle("text-ink-muted", !isClipLatched);
-    }
-
-    if (updateReadout) {
-      const displayDb = normalizedToDb(displayRmsNorm);
-      if (dbTextRef.current) {
-        dbTextRef.current.textContent =
-          active && displayDb > -59.2 ? `${displayDb.toFixed(1)} dB` : "-∞ dB";
+      targetRef.current.rmsNorm = nextRmsNorm;
+      targetRef.current.peakNorm = Math.max(targetRef.current.peakNorm, nextPeakNorm);
+      targetRef.current.clipping = targetRef.current.clipping || nextClipped;
+      if (nextRmsNorm > 0 || nextPeakNorm > 0 || nextClipped) {
+        wakeAnimationRef.current?.();
       }
-      if (meterRegionRef.current) {
-        meterRegionRef.current.setAttribute("aria-valuenow", String(Math.round(displayDb)));
-      }
-    }
-  };
+    });
+  }, [subscribeLevels, isActive, prefersReducedMotion, paintMeter]);
 
   useEffect(() => {
     if (prefersReducedMotion) {
-      paintMeter(targetRmsNorm, targetPeakNorm, Boolean(clipping && isActive), isActive, true);
+      wakeAnimationRef.current = null;
       return;
     }
 
     let rafId = 0;
     let running = true;
-    smoothRef.current.lastFrameMs = performance.now();
 
     const step = (now: number): void => {
       if (!running) {
@@ -211,7 +282,18 @@ export function VuMeter({
         state.clipHoldRemaining = Math.max(0, state.clipHoldRemaining - dt);
       }
 
-      const shouldUpdateText = now - state.lastTextMs >= DB_TEXT_UPDATE_MS;
+      if (subscribeLevels) {
+        target.peakNorm = target.rmsNorm;
+        target.clipping = false;
+      }
+
+      const isIdle =
+        (!target.isActive || (target.rmsNorm === 0 && target.peakNorm === 0 && !target.clipping)) &&
+        state.rmsNorm === 0 &&
+        state.peakNorm === 0 &&
+        state.clipHoldRemaining === 0;
+
+      const shouldUpdateText = isIdle || now - state.lastTextMs >= DB_TEXT_UPDATE_MS;
       if (shouldUpdateText) {
         state.lastTextMs = now;
       }
@@ -221,42 +303,106 @@ export function VuMeter({
         state.peakNorm,
         state.clipHoldRemaining > 0,
         target.isActive,
-        shouldUpdateText
+        shouldUpdateText,
       );
+
+      if (isIdle) {
+        rafId = 0;
+        return;
+      }
 
       rafId = requestAnimationFrame(step);
     };
 
-    rafId = requestAnimationFrame(step);
+    const wake = (): void => {
+      if (!running || rafId !== 0) {
+        return;
+      }
+      smoothRef.current.lastFrameMs = performance.now();
+      rafId = requestAnimationFrame(step);
+    };
+
+    wakeAnimationRef.current = wake;
+    wake();
+
     return () => {
       running = false;
-      cancelAnimationFrame(rafId);
+      if (wakeAnimationRef.current === wake) {
+        wakeAnimationRef.current = null;
+      }
+      if (rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
     };
-  }, [prefersReducedMotion]);
+  }, [prefersReducedMotion, subscribeLevels, paintMeter]);
 
   useEffect(() => {
     if (prefersReducedMotion) {
+      return;
+    }
+    if (
+      isActive ||
+      targetRmsNorm > 0 ||
+      targetPeakNorm > 0 ||
+      clipping ||
+      smoothRef.current.rmsNorm > 0 ||
+      smoothRef.current.peakNorm > 0 ||
+      smoothRef.current.clipHoldRemaining > 0
+    ) {
+      wakeAnimationRef.current?.();
+    }
+  }, [prefersReducedMotion, isActive, targetRmsNorm, targetPeakNorm, clipping]);
+
+  useEffect(() => {
+    if (prefersReducedMotion && !subscribeLevels) {
       paintMeter(targetRmsNorm, targetPeakNorm, Boolean(clipping && isActive), isActive, true);
     }
-  }, [prefersReducedMotion, targetRmsNorm, targetPeakNorm, clipping, isActive]);
+  }, [prefersReducedMotion, subscribeLevels, targetRmsNorm, targetPeakNorm, clipping, isActive, paintMeter]);
 
   return (
     <div className={compact ? "space-y-1.5" : "space-y-2"}>
       <div className="flex items-center justify-between gap-2 text-xs">
-        <span className="font-medium text-ink-secondary">{label}</span>
-        <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
-          <span ref={dbTextRef} className="min-w-[54px] text-right text-ink-muted">
+        <span className="min-w-0 truncate font-medium text-ink-secondary">{label}</span>
+        <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
+          <span ref={dbTextRef} className="min-w-[52px] text-right text-ink-muted">
             {isActive && targetRmsDb > -59.2 ? `${targetRmsDb.toFixed(1)} dB` : "-∞ dB"}
           </span>
           <span
-            ref={clipBadgeRef}
-            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wider ${
-              clipping && isActive
-                ? "bg-studio-crimson-fill text-ink-primary"
-                : "bg-surface-input text-ink-muted"
-            }`}
+            className="relative inline-flex"
+            onMouseEnter={() => setIsClipTooltipOpen(true)}
+            onMouseLeave={() => setIsClipTooltipOpen(false)}
           >
-            CLIP
+            <span
+              ref={clipBadgeRef}
+              tabIndex={0}
+              aria-describedby={clipTooltipId}
+              aria-label="Kırpılma göstergesi: Ses aşırı yüksek olduğunda yanar"
+              onFocus={() => setIsClipTooltipOpen(true)}
+              onBlur={() => setIsClipTooltipOpen(false)}
+              className={`cursor-help rounded-[var(--radius-chip)] border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${
+                clipping && isActive
+                  ? "border-studio-crimson-border bg-studio-crimson-fill text-ink-primary"
+                  : "border-line-subtle bg-surface-input text-ink-muted"
+              }`}
+            >
+              Kırpılma / CLIP
+            </span>
+            <span
+              className={`absolute bottom-full right-0 z-30 pb-1.5 ${
+                isClipTooltipOpen ? "visible" : "invisible"
+              }`}
+            >
+              <span
+                id={clipTooltipId}
+                role="tooltip"
+                className={`studio-tooltip-panel block w-48 rounded-[var(--radius-control)] border border-line-default bg-surface-card px-2.5 py-1.5 font-sans text-[11px] font-normal leading-snug text-ink-secondary ${
+                  isClipTooltipOpen ? "opacity-100" : "opacity-0"
+                }`}
+              >
+                Ses aşırı yüksek — kırpılma oluştu
+              </span>
+            </span>
           </span>
         </div>
       </div>
@@ -268,7 +414,7 @@ export function VuMeter({
         aria-valuemin={-60}
         aria-valuemax={0}
         aria-valuenow={Math.round(isActive ? targetRmsDb : -60)}
-        className="relative overflow-hidden rounded-md border border-line-subtle bg-surface-input p-1.5"
+        className="relative overflow-hidden rounded-[var(--radius-control)] border border-line-subtle bg-surface-input p-1.5"
       >
         <div
           className="relative grid gap-[3px]"
@@ -299,7 +445,7 @@ export function VuMeter({
           >
             <span
               ref={peakNeedleBarRef}
-              className="block h-full w-[2px] rounded-full"
+              className="block h-full w-[2px] rounded-[var(--radius-pill)]"
               style={{
                 backgroundColor: "var(--color-ink-primary)",
               }}

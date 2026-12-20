@@ -1,11 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
+  ChevronDown,
+  ChevronRight,
+  Clock,
   Disc3,
   HardDrive,
   Keyboard,
   Loader2,
   Mic,
+  PanelLeftClose,
+  PanelLeftOpen,
   Search,
   Settings,
   Sliders,
@@ -27,8 +32,43 @@ export interface SessionArchiveProps {
   onTrashSession: (sessionId: string) => Promise<void>;
   cacheStats: CacheStats | null;
   isRecording: boolean;
+  boothLocked?: boolean;
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
+}
+
+interface SpeechSessionGroup {
+  key: string;
+  title: string;
+  language: string;
+  latestCreatedAtMs: number;
+  sessions: SessionMetadata[];
+}
+
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+function normalizeSpeechGroupKey(session: SessionMetadata): string {
+  const basis = session.sourceTitle.trim() || session.folderName.trim();
+  const folded = basis
+    .replace(/[çÇ]/g, "c")
+    .replace(/[ğĞ]/g, "g")
+    .replace(/[ıİI]/g, "i")
+    .replace(/[öÖ]/g, "o")
+    .replace(/[şŞ]/g, "s")
+    .replace(/[üÜ]/g, "u")
+    .replace(/[âÂ]/g, "a")
+    .replace(/[îÎ]/g, "i")
+    .replace(/[ûÛ]/g, "u")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  const trimmed = folded
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const capped = trimmed.slice(0, 48).replace(/-+$/g, "");
+  return `${session.language}:${capped || "oturum"}`;
 }
 
 function formatDuration(seconds: number): string {
@@ -36,6 +76,16 @@ function formatDuration(seconds: number): string {
   const mins = Math.floor(safe / 60);
   const secs = safe % 60;
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function formatWeeklyMinutes(totalSec: number): string {
+  if (totalSec <= 0) {
+    return "0 dk";
+  }
+  if (totalSec < 60) {
+    return "<1 dk";
+  }
+  return `${Math.round(totalSec / 60)} dk`;
 }
 
 function formatCacheSize(bytes: number): string {
@@ -54,7 +104,27 @@ function formatSpeedShort(speedId: string): string {
 }
 
 function formatLanguageShort(language: string): string {
-  return language === "tr-en" ? "TR→EN" : "EN→TR";
+  return language === "tr-en" ? "TR → EN" : "EN → TR";
+}
+
+function parseCreatedAtMs(isoString: string): number {
+  const ms = Date.parse(isoString);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function foldArchiveSearchText(value: string): string {
+  return value
+    .replace(/[ıİI]/g, "i")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
+function matchesArchiveSearch(field: string, queryTr: string, queryFolded: string): boolean {
+  return (
+    field.toLocaleLowerCase("tr").includes(queryTr) ||
+    (queryFolded.length > 0 && foldArchiveSearchText(field).includes(queryFolded))
+  );
 }
 
 export function SessionArchive({
@@ -66,23 +136,38 @@ export function SessionArchive({
   onTrashSession,
   cacheStats,
   isRecording,
+  boothLocked = false,
   onOpenSettings,
   onOpenShortcuts,
+  collapsed = false,
+  onToggleCollapse,
 }: SessionArchiveProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [langFilter, setLangFilter] = useState<ArchiveLanguageFilter>("all");
   const [confirmTrashId, setConfirmTrashId] = useState<string | null>(null);
   const [trashingId, setTrashingId] = useState<string | null>(null);
   const [trashError, setTrashError] = useState<string | null>(null);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const cancelTrashButtonRef = useRef<HTMLButtonElement | null>(null);
+  const trashTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const sessionButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const archiveNavButtonRef = useRef<HTMLButtonElement | null>(null);
+  const restoreTrashTriggerIdRef = useRef<string | null>(null);
+  const pendingPostTrashFocusRef = useRef<string | null>(null);
 
   const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
-  const lockedTitle = isRecording ? "Kayıt sırasında gezinme kilitlidir" : undefined;
+  const navLocked = isRecording || boothLocked;
+  const lockedTitle = isRecording
+    ? "Kayıt sırasında gezinme kilitlidir"
+    : boothLocked
+      ? "Kabin ekranında gezinme kilitlidir"
+      : undefined;
 
   useEffect(() => {
-    if (isRecording) {
+    if (navLocked) {
       setConfirmTrashId(null);
     }
-  }, [isRecording]);
+  }, [navLocked]);
 
   useEffect(() => {
     if (confirmTrashId && !sessions.some((item) => item.id === confirmTrashId)) {
@@ -90,53 +175,431 @@ export function SessionArchive({
     }
   }, [confirmTrashId, sessions]);
 
+  useEffect(() => {
+    if (confirmTrashId) {
+      cancelTrashButtonRef.current?.focus();
+    } else if (restoreTrashTriggerIdRef.current) {
+      const targetId = restoreTrashTriggerIdRef.current;
+      restoreTrashTriggerIdRef.current = null;
+      trashTriggerRefs.current[targetId]?.focus();
+    }
+  }, [confirmTrashId]);
+
+  const weeklySummary = useMemo(() => {
+    const cutoffMs = Date.now() - SEVEN_DAYS_MS;
+    let weeklyDurationSec = 0;
+    let weeklyEnTr = 0;
+    let weeklyTrEn = 0;
+    let totalEnTr = 0;
+    let totalTrEn = 0;
+
+    for (const session of sessions) {
+      if (session.language === "tr-en") {
+        totalTrEn += 1;
+      } else {
+        totalEnTr += 1;
+      }
+      const createdMs = parseCreatedAtMs(session.createdAt);
+      if (createdMs >= cutoffMs) {
+        weeklyDurationSec += Math.max(0, session.durationSec);
+        if (session.language === "tr-en") {
+          weeklyTrEn += 1;
+        } else {
+          weeklyEnTr += 1;
+        }
+      }
+    }
+
+    const useWeeklyCounts = weeklyEnTr + weeklyTrEn > 0;
+    const enTrCount = useWeeklyCounts ? weeklyEnTr : totalEnTr;
+    const trEnCount = useWeeklyCounts ? weeklyTrEn : totalTrEn;
+    const totalCount = enTrCount + trEnCount;
+    const enTrPercent = totalCount > 0 ? Math.round((enTrCount / totalCount) * 100) : 50;
+
+    return {
+      weeklyDurationSec,
+      useWeeklyCounts,
+      enTrCount,
+      trEnCount,
+      enTrPercent,
+      totalCount,
+    };
+  }, [sessions]);
+
   const filteredSessions = useMemo(() => {
-    const query = searchQuery.trim().toLocaleLowerCase("tr");
+    const rawQuery = searchQuery.trim();
+    const queryTr = rawQuery.toLocaleLowerCase("tr");
+    const queryFolded = rawQuery ? foldArchiveSearchText(rawQuery) : "";
     return sessions.filter((session) => {
       if (langFilter !== "all" && session.language !== langFilter) {
         return false;
       }
-      if (!query) {
+      if (!rawQuery) {
         return true;
       }
-      const titleMatch = session.sourceTitle.toLocaleLowerCase("tr").includes(query);
-      const folderMatch = session.folderName.toLocaleLowerCase("tr").includes(query);
-      const textMatch = session.sourceText.toLocaleLowerCase("tr").includes(query);
-      return titleMatch || folderMatch || textMatch;
+      return (
+        matchesArchiveSearch(session.sourceTitle, queryTr, queryFolded) ||
+        matchesArchiveSearch(session.folderName, queryTr, queryFolded) ||
+        matchesArchiveSearch(session.sourceText, queryTr, queryFolded)
+      );
     });
   }, [langFilter, searchQuery, sessions]);
 
+  const groupedSessions = useMemo<SpeechSessionGroup[]>(() => {
+    const groupMap = new Map<string, SpeechSessionGroup>();
+
+    for (const session of filteredSessions) {
+      const key = normalizeSpeechGroupKey(session);
+      const createdMs = parseCreatedAtMs(session.createdAt);
+      const existing = groupMap.get(key);
+      if (!existing) {
+        groupMap.set(key, {
+          key,
+          title: session.sourceTitle,
+          language: session.language,
+          latestCreatedAtMs: createdMs,
+          sessions: [session],
+        });
+      } else {
+        existing.sessions.push(session);
+        if (createdMs > existing.latestCreatedAtMs) {
+          existing.latestCreatedAtMs = createdMs;
+          existing.title = session.sourceTitle;
+        }
+      }
+    }
+
+    const groups = Array.from(groupMap.values());
+    for (const group of groups) {
+      group.sessions.sort((a, b) => {
+        if (b.attemptNumber !== a.attemptNumber) {
+          return b.attemptNumber - a.attemptNumber;
+        }
+        return parseCreatedAtMs(b.createdAt) - parseCreatedAtMs(a.createdAt);
+      });
+    }
+
+    groups.sort((a, b) => b.latestCreatedAtMs - a.latestCreatedAtMs);
+    return groups;
+  }, [filteredSessions]);
+
   const hasActiveFilter = searchQuery.trim().length > 0 || langFilter !== "all";
 
+  const toggleGroup = (key: string, currentExpanded: boolean) => {
+    setExpandedGroups((prev) => ({
+      ...prev,
+      [key]: !currentExpanded,
+    }));
+  };
+
+  const cancelTrashConfirm = (sessionId: string) => {
+    restoreTrashTriggerIdRef.current = sessionId;
+    setConfirmTrashId(null);
+  };
+
   const handleConfirmTrash = async (sessionId: string) => {
-    if (isRecording || trashingId !== null) {
+    if (navLocked || trashingId !== null) {
       return;
     }
+    const visibleIds = groupedSessions.flatMap((group) => group.sessions.map((item) => item.id));
+    const idx = visibleIds.indexOf(sessionId);
+    const nextFocusId =
+      idx >= 0 ? visibleIds[idx + 1] ?? visibleIds[idx - 1] ?? null : null;
     setTrashingId(sessionId);
     setTrashError(null);
+    let restoreCancelFocus = false;
     try {
       await onTrashSession(sessionId);
+      pendingPostTrashFocusRef.current = nextFocusId ?? "__header__";
       setConfirmTrashId(null);
     } catch (err) {
+      restoreCancelFocus = true;
       setTrashError(
         err instanceof Error ? err.message : "Oturum çöp kutusuna taşınamadı.",
       );
     } finally {
       setTrashingId(null);
+      if (restoreCancelFocus) {
+        window.requestAnimationFrame(() => {
+          if (cancelTrashButtonRef.current?.disabled) {
+            window.requestAnimationFrame(() => {
+              cancelTrashButtonRef.current?.focus();
+            });
+          } else {
+            cancelTrashButtonRef.current?.focus();
+          }
+        });
+      }
     }
   };
+
+  useEffect(() => {
+    const target = pendingPostTrashFocusRef.current;
+    if (!target) {
+      return;
+    }
+    pendingPostTrashFocusRef.current = null;
+    const targetBtn = target !== "__header__" ? sessionButtonRefs.current[target] : null;
+    if (targetBtn && targetBtn.isConnected && !targetBtn.disabled) {
+      targetBtn.focus();
+      return;
+    }
+    const firstVisibleBtn = Object.values(sessionButtonRefs.current).find(
+      (el): el is HTMLButtonElement => Boolean(el && el.isConnected && !el.disabled),
+    );
+    (firstVisibleBtn ?? archiveNavButtonRef.current)?.focus();
+  }, [groupedSessions, sessions]);
+
+  const renderSessionCard = (session: SessionMetadata, compactInGroup: boolean) => {
+    const isSelected = activeView === "archive" && selectedSessionId === session.id;
+    const isConfirming = confirmTrashId === session.id;
+    const isTrashing = trashingId === session.id;
+    const metaSpeedLabel =
+      session.engineUsed.trim().toLowerCase() === "external"
+        ? "Harici ses"
+        : formatSpeedShort(session.speed);
+
+    return (
+      <div
+        key={session.id}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && isConfirming) {
+            event.stopPropagation();
+            cancelTrashConfirm(session.id);
+          }
+        }}
+        className={`studio-btn group relative rounded-[10px] border ${
+          isSelected
+            ? "border-line-strong border-l-2 border-l-accent-amber bg-surface-raised"
+            : compactInGroup
+              ? "border-line-subtle bg-surface-input/70 hover:border-line-default hover:bg-surface-raised"
+              : "border-line-subtle bg-surface-card hover:border-line-default hover:bg-surface-raised"
+        }`}
+      >
+        <button
+          ref={(el) => {
+            sessionButtonRefs.current[session.id] = el;
+          }}
+          type="button"
+          disabled={navLocked || isTrashing}
+          aria-current={isSelected ? "true" : undefined}
+          title={lockedTitle}
+          onClick={() => onSelectSession(session)}
+          className={`w-full rounded-[10px] px-3 py-2 text-left disabled:cursor-not-allowed disabled:opacity-45 ${
+            !navLocked && !isConfirming ? "pr-8" : ""
+          }`}
+        >
+          {compactInGroup ? (
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
+                <span className="rounded bg-accent-amber-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-accent-amber">
+                  #{session.attemptNumber}
+                </span>
+                <span
+                  className={`truncate ${
+                    isSelected ? "text-ink-primary" : "text-ink-secondary"
+                  }`}
+                >
+                  {metaSpeedLabel}
+                </span>
+              </div>
+              <span
+                className={`shrink-0 font-mono text-[11px] tabular-nums ${
+                  isSelected ? "text-ink-secondary" : "text-ink-muted"
+                }`}
+              >
+                {formatDuration(session.durationSec)}
+              </span>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-start justify-between gap-2">
+                <span className="line-clamp-1 text-xs font-medium text-ink-primary">
+                  {session.sourceTitle}
+                </span>
+                <span
+                  className={`shrink-0 font-mono text-[11px] tabular-nums ${
+                    isSelected ? "text-ink-secondary" : "text-ink-muted"
+                  }`}
+                >
+                  {formatDuration(session.durationSec)}
+                </span>
+              </div>
+              <div
+                className={`mt-1 flex items-center gap-1.5 text-[11px] ${
+                  isSelected ? "text-ink-secondary" : "text-ink-muted"
+                }`}
+              >
+                <span className="font-mono font-medium tabular-nums text-accent-amber">
+                  #{session.attemptNumber}
+                </span>
+                <span>·</span>
+                <span className="font-mono">{formatLanguageShort(session.language)}</span>
+                <span>·</span>
+                <span className="truncate">{metaSpeedLabel}</span>
+              </div>
+            </>
+          )}
+        </button>
+
+        {!navLocked && !isConfirming && (
+          <button
+            ref={(el) => {
+              trashTriggerRefs.current[session.id] = el;
+            }}
+            type="button"
+            disabled={trashingId !== null}
+            onClick={(event) => {
+              event.stopPropagation();
+              setTrashError(null);
+              setConfirmTrashId(session.id);
+            }}
+            aria-label={`${session.sourceTitle} #${session.attemptNumber} oturumunu çöp kutusuna taşı`}
+            title="Çöp kutusuna taşı"
+            className="studio-btn absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-md text-ink-muted opacity-0 hover:bg-studio-crimson-soft hover:text-studio-crimson focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 disabled:opacity-40"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        )}
+
+        {!navLocked && isConfirming && (
+          <div
+            role="group"
+            aria-label="Çöp kutusuna taşıma onayı"
+            className="flex flex-wrap items-center justify-between gap-1.5 border-t border-line-subtle px-2.5 py-2 text-[11px]"
+          >
+            <span className="font-medium text-ink-primary">Çöp kutusuna taşı?</span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={isTrashing}
+                onClick={() => void handleConfirmTrash(session.id)}
+                className="studio-btn inline-flex items-center gap-1 rounded-md border border-studio-crimson-border bg-studio-crimson-fill px-2 py-0.5 text-[11px] font-semibold text-ink-primary hover:bg-studio-crimson-fill-hover disabled:opacity-60"
+              >
+                {isTrashing && (
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                )}
+                Taşı
+              </button>
+              <button
+                ref={cancelTrashButtonRef}
+                type="button"
+                disabled={isTrashing}
+                onClick={() => cancelTrashConfirm(session.id)}
+                className="studio-btn rounded-md border border-line-default bg-surface-card px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:opacity-50"
+              >
+                Vazgeç
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  if (collapsed) {
+    return (
+      <aside
+        aria-label="Daraltılmış gezinme çubuğu"
+        className="flex h-full w-[56px] shrink-0 flex-col items-center justify-between border-r border-line-subtle bg-surface-sidebar py-3"
+      >
+        <div className="flex flex-col items-center gap-2">
+          <div
+            title={isRecording ? "Kabin — Kayıt Sürüyor" : "Kabin — Hazır"}
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-accent-amber-border bg-accent-amber-soft text-accent-amber"
+          >
+            <Disc3 className="h-4 w-4" aria-hidden="true" />
+          </div>
+
+          {onToggleCollapse && (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              aria-label="Kenar çubuğunu genişlet"
+              title="Kenar çubuğunu genişlet"
+              className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg border border-line-subtle bg-surface-card text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary"
+            >
+              <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+
+          <div className="my-1 h-px w-6 bg-line-subtle" />
+
+          <button
+            type="button"
+            disabled={navLocked}
+            aria-current={activeView === "studio" ? "page" : undefined}
+            title={lockedTitle ?? "Stüdyo"}
+            aria-label="Stüdyo"
+            onClick={() => onSelectView("studio")}
+            className={`studio-btn flex h-9 w-9 items-center justify-center rounded-[10px] border disabled:cursor-not-allowed disabled:opacity-45 ${
+              activeView === "studio"
+                ? "border-line-strong bg-surface-raised text-accent-amber"
+                : "border-transparent text-ink-secondary hover:bg-surface-card hover:text-ink-primary"
+            }`}
+          >
+            <Mic className="h-4 w-4" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            disabled={navLocked}
+            aria-current={activeView === "archive" ? "page" : undefined}
+            title={lockedTitle ?? `Miks & Arşiv (${sessions.length})`}
+            aria-label="Miks ve Arşiv"
+            onClick={() => onSelectView("archive")}
+            className={`studio-btn relative flex h-9 w-9 items-center justify-center rounded-[10px] border disabled:cursor-not-allowed disabled:opacity-45 ${
+              activeView === "archive"
+                ? "border-line-strong bg-surface-raised text-accent-amber"
+                : "border-transparent text-ink-secondary hover:bg-surface-card hover:text-ink-primary"
+            }`}
+          >
+            <Sliders className="h-4 w-4" aria-hidden="true" />
+            {sessions.length > 0 && (
+              <span className="absolute -right-0.5 -top-0.5 rounded-full bg-surface-card px-1 font-mono text-[9px] font-semibold tabular-nums text-ink-secondary ring-1 ring-line-subtle">
+                {sessions.length > 99 ? "99+" : sessions.length}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <div className="flex flex-col items-center gap-1.5">
+          <button
+            type="button"
+            disabled={navLocked}
+            title={lockedTitle ?? "Ayarlar"}
+            aria-label="Ayarlar"
+            onClick={onOpenSettings}
+            className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg border border-line-subtle bg-surface-card text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            disabled={navLocked}
+            title={lockedTitle ?? "Kısayollar"}
+            aria-label="Kısayollar"
+            onClick={onOpenShortcuts}
+            className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg border border-line-subtle bg-surface-card text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </aside>
+    );
+  }
 
   return (
     <aside
       aria-label="Ana gezinme ve oturum arşivi"
-      className="flex h-full w-[220px] shrink-0 flex-col border-r border-line-subtle bg-surface-sidebar xl:w-[244px]"
+      className="flex h-full w-[228px] shrink-0 flex-col border-r border-line-subtle bg-surface-sidebar xl:w-[252px]"
     >
-      <div className="flex items-center justify-between border-b border-line-subtle px-4 py-3.5">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-accent-amber-border bg-accent-amber-soft text-accent-amber">
+      <div className="flex items-center justify-between gap-2 border-b border-line-subtle px-3.5 py-3.5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-accent-amber-border bg-accent-amber-soft text-accent-amber">
             <Disc3 className="h-4 w-4" aria-hidden="true" />
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span translate="no" className="text-sm font-semibold tracking-tight text-ink-primary">
                 Kabin
@@ -150,21 +613,34 @@ export function SessionArchive({
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
-                    isRecording ? "rec-dot-pulse bg-studio-crimson" : "bg-studio-emerald"
+                    isRecording ? "bg-studio-crimson" : "bg-studio-emerald"
                   }`}
                 />
                 {isRecording ? "KAYIT" : "HAZIR"}
               </span>
             </div>
-            <p className="text-[11px] text-ink-muted">Simultane Çeviri Stüdyosu</p>
+            <p className="truncate text-[11px] text-ink-muted">Simültane Çeviri Stüdyosu</p>
           </div>
         </div>
+
+        {onToggleCollapse && (
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            aria-label="Kenar çubuğunu daralt"
+            title="Kenar çubuğunu daralt"
+            className="studio-btn flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
+          >
+            <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        )}
       </div>
 
       <nav aria-label="Görünüm seçimi" className="space-y-1 p-2.5">
         <button
           type="button"
-          disabled={isRecording}
+          disabled={navLocked}
+          aria-current={activeView === "studio" ? "page" : undefined}
           title={lockedTitle}
           onClick={() => onSelectView("studio")}
           className={`studio-btn flex w-full items-center justify-between rounded-[10px] border px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
@@ -186,8 +662,10 @@ export function SessionArchive({
         </button>
 
         <button
+          ref={archiveNavButtonRef}
           type="button"
-          disabled={isRecording}
+          disabled={navLocked}
+          aria-current={activeView === "archive" ? "page" : undefined}
           title={lockedTitle}
           onClick={() => onSelectView("archive")}
           className={`studio-btn flex w-full items-center justify-between rounded-[10px] border px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
@@ -201,7 +679,7 @@ export function SessionArchive({
               className={`h-3.5 w-3.5 ${activeView === "archive" ? "text-accent-amber" : "text-ink-muted"}`}
               aria-hidden="true"
             />
-            Miks & Arşiv
+            Miks &amp; Arşiv
           </span>
           <span className="inline-flex items-center gap-1.5">
             {activeView === "archive" && (
@@ -215,7 +693,7 @@ export function SessionArchive({
       </nav>
 
       <div className="flex min-h-0 flex-1 flex-col border-t border-line-subtle">
-        <div className="flex items-center px-4 pb-2 pt-3">
+        <div className="flex items-center justify-between px-4 pb-2 pt-3">
           <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
             <Archive className="h-3.5 w-3.5" aria-hidden="true" />
             Son Oturumlar
@@ -223,7 +701,44 @@ export function SessionArchive({
         </div>
 
         {sessions.length > 0 && (
-          <div className="space-y-1.5 px-2.5 pb-2">
+          <div className="space-y-2 px-2.5 pb-2.5">
+            <div className="space-y-1.5 rounded-lg border border-line-subtle bg-surface-input px-2.5 py-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 text-ink-muted">
+                  <Clock className="h-3 w-3 text-accent-amber" aria-hidden="true" />
+                  Son 7 Gün
+                </span>
+                <span className="font-mono font-semibold tabular-nums text-ink-primary">
+                  {formatWeeklyMinutes(weeklySummary.weeklyDurationSec)} kabin
+                </span>
+              </div>
+              {weeklySummary.totalCount > 0 && (
+                <div className="space-y-1">
+                  <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-surface-raised">
+                    <span
+                      style={{
+                        width: `${weeklySummary.enTrPercent}%`,
+                        backgroundColor: "var(--color-accent-amber)",
+                      }}
+                    />
+                    <span
+                      style={{
+                        width: `${100 - weeklySummary.enTrPercent}%`,
+                        backgroundColor: "var(--color-studio-emerald)",
+                      }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between font-mono text-[10px] tabular-nums text-ink-muted">
+                    <span>EN → TR: {weeklySummary.enTrCount}</span>
+                    {!weeklySummary.useWeeklyCounts && (
+                      <span className="font-sans text-[9px] text-ink-muted">Tüm zamanlar</span>
+                    )}
+                    <span>TR → EN: {weeklySummary.trEnCount}</span>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="relative flex items-center">
               <Search
                 className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-ink-muted"
@@ -309,7 +824,7 @@ export function SessionArchive({
                 Henüz kayıtlı deneme yok. İlk pratiğini tamamlayınca oturumların burada listelenir.
               </p>
             </div>
-          ) : filteredSessions.length === 0 ? (
+          ) : groupedSessions.length === 0 ? (
             <div className="space-y-2 rounded-lg border border-dashed border-line-subtle px-3 py-4 text-center">
               <p className="text-xs leading-relaxed text-ink-muted">
                 Aramana uyan kayıt bulunamadı
@@ -328,107 +843,66 @@ export function SessionArchive({
               )}
             </div>
           ) : (
-            filteredSessions.map((session) => {
-              const isSelected = activeView === "archive" && selectedSessionId === session.id;
-              const isConfirming = confirmTrashId === session.id;
-              const isTrashing = trashingId === session.id;
+            groupedSessions.map((group) => {
+              if (group.sessions.length === 1) {
+                return renderSessionCard(group.sessions[0], false);
+              }
+
+              const containsSelected =
+                activeView === "archive" &&
+                selectedSessionId !== null &&
+                group.sessions.some((item) => item.id === selectedSessionId);
+              const isSearchForcingOpen = searchQuery.trim().length > 0;
+              const isExpanded = isSearchForcingOpen
+                ? true
+                : expandedGroups[group.key] !== undefined
+                  ? expandedGroups[group.key]
+                  : containsSelected;
 
               return (
                 <div
-                  key={session.id}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape" && isConfirming) {
-                      event.stopPropagation();
-                      setConfirmTrashId(null);
-                    }
-                  }}
-                  className={`studio-btn group relative rounded-[10px] border ${
-                    isSelected
-                      ? "border-line-strong border-l-2 border-l-accent-amber bg-surface-raised"
-                      : "border-line-subtle bg-surface-card hover:border-line-default hover:bg-surface-raised"
+                  key={group.key}
+                  className={`rounded-[10px] border ${
+                    containsSelected
+                      ? "border-line-strong bg-surface-card"
+                      : "border-line-subtle bg-surface-card"
                   }`}
                 >
                   <button
                     type="button"
-                    disabled={isRecording || isTrashing}
-                    title={lockedTitle}
-                    onClick={() => onSelectSession(session)}
-                    className={`w-full rounded-[10px] px-3 py-2 text-left disabled:cursor-not-allowed disabled:opacity-45 ${
-                      !isRecording && !isConfirming ? "pr-8" : ""
-                    }`}
+                    disabled={isSearchForcingOpen}
+                    onClick={() => {
+                      if (!isSearchForcingOpen) {
+                        toggleGroup(group.key, isExpanded);
+                      }
+                    }}
+                    aria-expanded={isExpanded}
+                    className="studio-btn flex w-full items-start gap-1.5 rounded-[10px] px-2.5 py-2 text-left hover:bg-surface-raised disabled:cursor-default disabled:hover:bg-transparent"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="line-clamp-1 text-xs font-medium text-ink-primary">
-                        {session.sourceTitle}
+                    <span className="mt-0.5 shrink-0 text-ink-muted">
+                      {isExpanded ? (
+                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <span className="line-clamp-1 block text-xs font-medium text-ink-primary">
+                        {group.title}
                       </span>
-                      <span
-                        className={`shrink-0 font-mono text-[11px] tabular-nums ${
-                          isSelected ? "text-ink-secondary" : "text-ink-muted"
-                        }`}
-                      >
-                        {formatDuration(session.durationSec)}
-                      </span>
-                    </div>
-                    <div
-                      className={`mt-1 flex items-center gap-1.5 text-[11px] ${
-                        isSelected ? "text-ink-secondary" : "text-ink-muted"
-                      }`}
-                    >
-                      <span className="font-mono font-medium tabular-nums text-accent-amber">
-                        #{session.attemptNumber}
-                      </span>
-                      <span>·</span>
-                      <span className="font-mono">{formatLanguageShort(session.language)}</span>
-                      <span>·</span>
-                      <span className="truncate">{formatSpeedShort(session.speed)}</span>
+                      <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-ink-muted">
+                        <span className="rounded bg-accent-amber-soft px-1.5 py-0.5 font-semibold tabular-nums text-accent-amber">
+                          {group.sessions.length} deneme
+                        </span>
+                        <span>·</span>
+                        <span>{formatLanguageShort(group.language)}</span>
+                      </div>
                     </div>
                   </button>
 
-                  {!isRecording && !isConfirming && (
-                    <button
-                      type="button"
-                      disabled={trashingId !== null}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setTrashError(null);
-                        setConfirmTrashId(session.id);
-                      }}
-                      aria-label={`${session.sourceTitle} oturumunu çöp kutusuna taşı`}
-                      title="Çöp kutusuna taşı"
-                      className="studio-btn absolute right-1.5 top-2 flex h-6 w-6 items-center justify-center rounded-md text-ink-muted opacity-0 hover:bg-studio-crimson-soft hover:text-studio-crimson focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 disabled:opacity-40"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  )}
-
-                  {!isRecording && isConfirming && (
-                    <div
-                      role="group"
-                      aria-label="Çöp kutusuna taşıma onayı"
-                      className="flex flex-wrap items-center justify-between gap-1.5 border-t border-line-subtle px-2.5 py-2 text-[11px]"
-                    >
-                      <span className="font-medium text-ink-primary">Çöp kutusuna taşı?</span>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={isTrashing}
-                          onClick={() => void handleConfirmTrash(session.id)}
-                          className="studio-btn inline-flex items-center gap-1 rounded-md border border-studio-crimson-border bg-studio-crimson-fill px-2 py-0.5 text-[11px] font-semibold text-ink-primary hover:bg-studio-crimson-fill-hover disabled:opacity-60"
-                        >
-                          {isTrashing && (
-                            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                          )}
-                          Taşı
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isTrashing}
-                          onClick={() => setConfirmTrashId(null)}
-                          className="studio-btn rounded-md border border-line-default bg-surface-card px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:opacity-50"
-                        >
-                          Vazgeç
-                        </button>
-                      </div>
+                  {isExpanded && (
+                    <div className="space-y-1 border-t border-line-subtle p-1.5">
+                      {group.sessions.map((session) => renderSessionCard(session, true))}
                     </div>
                   )}
                 </div>
@@ -454,7 +928,7 @@ export function SessionArchive({
         <div className="flex flex-col gap-1.5">
           <button
             type="button"
-            disabled={isRecording}
+            disabled={navLocked}
             title={lockedTitle}
             onClick={onOpenSettings}
             className="studio-btn flex w-full items-center justify-between gap-2 rounded-lg border border-line-subtle bg-surface-card px-3 py-2 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
@@ -468,7 +942,7 @@ export function SessionArchive({
 
           <button
             type="button"
-            disabled={isRecording}
+            disabled={navLocked}
             title={lockedTitle}
             onClick={onOpenShortcuts}
             className="studio-btn flex w-full items-center justify-between gap-2 rounded-lg border border-line-subtle bg-surface-card px-3 py-2 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"

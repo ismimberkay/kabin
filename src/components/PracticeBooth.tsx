@@ -1,36 +1,48 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  Eye,
   Loader2,
+  Lock,
+  LockOpen,
+  Mic,
+  MicOff,
   Radio,
   RotateCcw,
   Square,
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { mixTracksOffline } from "../audio/mixer";
+import { mixAndEncodeWavAsync } from "../audio/mixer";
 import { PcmRecorder } from "../audio/recorder";
 import { audioBufferToMono, BoothPlayback } from "../audio/syncPlayer";
-import {
-  computeActiveParagraphIndex,
-  generateFallbackTitle,
-  splitParagraphs,
-} from "../audio/textProgress";
-import type { MicOptions, VuLevels } from "../audio/types";
-import { encodeMonoWav, uint8ToBase64 } from "../audio/wavEncoder";
+import { generateFallbackTitle, splitParagraphs } from "../audio/textProgress";
+import type { MicOptions } from "../audio/types";
+import { encodeMonoWavAsync } from "../audio/wavEncoder";
 import { saveSession } from "../lib/tauriApi";
 import { SPEED_PRESETS } from "../types/app";
 import type {
+  BoothPeekStats,
   LanguageDirection,
   RecordingDiagnostics,
+  SaveSessionPayload,
   SessionMetadata,
   SpeedLevel,
+  TextChunkMeta,
   TtsResult,
 } from "../types/app";
 import { HiddenTextPanel } from "./HiddenTextPanel";
+import type { BoothGlossaryItem } from "./HiddenTextPanel";
 import { VuMeter } from "./VuMeter";
+import type { VuMeterLevels } from "./VuMeter";
+
+export interface PeekStats {
+  peekCount: number;
+  peekDurationSec: number;
+}
 
 export interface PracticeBoothProps {
   sourceTitle: string;
@@ -38,6 +50,7 @@ export interface PracticeBoothProps {
   language: LanguageDirection;
   speed: SpeedLevel;
   toneLabel: string;
+  voice?: string;
   ttsResult: TtsResult;
   ttsAudioBytes: Uint8Array;
   micOptions: MicOptions;
@@ -49,10 +62,23 @@ export interface PracticeBoothProps {
   onRecordingStateChange: (isRecording: boolean) => void;
   onSessionSaved: (session: SessionMetadata) => void;
   onRecordingDiagnostics?: (diagnostics: RecordingDiagnostics) => void;
+  initialExamLocked?: boolean;
+  blindMode?: boolean;
+  boothNotes?: string;
+  onBoothNotesChange?: (notes: string) => void;
+  glossaryItems?: BoothGlossaryItem[];
+  onGlossaryChange?: (items: BoothGlossaryItem[]) => void;
+  onPeekStatsChange?: (stats: PeekStats) => void;
 }
 
 type BoothPhase = "decoding" | "countdown" | "recording" | "saving" | "error";
 type ErrorOrigin = "startup" | "saving";
+
+interface MutableRecorderLike {
+  setMuted?: (muted: boolean) => void;
+}
+
+const PUSH_TO_MUTE_HOLD_MS = 250;
 
 function formatClock(seconds: number): string {
   const safe = Math.max(0, Math.floor(seconds));
@@ -61,8 +87,15 @@ function formatClock(seconds: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+function formatWpmTr(wpmLabel: string): string {
+  return wpmLabel.replace(/WPM/i, "kelime/dk");
+}
+
 function formatEngineLabel(engineId: string): string {
   const normalized = engineId.trim().toLowerCase();
+  if (normalized === "external") {
+    return "Harici Ses";
+  }
   if (normalized === "gemini-lite" || normalized.includes("flash-lite")) {
     return "Gemini Flash-Lite";
   }
@@ -81,6 +114,7 @@ export function PracticeBooth({
   language,
   speed,
   toneLabel,
+  voice,
   ttsResult,
   ttsAudioBytes,
   micOptions,
@@ -92,30 +126,93 @@ export function PracticeBooth({
   onRecordingStateChange,
   onSessionSaved,
   onRecordingDiagnostics,
+  initialExamLocked = false,
+  blindMode = false,
+  boothNotes,
+  onBoothNotesChange,
+  glossaryItems,
+  onGlossaryChange,
+  onPeekStatsChange,
 }: PracticeBoothProps) {
+  const paragraphs = useMemo(() => splitParagraphs(sourceText), [sourceText]);
+  const isExternalAudio = ttsResult.engineUsed.trim().toLowerCase() === "external";
+  const fallbackNotice = !isExternalAudio ? (ttsResult.fallbackNotice?.trim() ?? "") : "";
+  const confirmBannerId = useId();
+
   const [phase, setPhase] = useState<BoothPhase>("decoding");
   const [errorOrigin, setErrorOrigin] = useState<ErrorOrigin>("startup");
   const [countdown, setCountdown] = useState<number>(3);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [deviceLostWarning, setDeviceLostWarning] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [speechCurrentSec, setSpeechCurrentSec] = useState<number>(0);
   const [speechDurationSec, setSpeechDurationSec] = useState<number>(0);
   const [speechEnded, setSpeechEnded] = useState<boolean>(false);
-  const [isTextVisible, setIsTextVisible] = useState<boolean>(!initialHideText);
+  const [examLocked, setExamLocked] = useState<boolean>(initialExamLocked);
+  const [isTextVisible, setIsTextVisible] = useState<boolean>(
+    () => !initialHideText && !initialExamLocked && !blindMode && paragraphs.length > 0,
+  );
+  const [isMicMuted, setIsMicMuted] = useState<boolean>(false);
+  const [peekCount, setPeekCount] = useState<number>(0);
+  const [peekDurationSec, setPeekDurationSec] = useState<number>(0);
   const [confirmAction, setConfirmAction] = useState<"restart" | "exit" | null>(null);
   const [speakerVolume, setSpeakerVolume] = useState<number>(1);
   const [retryNonce, setRetryNonce] = useState<number>(0);
-  const [vu, setVu] = useState<VuLevels>({ rms: 0, peak: 0, clipping: false });
+  const [hasPendingSaveRetry, setHasPendingSaveRetry] = useState<boolean>(false);
 
   const playbackRef = useRef<BoothPlayback | null>(null);
   const recorderRef = useRef<PcmRecorder | null>(null);
+  const unsubscribeRecorderLevelsRef = useRef<(() => void) | null>(null);
+  const vuSubscribersRef = useRef<Set<(levels: VuMeterLevels) => void>>(new Set());
   const startingRef = useRef<boolean>(false);
+  const startRunIdRef = useRef<number>(0);
   const isStoppingRef = useRef<boolean>(false);
+  const isTransitioningRef = useRef<boolean>(false);
   const mountedRef = useRef<boolean>(true);
+  const lastCommittedSecRef = useRef<number>(-1);
+  const lastSpeechDurationSecRef = useRef<number>(0);
+  const exitConfirmBtnRef = useRef<HTMLButtonElement | null>(null);
+  const restartConfirmBtnRef = useRef<HTMLButtonElement | null>(null);
+  const cancelConfirmBtnRef = useRef<HTMLButtonElement | null>(null);
+  const confirmOriginRef = useRef<"exit" | "restart" | null>(null);
   const speakerVolumeRef = useRef<number>(speakerVolume);
   speakerVolumeRef.current = speakerVolume;
+  const elapsedSecRef = useRef<number>(elapsedSec);
+  elapsedSecRef.current = elapsedSec;
+  const phaseRef = useRef<BoothPhase>(phase);
+  phaseRef.current = phase;
+  const examLockedRef = useRef<boolean>(examLocked);
+  examLockedRef.current = examLocked;
+  const isTextVisibleRef = useRef<boolean>(isTextVisible);
+  isTextVisibleRef.current = isTextVisible;
+  const onRecordingStateChangeRef = useRef(onRecordingStateChange);
+  onRecordingStateChangeRef.current = onRecordingStateChange;
 
-  const paragraphs = useMemo(() => splitParagraphs(sourceText), [sourceText]);
+  const isMicMutedRef = useRef<boolean>(false);
+  const muteKeyPressedAtMsRef = useRef<number | null>(null);
+  const saveAbortRef = useRef<AbortController | null>(null);
+
+  const peekStartedAtMsRef = useRef<number | null>(null);
+  const accumulatedPeekSecRef = useRef<number>(0);
+  const peekCountRef = useRef<number>(0);
+  const lastPeekAtSecRef = useRef<number | null>(null);
+  const pendingSavePayloadRef = useRef<
+    (SaveSessionPayload & { peekStats?: BoothPeekStats; voice?: string; chunks?: TextChunkMeta[] }) | null
+  >(null);
+
+  const emitVuLevels = useCallback((levels: VuMeterLevels) => {
+    for (const listener of vuSubscribersRef.current) {
+      listener(levels);
+    }
+  }, []);
+
+  const subscribeVuLevels = useCallback((cb: (levels: VuMeterLevels) => void) => {
+    vuSubscribersRef.current.add(cb);
+    return () => {
+      vuSubscribersRef.current.delete(cb);
+    };
+  }, []);
+
   const speedPreset = useMemo(
     () => SPEED_PRESETS.find((item) => item.id === speed) ?? SPEED_PRESETS[1],
     [speed],
@@ -123,30 +220,143 @@ export function PracticeBooth({
 
   const progressRatio =
     speechDurationSec > 0 ? Math.max(0, Math.min(1, speechCurrentSec / speechDurationSec)) : 0;
-  const activeParagraphIndex = useMemo(
-    () =>
-      computeActiveParagraphIndex(paragraphs, progressRatio, {
-        currentSec: speechCurrentSec,
-        durationSec: speechDurationSec,
-        chunks: ttsResult.chunks,
-      }),
-    [paragraphs, progressRatio, speechCurrentSec, speechDurationSec, ttsResult.chunks],
+
+  const resetMuteTracking = useCallback(() => {
+    isMicMutedRef.current = false;
+    muteKeyPressedAtMsRef.current = null;
+    setIsMicMuted(false);
+  }, []);
+
+  const resetPeekTracking = useCallback(() => {
+    peekStartedAtMsRef.current = null;
+    accumulatedPeekSecRef.current = 0;
+    peekCountRef.current = 0;
+    lastPeekAtSecRef.current = null;
+    setPeekCount(0);
+    setPeekDurationSec(0);
+  }, []);
+
+  const setRecorderMuteState = useCallback(
+    (nextMuted: boolean) => {
+      if (isMicMutedRef.current === nextMuted) {
+        return;
+      }
+      const recorder = recorderRef.current;
+
+      if (nextMuted) {
+        emitVuLevels({ rms: 0, peak: 0, clipped: false });
+      }
+
+      isMicMutedRef.current = nextMuted;
+      setIsMicMuted(nextMuted);
+
+      if (recorder) {
+        const mutable = recorder as unknown as MutableRecorderLike;
+        if (typeof mutable.setMuted === "function") {
+          mutable.setMuted(nextMuted);
+        }
+      }
+    },
+    [emitVuLevels],
   );
 
+  const flushActivePeekWindow = useCallback(() => {
+    if (peekStartedAtMsRef.current !== null) {
+      if (peekCountRef.current > 0) {
+        const deltaSec = Math.max(0, (performance.now() - peekStartedAtMsRef.current) / 1000);
+        accumulatedPeekSecRef.current += deltaSec;
+        const total = Math.round(accumulatedPeekSecRef.current);
+        setPeekDurationSec(total);
+        onPeekStatsChange?.({ peekCount: peekCountRef.current, peekDurationSec: total });
+      }
+      peekStartedAtMsRef.current = null;
+    }
+  }, [onPeekStatsChange]);
+
+  const handleToggleTextVisibility = useCallback(() => {
+    if (examLockedRef.current || paragraphs.length === 0) {
+      return;
+    }
+    const next = !isTextVisibleRef.current;
+    isTextVisibleRef.current = next;
+    setIsTextVisible(next);
+
+    if (phaseRef.current === "recording") {
+      if (next) {
+        peekCountRef.current += 1;
+        setPeekCount(peekCountRef.current);
+        peekStartedAtMsRef.current = performance.now();
+        const atSec = recorderRef.current
+          ? recorderRef.current.getElapsedSec()
+          : elapsedSecRef.current;
+        lastPeekAtSecRef.current = Number(Math.max(0, atSec).toFixed(2));
+        onPeekStatsChange?.({
+          peekCount: peekCountRef.current,
+          peekDurationSec: Math.round(accumulatedPeekSecRef.current),
+        });
+      } else {
+        flushActivePeekWindow();
+      }
+    }
+  }, [flushActivePeekWindow, onPeekStatsChange, paragraphs.length]);
+
+  const handleToggleExamLock = useCallback(() => {
+    const next = !examLockedRef.current;
+    examLockedRef.current = next;
+    setExamLocked(next);
+    if (next) {
+      flushActivePeekWindow();
+      isTextVisibleRef.current = false;
+      setIsTextVisible(false);
+    }
+  }, [flushActivePeekWindow]);
+
+  useEffect(() => {
+    if (phase !== "recording" || !isTextVisible || examLocked || peekCountRef.current === 0) {
+      return;
+    }
+    if (peekStartedAtMsRef.current === null) {
+      peekStartedAtMsRef.current = performance.now();
+    }
+    const timer = window.setInterval(() => {
+      if (peekStartedAtMsRef.current !== null && peekCountRef.current > 0) {
+        const liveTotal = Math.round(
+          accumulatedPeekSecRef.current + (performance.now() - peekStartedAtMsRef.current) / 1000,
+        );
+        setPeekDurationSec(liveTotal);
+      }
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [examLocked, isTextVisible, phase, peekCount]);
+
   const cleanupAudio = useCallback(async () => {
+    startRunIdRef.current += 1;
+    startingRef.current = false;
+    saveAbortRef.current?.abort();
+    saveAbortRef.current = null;
+
+    unsubscribeRecorderLevelsRef.current?.();
+    unsubscribeRecorderLevelsRef.current = null;
+
+    const recorder = recorderRef.current;
+    recorderRef.current = null;
+    if (recorder) {
+      await recorder.dispose().catch(() => undefined);
+    }
+
     const playback = playbackRef.current;
     playbackRef.current = null;
     if (playback) {
       await playback.dispose().catch(() => undefined);
     }
-
-    const recorder = recorderRef.current;
-    recorderRef.current = null;
-    if (recorder && recorder.isRecording()) {
-      await recorder.stop().catch(() => undefined);
+    pendingSavePayloadRef.current = null;
+    setHasPendingSaveRetry(false);
+    emitVuLevels({ rms: 0, peak: 0, clipped: false });
+    resetMuteTracking();
+    if (!mountedRef.current) {
+      onRecordingStateChangeRef.current(false);
     }
-    onRecordingStateChange(false);
-  }, [onRecordingStateChange]);
+  }, [emitVuLevels, resetMuteTracking]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -164,17 +374,20 @@ export function PracticeBooth({
 
     const prepareAndCountdown = async () => {
       try {
+        onRecordingStateChangeRef.current(true);
         setPhase("decoding");
         const buffer = await playback.load(ttsAudioBytes);
         if (cancelled) {
-          await playback.dispose();
+          await playback.dispose().catch(() => undefined);
           return;
         }
+        lastSpeechDurationSecRef.current = buffer.duration;
         setSpeechDurationSec(buffer.duration);
         setPhase("countdown");
         setCountdown(3);
       } catch (err) {
         if (!cancelled) {
+          onRecordingStateChangeRef.current(false);
           setErrorOrigin("startup");
           setErrorMessage(
             err instanceof Error ? err.message : "Ses dosyası çözümlenemedi.",
@@ -188,6 +401,19 @@ export function PracticeBooth({
 
     return () => {
       cancelled = true;
+      startRunIdRef.current += 1;
+      startingRef.current = false;
+      unsubscribeRecorderLevelsRef.current?.();
+      unsubscribeRecorderLevelsRef.current = null;
+      const activeRecorder = recorderRef.current;
+      if (activeRecorder) {
+        recorderRef.current = null;
+        void activeRecorder.dispose().catch(() => undefined);
+      }
+      if (playbackRef.current === playback) {
+        playbackRef.current = null;
+      }
+      void playback.dispose().catch(() => undefined);
     };
   }, [ttsAudioBytes, retryNonce]);
 
@@ -197,68 +423,142 @@ export function PracticeBooth({
       return;
     }
 
+    const runId = ++startRunIdRef.current;
     startingRef.current = true;
+    lastCommittedSecRef.current = -1;
+    setDeviceLostWarning(null);
+    resetMuteTracking();
+    resetPeekTracking();
+
+    const recorder = new PcmRecorder();
+    recorderRef.current = recorder;
+
+    unsubscribeRecorderLevelsRef.current?.();
+    unsubscribeRecorderLevelsRef.current = recorder.subscribeLevels((levels) => {
+      if (!mountedRef.current || startRunIdRef.current !== runId) {
+        return;
+      }
+      if (isMicMutedRef.current) {
+        emitVuLevels({ rms: 0, peak: 0, clipped: false });
+      } else {
+        emitVuLevels({ rms: levels.rms, peak: levels.peak, clipped: levels.clipping });
+      }
+    });
 
     try {
-      const recorder = new PcmRecorder();
-      recorderRef.current = recorder;
-
-      await recorder.start(micOptions, (levels) => {
-        if (mountedRef.current) {
-          setVu(levels);
-        }
-      });
-
-      if (!mountedRef.current) {
-        await recorder.stop().catch(() => undefined);
-        return;
-      }
-
       await playback.prepareContext();
-
-      if (!mountedRef.current) {
-        await recorder.stop().catch(() => undefined);
+      if (!mountedRef.current || startRunIdRef.current !== runId) {
+        if (recorderRef.current === recorder) {
+          recorderRef.current = null;
+          unsubscribeRecorderLevelsRef.current?.();
+          unsubscribeRecorderLevelsRef.current = null;
+        }
+        await recorder.dispose().catch(() => undefined);
+        playback.stop();
         return;
       }
 
-      setPhase("recording");
-      onRecordingStateChange(true);
+      await recorder.start(
+        {
+          ...micOptions,
+          onDeviceLost: () => {
+            if (mountedRef.current && startRunIdRef.current === runId) {
+              emitVuLevels({ rms: 0, peak: 0, clipped: false });
+              setDeviceLostWarning(
+                "Mikrofon bağlantısı kesildi! Mevcut kaydı kurtarmak için oturumu bitirip kaydedebilir veya mikrofonu bağlayıp yeniden başlatabilirsin.",
+              );
+            }
+          },
+        },
+        undefined,
+        playback.getAudioContext() ?? undefined,
+      );
+
+      if (!mountedRef.current || startRunIdRef.current !== runId) {
+        if (recorderRef.current === recorder) {
+          recorderRef.current = null;
+          unsubscribeRecorderLevelsRef.current?.();
+          unsubscribeRecorderLevelsRef.current = null;
+        }
+        await recorder.dispose().catch(() => undefined);
+        playback.stop();
+        return;
+      }
 
       await playback.play(1.0, {
         onStarted: () => {
-          recorder.markSyncStart();
+          if (mountedRef.current && startRunIdRef.current === runId) {
+            recorder.markSyncStart();
+          }
         },
         onProgress: (currentSec, durationSec) => {
-          if (mountedRef.current) {
-            setSpeechCurrentSec(currentSec);
-            setSpeechDurationSec(durationSec);
+          if (mountedRef.current && startRunIdRef.current === runId) {
+            const prevSec = lastCommittedSecRef.current;
+            const atEnd = durationSec > 0 && currentSec >= durationSec - 0.02;
+            if (
+              prevSec < 0 ||
+              atEnd ||
+              Math.abs(currentSec - prevSec) >= 0.08 ||
+              Math.floor(currentSec) !== Math.floor(prevSec)
+            ) {
+              lastCommittedSecRef.current = currentSec;
+              setSpeechCurrentSec(currentSec);
+            }
+            if (durationSec !== lastSpeechDurationSecRef.current) {
+              lastSpeechDurationSecRef.current = durationSec;
+              setSpeechDurationSec(durationSec);
+            }
           }
         },
         onEnded: () => {
-          if (mountedRef.current) {
+          if (mountedRef.current && startRunIdRef.current === runId) {
+            if (lastSpeechDurationSecRef.current > 0) {
+              lastCommittedSecRef.current = lastSpeechDurationSecRef.current;
+              setSpeechCurrentSec(lastSpeechDurationSecRef.current);
+            }
             setSpeechEnded(true);
           }
         },
       });
-    } catch (err) {
-      startingRef.current = false;
-      const activeRecorder = recorderRef.current;
-      recorderRef.current = null;
-      if (activeRecorder) {
-        await activeRecorder.stop().catch(() => undefined);
+
+      if (!mountedRef.current || startRunIdRef.current !== runId) {
+        if (recorderRef.current === recorder) {
+          recorderRef.current = null;
+          unsubscribeRecorderLevelsRef.current?.();
+          unsubscribeRecorderLevelsRef.current = null;
+        }
+        await recorder.dispose().catch(() => undefined);
+        playback.stop();
+        return;
       }
-      onRecordingStateChange(false);
-      if (mountedRef.current) {
-        setErrorOrigin("startup");
-        setErrorMessage(
-          err instanceof Error
-            ? err.message
-            : "Mikrofon kaydı başlatılamadı. Mikrofon iznini kontrol et.",
-        );
-        setPhase("error");
+
+      setPhase("recording");
+      onRecordingStateChangeRef.current(true);
+    } catch (err) {
+      if (recorderRef.current === recorder) {
+        recorderRef.current = null;
+        unsubscribeRecorderLevelsRef.current?.();
+        unsubscribeRecorderLevelsRef.current = null;
+      }
+      await recorder.dispose().catch(() => undefined);
+      playback.stop();
+      if (!mountedRef.current || startRunIdRef.current !== runId) {
+        return;
+      }
+      onRecordingStateChangeRef.current(false);
+      setErrorOrigin("startup");
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "Mikrofon kaydı başlatılamadı. Mikrofon iznini kontrol et.",
+      );
+      setPhase("error");
+    } finally {
+      if (startRunIdRef.current === runId) {
+        startingRef.current = false;
       }
     }
-  }, [micOptions, onRecordingStateChange]);
+  }, [emitVuLevels, micOptions, resetMuteTracking, resetPeekTracking]);
 
   useEffect(() => {
     if (phase !== "countdown") {
@@ -285,7 +585,9 @@ export function PracticeBooth({
     const interval = window.setInterval(() => {
       const recorder = recorderRef.current;
       if (recorder) {
-        setElapsedSec(recorder.getElapsedSec());
+        const nextElapsed = recorder.getElapsedSec();
+        elapsedSecRef.current = nextElapsed;
+        setElapsedSec(nextElapsed);
       }
     }, 100);
 
@@ -293,20 +595,30 @@ export function PracticeBooth({
   }, [phase]);
 
   const handleStopAndSave = useCallback(async () => {
-    if (phase !== "recording" || isStoppingRef.current) {
+    if (
+      phaseRef.current !== "recording" ||
+      isStoppingRef.current ||
+      isTransitioningRef.current
+    ) {
       return;
     }
 
     isStoppingRef.current = true;
+    flushActivePeekWindow();
     setPhase("saving");
+    onRecordingStateChangeRef.current(true);
 
     try {
       const playback = playbackRef.current;
       const recorder = recorderRef.current;
 
+      resetMuteTracking();
+
       playback?.stop();
+      unsubscribeRecorderLevelsRef.current?.();
+      unsubscribeRecorderLevelsRef.current = null;
+      emitVuLevels({ rms: 0, peak: 0, clipped: false });
       const recorded = recorder ? await recorder.stop() : null;
-      onRecordingStateChange(false);
 
       if (recorded) {
         onRecordingDiagnostics?.({
@@ -329,14 +641,24 @@ export function PracticeBooth({
         );
       }
 
-      const cleanWavBytes = encodeMonoWav(recorded.samples, recorded.sampleRate);
-      const cleanWavBase64 = uint8ToBase64(cleanWavBytes);
+      const initialSyncOffsetMs =
+        typeof recorded.recommendedSyncOffsetMs === "number" &&
+        Number.isFinite(recorded.recommendedSyncOffsetMs)
+          ? Math.round(recorded.recommendedSyncOffsetMs)
+          : 0;
 
       const originalBuffer = playback?.getBuffer() ?? null;
       const originalMono = originalBuffer ? audioBufferToMono(originalBuffer) : new Float32Array(0);
       const originalSampleRate = originalBuffer ? originalBuffer.sampleRate : recorded.sampleRate;
 
-      const mixResult = mixTracksOffline(
+      saveAbortRef.current?.abort();
+      const saveController = new AbortController();
+      saveAbortRef.current = saveController;
+
+      const cleanWavResult = await encodeMonoWavAsync(recorded.samples, recorded.sampleRate, {
+        signal: saveController.signal,
+      });
+      const mixResult = await mixAndEncodeWavAsync(
         originalMono,
         originalSampleRate,
         recorded.samples,
@@ -344,101 +666,295 @@ export function PracticeBooth({
         {
           originalGain: defaultOriginalGain,
           translationGain: defaultTranslationGain,
-          syncOffsetMs: 0,
+          syncOffsetMs: initialSyncOffsetMs,
           normalize: true,
           stereoSplit: false,
         },
+        { signal: saveController.signal },
       );
+
+      if (saveAbortRef.current === saveController) {
+        saveAbortRef.current = null;
+      }
+
+      if (!mountedRef.current || saveController.signal.aborted) {
+        isStoppingRef.current = false;
+        return;
+      }
 
       const resolvedTitle =
         sourceTitle.trim().length > 0 ? sourceTitle.trim() : generateFallbackTitle(sourceText);
 
-      const saved = await saveSession({
+      const payload: SaveSessionPayload & {
+        peekStats?: BoothPeekStats;
+        voice?: string;
+        chunks?: TextChunkMeta[];
+      } = {
         sourceTitle: resolvedTitle,
         sourceText,
         language,
         speed,
-        tone: toneLabel,
+        tone:
+          isExternalAudio || ttsResult.engineUsed.trim().toLowerCase() === "edge"
+            ? ""
+            : toneLabel,
         engineUsed: ttsResult.engineUsed,
         ttsAudioPath: ttsResult.audioPath,
-        cleanWavBase64,
+        cleanWavBase64: cleanWavResult.wavBase64,
         mixWavBase64: mixResult.wavBase64,
         originalGain: defaultOriginalGain,
         translationGain: defaultTranslationGain,
-        syncOffsetMs: 0,
+        syncOffsetMs: initialSyncOffsetMs,
         normalize: true,
         stereoSplit: false,
         durationSec: Math.max(recorded.durationSec, mixResult.durationSec),
-      });
+        peekStats: {
+          peekCount: peekCountRef.current,
+          totalPeekDurationSec: Number(accumulatedPeekSecRef.current.toFixed(2)),
+          lastPeekAtSec: lastPeekAtSecRef.current,
+        },
+        ...(voice ? { voice } : {}),
+        ...(ttsResult.chunks.length > 0 ? { chunks: ttsResult.chunks } : {}),
+      };
+
+      pendingSavePayloadRef.current = payload;
+      setHasPendingSaveRetry(true);
+
+      if (!mountedRef.current) {
+        isStoppingRef.current = false;
+        return;
+      }
+
+      const saved = await saveSession(payload);
+      pendingSavePayloadRef.current = null;
+      setHasPendingSaveRetry(false);
 
       await playback?.dispose().catch(() => undefined);
       playbackRef.current = null;
       recorderRef.current = null;
+      onRecordingStateChangeRef.current(false);
 
       if (mountedRef.current) {
         onSessionSaved(saved);
       }
     } catch (err) {
       isStoppingRef.current = false;
-      onRecordingStateChange(false);
+      onRecordingStateChangeRef.current(false);
+      if (
+        (err instanceof Error && err.name === "AbortError") ||
+        !mountedRef.current
+      ) {
+        return;
+      }
+      setErrorOrigin("saving");
+      setErrorMessage(err instanceof Error ? err.message : "Oturum kaydedilemedi.");
+      setPhase("error");
+    }
+  }, [
+    defaultOriginalGain,
+    defaultTranslationGain,
+    emitVuLevels,
+    flushActivePeekWindow,
+    isExternalAudio,
+    language,
+    onRecordingDiagnostics,
+    onSessionSaved,
+    resetMuteTracking,
+    sourceText,
+    sourceTitle,
+    speed,
+    toneLabel,
+    ttsResult.audioPath,
+    ttsResult.chunks,
+    ttsResult.engineUsed,
+    voice,
+  ]);
+
+  const handleRetrySave = useCallback(async () => {
+    const payload = pendingSavePayloadRef.current;
+    if (!payload || isStoppingRef.current || isTransitioningRef.current) {
+      return;
+    }
+
+    isStoppingRef.current = true;
+    setErrorMessage(null);
+    setPhase("saving");
+    onRecordingStateChangeRef.current(true);
+
+    try {
+      const saved = await saveSession(payload);
+      pendingSavePayloadRef.current = null;
+      setHasPendingSaveRetry(false);
+
+      await playbackRef.current?.dispose().catch(() => undefined);
+      playbackRef.current = null;
+      recorderRef.current = null;
+      onRecordingStateChangeRef.current(false);
+
+      if (mountedRef.current) {
+        onSessionSaved(saved);
+      }
+    } catch (err) {
+      isStoppingRef.current = false;
+      onRecordingStateChangeRef.current(false);
       if (mountedRef.current) {
         setErrorOrigin("saving");
         setErrorMessage(err instanceof Error ? err.message : "Oturum kaydedilemedi.");
         setPhase("error");
       }
     }
-  }, [
-    defaultOriginalGain,
-    defaultTranslationGain,
-    language,
-    onRecordingDiagnostics,
-    onRecordingStateChange,
-    onSessionSaved,
-    phase,
-    sourceText,
-    sourceTitle,
-    speed,
-    toneLabel,
-    ttsResult.audioPath,
-    ttsResult.engineUsed,
-  ]);
+  }, [onSessionSaved]);
 
   useEffect(() => {
+    if (confirmAction !== null) {
+      confirmOriginRef.current = confirmAction;
+      cancelConfirmBtnRef.current?.focus();
+    }
+  }, [confirmAction]);
+
+  const dismissConfirmAction = useCallback(() => {
+    const origin = confirmOriginRef.current;
+    confirmOriginRef.current = null;
+    setConfirmAction(null);
+    if (origin === "exit") {
+      exitConfirmBtnRef.current?.focus();
+    } else if (origin === "restart") {
+      restartConfirmBtnRef.current?.focus();
+    }
+  }, []);
+
+  const handleCancelBooth = useCallback(async () => {
+    if (isTransitioningRef.current || isStoppingRef.current) {
+      return;
+    }
+    isTransitioningRef.current = true;
+    confirmOriginRef.current = null;
+    setConfirmAction(null);
+    try {
+      flushActivePeekWindow();
+      await cleanupAudio();
+      onRecordingStateChangeRef.current(false);
+      onBackToSetup();
+    } finally {
+      isTransitioningRef.current = false;
+    }
+  }, [cleanupAudio, flushActivePeekWindow, onBackToSetup]);
+
+  useEffect(() => {
+    const isEditableElement = (target: EventTarget | null): boolean => {
+      const el = target as HTMLElement | null;
+      const tagName = el?.tagName ?? "";
+      if (tagName === "INPUT") {
+        const inputType = (el as HTMLInputElement).type?.toLowerCase() ?? "";
+        if (
+          inputType === "range" ||
+          inputType === "button" ||
+          inputType === "checkbox" ||
+          inputType === "radio"
+        ) {
+          return false;
+        }
+        return true;
+      }
+      return (
+        tagName === "TEXTAREA" ||
+        tagName === "SELECT" ||
+        Boolean(el?.isContentEditable)
+      );
+    };
+
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
+
       if (isModalOpen) {
         return;
       }
 
-      const target = event.target as HTMLElement | null;
-      const tagName = target?.tagName ?? "";
-      const isEditable =
-        tagName === "INPUT" ||
-        tagName === "TEXTAREA" ||
-        tagName === "SELECT" ||
-        Boolean(target?.isContentEditable);
-
-      if (isEditable || event.ctrlKey || event.metaKey || event.altKey) {
+      if (isEditableElement(event.target) || event.ctrlKey || event.metaKey || event.altKey) {
         return;
       }
 
+      const tagName = (event.target as HTMLElement | null)?.tagName ?? "";
+
       if ((event.key === "t" || event.key === "T") && phase === "recording") {
+        if (!examLocked && paragraphs.length > 0) {
+          event.preventDefault();
+          handleToggleTextVisibility();
+        }
+      } else if ((event.key === "m" || event.key === "M") && phase === "recording") {
         event.preventDefault();
-        setIsTextVisible((prev) => !prev);
+        if (event.repeat) {
+          return;
+        }
+        if (!isMicMutedRef.current) {
+          muteKeyPressedAtMsRef.current = performance.now();
+          setRecorderMuteState(true);
+        } else {
+          muteKeyPressedAtMsRef.current = null;
+          setRecorderMuteState(false);
+        }
       } else if (event.code === "Space" && phase === "recording" && speechEnded && tagName !== "BUTTON") {
         event.preventDefault();
         void handleStopAndSave();
       } else if (event.key === "Escape" && phase === "recording" && confirmAction !== null) {
         event.preventDefault();
-        setConfirmAction(null);
-      } else if (event.key === "Escape" && (phase === "countdown" || phase === "error")) {
+        dismissConfirmAction();
+      } else if (
+        event.key === "Escape" &&
+        (phase === "countdown" ||
+          (phase === "error" && !(errorOrigin === "saving" && hasPendingSaveRetry)))
+      ) {
         event.preventDefault();
-        void cleanupAudio().then(() => onBackToSetup());
+        void handleCancelBooth();
+      }
+    };
+
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.key !== "m" && event.key !== "M") {
+        return;
+      }
+      if (phase !== "recording" || muteKeyPressedAtMsRef.current === null) {
+        return;
+      }
+      const heldDurationMs = performance.now() - muteKeyPressedAtMsRef.current;
+      muteKeyPressedAtMsRef.current = null;
+      if (heldDurationMs >= PUSH_TO_MUTE_HOLD_MS && isMicMutedRef.current) {
+        setRecorderMuteState(false);
+      }
+    };
+
+    const handleWindowBlur = () => {
+      if (muteKeyPressedAtMsRef.current !== null && isMicMutedRef.current) {
+        muteKeyPressedAtMsRef.current = null;
+        setRecorderMuteState(false);
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [cleanupAudio, confirmAction, handleStopAndSave, isModalOpen, onBackToSetup, phase, speechEnded]);
+    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleWindowBlur);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", handleWindowBlur);
+    };
+  }, [
+    confirmAction,
+    dismissConfirmAction,
+    errorOrigin,
+    examLocked,
+    handleCancelBooth,
+    handleStopAndSave,
+    handleToggleTextVisibility,
+    hasPendingSaveRetry,
+    isModalOpen,
+    paragraphs.length,
+    phase,
+    setRecorderMuteState,
+    speechEnded,
+  ]);
 
   const handleSpeakerVolumeChange = (nextVolume: number) => {
     const clamped = Math.max(0, Math.min(1, nextVolume));
@@ -447,74 +963,113 @@ export function PracticeBooth({
     playbackRef.current?.setVolume(clamped);
   };
 
-  const handleCancelBooth = async () => {
-    setConfirmAction(null);
-    await cleanupAudio();
-    onBackToSetup();
-  };
-
   const handleRestartBooth = async () => {
-    const playback = playbackRef.current;
-    const recorder = recorderRef.current;
-    recorderRef.current = null;
-
-    startingRef.current = false;
-    isStoppingRef.current = false;
-    setConfirmAction(null);
-
-    playback?.stop();
-    if (recorder && recorder.isRecording()) {
-      await recorder.stop().catch(() => undefined);
-    }
-    onRecordingStateChange(false);
-
-    if (!mountedRef.current) {
+    if (isTransitioningRef.current || isStoppingRef.current) {
       return;
     }
+    isTransitioningRef.current = true;
+    confirmOriginRef.current = null;
+    try {
+      const playback = playbackRef.current;
+      const recorder = recorderRef.current;
+      recorderRef.current = null;
+      unsubscribeRecorderLevelsRef.current?.();
+      unsubscribeRecorderLevelsRef.current = null;
 
-    setErrorMessage(null);
-    setElapsedSec(0);
-    setSpeechCurrentSec(0);
-    setSpeechEnded(false);
-    setVu({ rms: 0, peak: 0, clipping: false });
+      startRunIdRef.current += 1;
+      startingRef.current = false;
+      isStoppingRef.current = false;
+      lastCommittedSecRef.current = -1;
+      pendingSavePayloadRef.current = null;
+      setHasPendingSaveRetry(false);
+      setConfirmAction(null);
+      resetMuteTracking();
+      resetPeekTracking();
 
-    if (playback && playback.getBuffer()) {
-      playback.setVolume(speakerVolumeRef.current);
+      const nextVisible = !initialHideText && !examLockedRef.current && !blindMode && paragraphs.length > 0;
+      isTextVisibleRef.current = nextVisible;
+      setIsTextVisible(nextVisible);
+
+      playback?.stop();
+      if (recorder) {
+        await recorder.dispose().catch(() => undefined);
+      }
+
+      if (!mountedRef.current) {
+        isStoppingRef.current = false;
+        return;
+      }
+
+      setErrorMessage(null);
+      setDeviceLostWarning(null);
+      elapsedSecRef.current = 0;
+      setElapsedSec(0);
+      setSpeechCurrentSec(0);
+      setSpeechEnded(false);
+      emitVuLevels({ rms: 0, peak: 0, clipped: false });
+
+      if (playback && playback.getBuffer()) {
+        playback.setVolume(speakerVolumeRef.current);
+        onRecordingStateChangeRef.current(true);
+        setCountdown(3);
+        setPhase("countdown");
+        return;
+      }
+
+      await cleanupAudio();
+      if (!mountedRef.current) {
+        isStoppingRef.current = false;
+        return;
+      }
+      onRecordingStateChangeRef.current(true);
       setCountdown(3);
-      setPhase("countdown");
-      return;
+      setPhase("decoding");
+      setRetryNonce((prev) => prev + 1);
+    } finally {
+      isTransitioningRef.current = false;
     }
-
-    await cleanupAudio();
-    if (!mountedRef.current) {
-      return;
-    }
-    setCountdown(3);
-    setPhase("decoding");
-    setRetryNonce((prev) => prev + 1);
   };
 
   const handleRetryBooth = async () => {
-    startingRef.current = false;
-    isStoppingRef.current = false;
-    await cleanupAudio();
-    if (!mountedRef.current) {
+    if (isTransitioningRef.current || isStoppingRef.current) {
       return;
     }
-    setErrorMessage(null);
-    setElapsedSec(0);
-    setSpeechCurrentSec(0);
-    setSpeechEnded(false);
-    setConfirmAction(null);
-    setVu({ rms: 0, peak: 0, clipping: false });
-    setCountdown(3);
-    setPhase("decoding");
-    setRetryNonce((prev) => prev + 1);
+    isTransitioningRef.current = true;
+    confirmOriginRef.current = null;
+    try {
+      startingRef.current = false;
+      isStoppingRef.current = false;
+      lastCommittedSecRef.current = -1;
+      resetMuteTracking();
+      resetPeekTracking();
+      const nextVisible = !initialHideText && !examLockedRef.current && !blindMode && paragraphs.length > 0;
+      isTextVisibleRef.current = nextVisible;
+      setIsTextVisible(nextVisible);
+      await cleanupAudio();
+      if (!mountedRef.current) {
+        isStoppingRef.current = false;
+        return;
+      }
+      setErrorMessage(null);
+      setDeviceLostWarning(null);
+      elapsedSecRef.current = 0;
+      setElapsedSec(0);
+      setSpeechCurrentSec(0);
+      setSpeechEnded(false);
+      setConfirmAction(null);
+      emitVuLevels({ rms: 0, peak: 0, clipped: false });
+      onRecordingStateChangeRef.current(true);
+      setCountdown(3);
+      setPhase("decoding");
+      setRetryNonce((prev) => prev + 1);
+    } finally {
+      isTransitioningRef.current = false;
+    }
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="mx-auto flex w-full max-w-5xl flex-col gap-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-3">
           {phase !== "recording" && phase !== "saving" && (
             <button
@@ -528,14 +1083,18 @@ export function PracticeBooth({
           )}
           <div>
             <h2 className="text-lg font-semibold tracking-tight text-ink-primary">
-              {sourceTitle.trim() || "Simultane Kabin Oturumu"}
+              {sourceTitle.trim() || "Simültane Kabin Oturumu"}
             </h2>
             <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-xs text-ink-muted">
               <span>{language === "tr-en" ? "TR → EN" : "EN → TR"}</span>
-              <span>·</span>
-              <span className="tabular-nums">
-                {speedPreset.label} ({speedPreset.wpmLabel})
-              </span>
+              {!isExternalAudio && (
+                <>
+                  <span>·</span>
+                  <span className="tabular-nums">
+                    {speedPreset.label} ({formatWpmTr(speedPreset.wpmLabel)})
+                  </span>
+                </>
+              )}
               <span>·</span>
               <span>{formatEngineLabel(ttsResult.engineUsed)}</span>
             </div>
@@ -543,6 +1102,31 @@ export function PracticeBooth({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {(phase === "recording" || phase === "countdown") && paragraphs.length > 0 && (
+            <button
+              type="button"
+              onClick={handleToggleExamLock}
+              aria-pressed={examLocked}
+              className={`studio-btn inline-flex items-center gap-1.5 rounded-[10px] border px-3 py-1.5 text-xs font-medium ${
+                examLocked
+                  ? "border-studio-crimson-border bg-studio-crimson-soft text-studio-crimson"
+                  : "border-line-default bg-surface-card text-ink-secondary hover:border-line-strong hover:text-ink-primary"
+              }`}
+            >
+              {examLocked ? (
+                <>
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  Sınav Kilidi Aktif
+                </>
+              ) : (
+                <>
+                  <LockOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                  Sınav Modu — Metni Kilitle
+                </>
+              )}
+            </button>
+          )}
+
           {(phase === "recording" || phase === "countdown") && (
             <div className="inline-flex items-center gap-2 rounded-[10px] border border-line-default bg-surface-card px-3 py-1.5">
               {speakerVolume === 0 ? (
@@ -577,12 +1161,24 @@ export function PracticeBooth({
               </span>
             </div>
           )}
+
           {phase === "recording" && (
-            <span className="inline-flex items-center gap-2 rounded-[10px] border border-studio-crimson-border bg-studio-crimson-soft px-3 py-1.5 font-mono text-xs font-semibold text-ink-primary">
-              <span className="rec-dot-pulse h-2 w-2 rounded-full bg-studio-crimson" />
-              KAYIT · CANLI KABİN
+            <span
+              className={`inline-flex items-center gap-2 rounded-[10px] border px-3 py-1.5 font-mono text-xs font-semibold ${
+                isMicMuted
+                  ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber"
+                  : "border-studio-crimson-border bg-studio-crimson-soft text-ink-primary"
+              }`}
+            >
+              {isMicMuted ? (
+                <MicOff className="h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
+              ) : (
+                <span className="rec-dot-pulse h-2 w-2 rounded-full bg-studio-crimson" />
+              )}
+              {isMicMuted ? "SESSİZDE (ÖKSÜRÜK)" : "KAYIT · CANLI KABİN"}
             </span>
           )}
+
           {phase === "countdown" && (
             <span className="inline-flex items-center gap-2 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-3 py-1.5 font-mono text-xs font-semibold text-accent-amber">
               <Radio className="h-3.5 w-3.5" aria-hidden="true" />
@@ -592,26 +1188,60 @@ export function PracticeBooth({
         </div>
       </div>
 
+      {fallbackNotice.length > 0 && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-start gap-2.5 rounded-xl border border-accent-amber-border bg-accent-amber-soft px-4 py-2.5 text-xs text-ink-primary"
+        >
+          <AlertTriangle
+            className="mt-0.5 h-4 w-4 shrink-0 text-accent-amber"
+            aria-hidden="true"
+          />
+          <span>{fallbackNotice}</span>
+        </div>
+      )}
+
+      {deviceLostWarning && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-studio-crimson-border bg-studio-crimson-soft px-4 py-2.5 text-xs text-ink-primary"
+        >
+          <AlertTriangle
+            className="mt-0.5 h-4 w-4 shrink-0 text-studio-crimson"
+            aria-hidden="true"
+          />
+          <span>{deviceLostWarning}</span>
+        </div>
+      )}
+
       {phase === "decoding" && (
-        <section className="studio-card flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
+        <section
+          role="status"
+          aria-live="polite"
+          className="studio-card flex flex-col items-center justify-center gap-3 px-6 py-16 text-center"
+        >
           <Loader2 className="h-8 w-8 animate-spin text-accent-amber" aria-hidden="true" />
           <p className="text-sm font-medium text-ink-primary">Konuşma sesi kabine yükleniyor…</p>
         </section>
       )}
 
       {phase === "countdown" && (
-        <section
-          aria-live="assertive"
-          className="studio-card flex flex-col items-center justify-center gap-4 px-6 py-16 text-center"
-        >
+        <section className="studio-card flex flex-col items-center justify-center gap-4 px-6 py-16 text-center">
           <span className="font-mono text-xs uppercase tracking-[0.2em] text-ink-muted">
             Kabin Hazır — Kulaklığını Tak
           </span>
-          <div className="flex h-28 w-28 items-center justify-center rounded-full border-2 border-accent-amber-border bg-accent-amber-soft font-mono text-6xl font-bold tabular-nums text-accent-amber">
-            {Math.max(1, countdown)}
+          <div
+            aria-live="polite"
+            aria-atomic="true"
+            className="flex h-28 w-28 items-center justify-center rounded-full border-2 border-accent-amber-border bg-accent-amber-soft font-mono text-6xl font-bold tabular-nums text-accent-amber"
+          >
+            {countdown > 0 ? countdown : "…"}
           </div>
           <p className="text-sm text-ink-secondary">
-            Mikrofon ve konuşma sesi eşzamanlı olarak başlayacak.
+            {countdown > 0
+              ? "Mikrofon ve konuşma sesi eşzamanlı olarak başlayacak."
+              : "Kabin kaydı başlatılıyor…"}
           </p>
           <button
             type="button"
@@ -630,17 +1260,31 @@ export function PracticeBooth({
           className="studio-card space-y-4 border-studio-crimson-border p-6"
         >
           <p className="text-sm font-semibold text-studio-crimson">
-            {errorOrigin === "saving" ? "Kayıt kaydedilemedi" : "Kabin oturumu başlatılamadı"}
+            {errorOrigin === "saving" ? "Oturum kaydedilemedi" : "Kabin oturumu başlatılamadı"}
           </p>
           <p className="text-sm text-ink-secondary">{errorMessage}</p>
           <div className="flex flex-wrap items-center gap-2.5">
+            {errorOrigin === "saving" && hasPendingSaveRetry && (
+              <button
+                type="button"
+                onClick={() => void handleRetrySave()}
+                className="studio-btn inline-flex items-center gap-2 rounded-[10px] bg-accent-amber px-4 py-2 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                Kaydetmeyi Tekrar Dene
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void handleRetryBooth()}
-              className="studio-btn inline-flex items-center gap-2 rounded-[10px] bg-accent-amber px-4 py-2 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
+              className={`studio-btn inline-flex items-center gap-2 rounded-[10px] px-4 py-2 text-xs font-semibold ${
+                errorOrigin === "saving" && hasPendingSaveRetry
+                  ? "border border-line-default bg-surface-raised text-ink-primary hover:border-line-strong"
+                  : "bg-accent-amber text-ink-on-accent hover:bg-accent-amber-hover"
+              }`}
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              Tekrar Dene
+              {errorOrigin === "saving" && hasPendingSaveRetry ? "Baştan Dene" : "Tekrar Dene"}
             </button>
             <button
               type="button"
@@ -648,14 +1292,20 @@ export function PracticeBooth({
               className="studio-btn inline-flex items-center gap-2 rounded-[10px] border border-line-default bg-surface-raised px-4 py-2 text-xs font-medium text-ink-primary hover:border-line-strong"
             >
               Hazırlığa Dön
-              <kbd className="studio-kbd">Esc</kbd>
+              {!(errorOrigin === "saving" && hasPendingSaveRetry) && (
+                <kbd className="studio-kbd">Esc</kbd>
+              )}
             </button>
           </div>
         </section>
       )}
 
       {phase === "saving" && (
-        <section className="studio-card flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
+        <section
+          role="status"
+          aria-live="polite"
+          className="studio-card flex flex-col items-center justify-center gap-3 px-6 py-16 text-center"
+        >
           <Loader2 className="h-8 w-8 animate-spin text-studio-emerald" aria-hidden="true" />
           <p className="text-base font-semibold text-ink-primary">
             Çeviri kaydı ve varsayılan miks hazırlanıyor…
@@ -689,16 +1339,35 @@ export function PracticeBooth({
             </div>
           )}
 
-          <section className="studio-card space-y-5 p-6">
-            <div className="flex flex-wrap items-center justify-between gap-6">
-              <div className="flex items-center gap-4">
-                <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-studio-crimson-border bg-studio-crimson-soft">
-                  <span className="rec-dot-pulse h-3.5 w-3.5 rounded-full bg-studio-crimson" />
+          <section className="studio-card space-y-3.5 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3.5">
+                <div
+                  className={`flex h-11 w-11 items-center justify-center rounded-xl border ${
+                    isMicMuted
+                      ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber"
+                      : "border-studio-crimson-border bg-studio-crimson-soft text-studio-crimson"
+                  }`}
+                >
+                  {isMicMuted ? (
+                    <MicOff className="h-5 w-5" aria-hidden="true" />
+                  ) : (
+                    <Mic className="h-5 w-5" aria-hidden="true" />
+                  )}
                 </div>
                 <div>
-                  <span className="block text-xs font-medium uppercase tracking-wider text-ink-muted">
-                    Kayıt Süresi
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-medium uppercase tracking-wider text-ink-muted">
+                      Kayıt Süresi
+                    </span>
+                    {paragraphs.length > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded bg-surface-input px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-muted">
+                        <Eye className="h-2.5 w-2.5" aria-hidden="true" />
+                        Göz atma: {peekCount}
+                        {peekCount > 0 && peekDurationSec > 0 ? ` (${peekDurationSec} sn)` : ""}
+                      </span>
+                    )}
+                  </div>
                   <span className="font-mono text-3xl font-semibold tabular-nums text-ink-primary">
                     {formatClock(elapsedSec)}
                   </span>
@@ -707,76 +1376,63 @@ export function PracticeBooth({
 
               <div className="flex flex-col items-end gap-2">
                 <div className="flex flex-wrap items-center justify-end gap-2">
-                  {confirmAction === "restart" ? (
-                    <div
-                      role="group"
-                      aria-label="Baştan alma onayı"
-                      className="inline-flex flex-wrap items-center gap-2 rounded-[10px] border border-accent-amber-border bg-accent-amber-soft px-3 py-2 text-xs"
-                    >
-                      <span className="font-medium text-ink-primary">Kaydetmeden baştan al?</span>
-                      <button
-                        type="button"
-                        onClick={() => void handleRestartBooth()}
-                        className="studio-btn rounded-lg bg-accent-amber px-2.5 py-1 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
-                      >
-                        Evet, Baştan Al
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmAction(null)}
-                        className="studio-btn rounded-lg border border-line-default bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
-                      >
-                        Vazgeç
-                      </button>
-                    </div>
-                  ) : confirmAction === "exit" ? (
-                    <div
-                      role="group"
-                      aria-label="Hazırlığa dönme onayı"
-                      className="inline-flex flex-wrap items-center gap-2 rounded-[10px] border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs"
-                    >
-                      <span className="font-medium text-ink-primary">Kaydetmeden çık?</span>
-                      <button
-                        type="button"
-                        onClick={() => void handleCancelBooth()}
-                        className="studio-btn rounded-lg border border-studio-crimson-border bg-studio-crimson-fill px-2.5 py-1 text-xs font-semibold text-ink-primary hover:bg-studio-crimson-fill-hover"
-                      >
-                        Evet, Çık
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmAction(null)}
-                        className="studio-btn rounded-lg border border-line-default bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
-                      >
-                        Vazgeç
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmAction("exit")}
-                        className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-default bg-surface-raised px-3 py-2.5 text-xs font-medium text-ink-secondary hover:border-line-strong hover:text-ink-primary"
-                      >
-                        <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                        Hazırlığa Dön
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmAction("restart")}
-                        className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-default bg-surface-raised px-3 py-2.5 text-xs font-medium text-ink-secondary hover:border-line-strong hover:text-ink-primary"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                        Baştan Al
-                      </button>
-                    </>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setRecorderMuteState(!isMicMuted)}
+                    aria-pressed={isMicMuted}
+                    title="Basılı tutarak veya tek basışla öksürük susturması (M)"
+                    className={`studio-btn inline-flex items-center gap-2 rounded-[10px] border px-3.5 py-2.5 text-xs font-semibold ${
+                      isMicMuted
+                        ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber hover:bg-accent-amber-soft-hover"
+                        : "border-line-default bg-surface-raised text-ink-primary hover:border-line-strong"
+                    }`}
+                  >
+                    {isMicMuted ? (
+                      <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Mic className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
+                    )}
+                    <span>{isMicMuted ? "Sessizde (Öksürük)" : "Öksürük Sustur"}</span>
+                    <kbd className="studio-kbd">M</kbd>
+                  </button>
+
+                  <button
+                    ref={exitConfirmBtnRef}
+                    type="button"
+                    onClick={() => setConfirmAction(confirmAction === "exit" ? null : "exit")}
+                    aria-expanded={confirmAction === "exit"}
+                    aria-controls={confirmBannerId}
+                    className={`studio-btn inline-flex items-center gap-1.5 rounded-[10px] border px-3 py-2.5 text-xs font-medium ${
+                      confirmAction === "exit"
+                        ? "border-studio-crimson-border bg-studio-crimson-soft text-studio-crimson"
+                        : "border-line-default bg-surface-raised text-ink-secondary hover:border-line-strong hover:text-ink-primary"
+                    }`}
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                    Hazırlığa Dön
+                  </button>
+
+                  <button
+                    ref={restartConfirmBtnRef}
+                    type="button"
+                    onClick={() => setConfirmAction(confirmAction === "restart" ? null : "restart")}
+                    aria-expanded={confirmAction === "restart"}
+                    aria-controls={confirmBannerId}
+                    className={`studio-btn inline-flex items-center gap-1.5 rounded-[10px] border px-3 py-2.5 text-xs font-medium ${
+                      confirmAction === "restart"
+                        ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber"
+                        : "border-line-default bg-surface-raised text-ink-secondary hover:border-line-strong hover:text-ink-primary"
+                    }`}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    Baştan Al
+                  </button>
 
                   <button
                     type="button"
                     onClick={() => void handleStopAndSave()}
                     title={!speechEnded ? "Space kısayolu konuşma bitince etkinleşir" : undefined}
-                    className={`studio-btn inline-flex items-center gap-2.5 rounded-[10px] px-5 py-3 text-sm font-semibold ${
+                    className={`studio-btn inline-flex shrink-0 items-center gap-2.5 rounded-[10px] px-5 py-3 text-sm font-semibold ${
                       speechEnded
                         ? "bg-accent-amber text-ink-on-accent hover:bg-accent-amber-hover"
                         : "bg-studio-crimson-fill text-ink-primary hover:bg-studio-crimson-fill-hover"
@@ -790,13 +1446,63 @@ export function PracticeBooth({
 
                 {!speechEnded && (
                   <span className="text-[11px] text-ink-muted">
-                    <kbd className="studio-kbd mr-1">Space</kbd> kısayolu konuşma bitince etkinleşir
+                    <kbd className="studio-kbd mr-1">M</kbd> öksürük sustur (basılı tut veya tıkla) ·{" "}
+                    <kbd className="studio-kbd mx-1">Space</kbd> konuşma bitince etkinleşir
                   </span>
                 )}
               </div>
             </div>
 
-            <div className="space-y-2 border-t border-line-subtle pt-4">
+            {confirmAction !== null && (
+              <div
+                id={confirmBannerId}
+                role="group"
+                aria-label={
+                  confirmAction === "restart" ? "Baştan alma onayı" : "Hazırlığa dönme onayı"
+                }
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs ${
+                  confirmAction === "restart"
+                    ? "border-accent-amber-border bg-accent-amber-soft"
+                    : "border-studio-crimson-border bg-studio-crimson-soft"
+                }`}
+              >
+                <span className="font-medium text-ink-primary">
+                  {confirmAction === "restart"
+                    ? "Mevcut kayıt kaydedilmeden oturum baştan başlatılacak. Devam edilsin mi?"
+                    : "Mevcut kayıt kaydedilmeden hazırlık ekranına dönülecek. Devam edilsin mi?"}
+                </span>
+                <div className="flex items-center gap-2">
+                  {confirmAction === "restart" ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleRestartBooth()}
+                      className="studio-btn rounded-lg bg-accent-amber px-3 py-1.5 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
+                    >
+                      Evet, Baştan Al
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleCancelBooth()}
+                      className="studio-btn rounded-lg border border-studio-crimson-border bg-studio-crimson-fill px-3 py-1.5 text-xs font-semibold text-ink-primary hover:bg-studio-crimson-fill-hover"
+                    >
+                      Evet, Çık
+                    </button>
+                  )}
+                  <button
+                    ref={cancelConfirmBtnRef}
+                    type="button"
+                    onClick={dismissConfirmAction}
+                    className="studio-btn rounded-lg border border-line-default bg-surface-card px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+                  >
+                    Vazgeç
+                    <kbd className="studio-kbd ml-1.5">Esc</kbd>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1.5 border-t border-line-subtle pt-3">
               <div className="flex items-center justify-between text-xs">
                 <span className="inline-flex items-center gap-1.5 font-medium text-ink-secondary">
                   <Volume2 className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
@@ -808,7 +1514,14 @@ export function PracticeBooth({
                     : `${formatClock(speechCurrentSec)} / ${formatClock(speechDurationSec)}`}
                 </span>
               </div>
-              <div className="h-2.5 w-full overflow-hidden rounded-full bg-surface-input">
+              <div
+                role="progressbar"
+                aria-label="Orijinal konuşma ilerlemesi"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round((speechEnded ? 1 : progressRatio) * 100)}
+                className="h-2 w-full overflow-hidden rounded-full bg-surface-input"
+              >
                 <div
                   className="booth-progress-fill h-full rounded-full"
                   style={{
@@ -821,26 +1534,34 @@ export function PracticeBooth({
               </div>
             </div>
 
-            <div className="border-t border-line-subtle pt-4">
+            <div className="border-t border-line-subtle pt-3">
               <VuMeter
-                rms={vu.rms}
-                peak={vu.peak}
-                clipping={vu.clipping}
-                label="Kabin Mikrofon Girişi"
-                isActive
+                subscribeLevels={subscribeVuLevels}
+                label={isMicMuted ? "Kabin Mikrofon Girişi — Sessizde (Öksürük)" : "Kabin Mikrofon Girişi"}
+                isActive={!isMicMuted}
+                compact
               />
             </div>
           </section>
 
           <HiddenTextPanel
             paragraphs={paragraphs}
-            activeParagraphIndex={activeParagraphIndex}
             isVisible={isTextVisible}
             isPlaying={!speechEnded}
-            onToggle={() => setIsTextVisible((prev) => !prev)}
+            onToggle={handleToggleTextVisibility}
             currentSec={speechCurrentSec}
             durationSec={speechDurationSec}
             chunks={ttsResult.chunks}
+            sourceTitle={sourceTitle}
+            sourceText={sourceText}
+            examLocked={examLocked}
+            blindMode={blindMode}
+            peekCount={peekCount}
+            peekDurationSec={peekDurationSec}
+            boothNotes={boothNotes}
+            onBoothNotesChange={onBoothNotesChange}
+            glossaryItems={glossaryItems}
+            onGlossaryChange={onGlossaryChange}
           />
         </>
       )}

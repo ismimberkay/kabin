@@ -13,10 +13,10 @@ export interface SpeedPreset {
 }
 
 export const SPEED_PRESETS: readonly SpeedPreset[] = [
-  { id: "beginner", label: "Başlangıç", wpmLabel: "~100 WPM", targetWpm: 100, playbackRate: 0.88 },
-  { id: "intermediate", label: "Orta", wpmLabel: "~120 WPM", targetWpm: 120, playbackRate: 1.0 },
-  { id: "conversational", label: "Gündelik", wpmLabel: "~145 WPM", targetWpm: 145, playbackRate: 1.08 },
-  { id: "fast", label: "Hızlı Konuşmacı", wpmLabel: "~170 WPM", targetWpm: 170, playbackRate: 1.18 },
+  { id: "beginner", label: "Başlangıç", wpmLabel: "~100 kelime/dk", targetWpm: 100, playbackRate: 0.88 },
+  { id: "intermediate", label: "Orta", wpmLabel: "~120 kelime/dk", targetWpm: 120, playbackRate: 1.0 },
+  { id: "conversational", label: "Gündelik", wpmLabel: "~145 kelime/dk", targetWpm: 145, playbackRate: 1.08 },
+  { id: "fast", label: "Hızlı Konuşmacı", wpmLabel: "~170 kelime/dk", targetWpm: 170, playbackRate: 1.18 },
 ] as const;
 
 export interface TonePreset {
@@ -66,7 +66,11 @@ export const TONE_PRESETS: readonly TonePreset[] = [
 ] as const;
 
 export interface SampleSpeech {
+  id?: string;
   title: string;
+  category?: string;
+  estimatedMinutes?: number;
+  durationLabel?: string;
   language: LanguageDirection;
   speed: SpeedLevel;
   tonePresetId: string;
@@ -96,6 +100,95 @@ export const SAMPLE_SPEECH_TR: SampleSpeech = {
     "Bu nedenle emisyon azaltım taahhütlerimizi yerel belediyeler, sanayi çalışanları ve genç araştırmacılar için somut destek mekanizmalarıyla birleştirmek zorundayız. Yenilenebilir enerjiye geçiş yalnızca çevresel bir hedef değildir; ekonomik istikrarı koruyan, istihdamı güçlendiren ve gelecek kuşaklara yaşanabilir bir dünya bırakmayı amaçlayan ortak bir uzlaşıdır.",
   ].join("\n\n"),
 };
+
+export const SAMPLE_SPEECHES: readonly SampleSpeech[] = [
+  {
+    id: "eu-industrial-policy-en-tr",
+    title: "AB Sanayi Politikası ve Dijital Egemenlik",
+    category: "AB Politikaları",
+    estimatedMinutes: 4,
+    durationLabel: "~4 dk",
+    language: "en-tr",
+    speed: "intermediate",
+    tonePresetId: "diplomatic",
+    text: [
+      "Madam President, Commissioner, honorable members of the European Parliament. We convene this afternoon to examine the mid-term review of the European Industrial Competitiveness Framework, a package mobilizing 42.5 billion euros across twenty-seven member states between 2026 and 2030. When this chamber endorsed the original strategy three years ago, industrial electricity prices across the Union stood nearly 68 percent above those of our main transatlantic competitors. Although wholesale markets have stabilized since the winter of 2023, energy-intensive sectors such as steel, chemicals, and glass still report operating costs 34 percent higher than their ten-year historical average.",
+      "Let us look candidly at the numbers published last quarter by Eurostat and the European Investment Bank. Industrial output in the euro area contracted by 1.8 percent year-on-year, while capital expenditure in strategic clean-technology manufacturing grew by only 6.4 percent—less than half the pace required to meet our 2030 domestic capacity benchmark of 40 percent. Meanwhile, small and medium-sized enterprises, which account for 99.8 percent of European businesses and employ roughly 85 million citizens, cite regulatory fragmentation and permitting delays averaging nineteen months as the single greatest obstacle to expansion.",
+      "If Europe wishes to safeguard both its single market and its social model, we must move beyond fragmented national subsidies. Between 2022 and 2025, temporary state-aid approvals exceeded 730 billion euros, yet nearly 76 percent of that total was concentrated in just three member states. Such asymmetry risks distorting competition within our own borders and weakening economic cohesion across southern and eastern regions. A genuinely European Sovereignty Facility, backed by joint procurement and streamlined forty-five-day fast-track permitting for grid-scale storage and semiconductor fabrication, is therefore indispensable.",
+      "Equally urgent is the digital infrastructure pillar of this report. Today, fewer than 14 percent of European enterprises integrate advanced artificial intelligence models into core logistics or quality control, and the Union relies on external suppliers for more than 80 percent of high-bandwidth cloud services. Under the revised directive before us, 11.2 billion euros will be earmarked for sovereign data centers powered by carbon-free baseload electricity, alongside a targeted vocational retraining grant covering 1.6 million industrial workers over the next four fiscal years.",
+      "Honorable colleagues, competitiveness and decarbonization are not rival agendas; they are mutually reinforcing pillars of strategic autonomy. By cutting administrative duplication by 25 percent, harmonizing cross-border capital markets, and holding every euro of public funding to strict productivity and climate benchmarks, this Parliament can prove that democratic governance delivers tangible prosperity. I urge the house to adopt the committee report without weakening its binding accountability clauses. Thank you, Madam President.",
+    ].join("\n\n"),
+  },
+  {
+    id: "global-economy-defense-en-tr",
+    title: "Küresel Ekonomi ve Savunma Güvenliği Brifingi",
+    category: "Ekonomi & Savunma",
+    estimatedMinutes: 4,
+    durationLabel: "~4 dk",
+    language: "en-tr",
+    speed: "intermediate",
+    tonePresetId: "state-address",
+    text: [
+      "Excellencies, defense ministers, chiefs of staff, and distinguished guests. Thank you for joining this plenary briefing on the intersection of macroeconomic stability, maritime security, and allied defense readiness. Over the past eighteen months, global policymakers have confronted an unmistakable reality: geopolitical risk is no longer an external variable at the margins of economic forecasting; it sits directly at the center of inflation trajectories, sovereign borrowing costs, and industrial supply chains.",
+      "Consider the maritime picture first. Approximately 82 percent of global merchandise trade by volume moves by sea, and nearly 15 percent of international seaborne commerce passes through the Red Sea and Suez corridor. Persistent security disruptions along vital chokepoints forced commercial vessels to reroute around the Cape of Good Hope, extending transit times by ten to fourteen days and lifting spot container freight indices by more than 140 percent during peak quarters. Every week of sustained shipping friction adds measurable upward pressure to European and Mediterranean consumer prices, particularly in pharmaceuticals, precision electronics, and agricultural fertilizers.",
+      "Against this backdrop, alliance members have accelerated multi-year defense modernization programs. Across thirty-two allied nations, collective defense expenditure reached an estimated 2.42 percent of combined gross domestic product this fiscal year, up from 1.78 percent just five years ago. More importantly, the share allocated to major equipment procurement, air-defense integration, and research and development climbed above 31 percent. Yet spending money rapidly is not synonymous with generating deterrence. Ammunition production lines, specialized propulsion alloys, and secure microelectronics still suffer from multi-year backlogs that cannot be resolved through short-term emergency contracts alone.",
+      "We must also address the cyber and space domains with the same operational rigor applied to naval and land forces. Last year alone, national response centers recorded a 58 percent surge in state-aligned intrusions targeting power substations, port cranes, satellite navigation relays, and undersea telecommunications cables—cables that carry more than 95 percent of intercontinental financial transactions. Protecting critical infrastructure requires real-time intelligence sharing between military commands and private grid operators, backed by mandatory twenty-four-hour incident reporting and redundant satellite backup links.",
+      "Finally, fiscal credibility remains the bedrock of long-term national security. With global public debt projected to exceed 96 percent of world GDP by 2028, ministries of finance and ministries of defense must work hand in hand. Multi-national joint procurement, standardized maintenance depots, and transparent industrial offsets can reduce unit acquisition costs by 18 to 22 percent while strengthening domestic engineering ecosystems. Security and economic resilience are two halves of the same equation; if we neglect either, we jeopardize both. Thank you.",
+    ].join("\n\n"),
+  },
+  {
+    id: "climate-finance-trade-en-tr",
+    title: "İklim Finansmanı ve Uluslararası Ticaret Zirvesi",
+    category: "İklim & Ticaret",
+    estimatedMinutes: 3.5,
+    durationLabel: "~3,5 dk",
+    language: "en-tr",
+    speed: "intermediate",
+    tonePresetId: "academic",
+    text: [
+      "Distinguished delegates, trade negotiators, and climate scientists. We meet at a decisive juncture for the global trading system and the Paris Agreement. Over the past decade, the cost of utility-scale solar photovoltaics has fallen by nearly 85 percent, while lithium-ion battery storage packs have declined by more than 78 percent. In economic terms, clean energy has already won the race on marginal generation cost in over two-thirds of the world's major markets.",
+      "Yet our transition remains dangerously uneven. While global clean-energy investment surpassed 2.1 trillion dollars last year, less than 15 percent of that capital flowed to emerging and developing economies outside East Asia—regions that represent roughly 60 percent of the global population and account for the fastest-growing electricity demand through 2040. High sovereign risk premiums mean that a wind or solar project in parts of Africa, South Asia, or Latin America often faces a weighted average cost of capital between 11 and 14 percent, compared with 4 to 5 percent in Northern Europe.",
+      "At the same time, border carbon adjustment mechanisms are reshaping export competitiveness across heavy industry. Under the phased implementation schedule entering full financial force this year, importers of cement, aluminum, iron, steel, and fertilizers must report embedded emissions verified under harmonized accounting methodologies. For trading partners that invest early in green hydrogen, electric-arc furnaces, and verified renewable power purchase agreements, carbon pricing creates a commercial advantage. For smaller exporters lacking technical certification capacity, however, it risks becoming an unintended non-tariff barrier.",
+      "Agriculture and maritime logistics illustrate this tension even more clearly. Global shipping accounts for roughly 2.9 percent of annual greenhouse gas emissions, and the International Maritime Organization's revised fuel-intensity benchmarks will require at least 10 percent zero- or near-zero-emission fuels by 2030. Retrofitting port bunkering facilities for green methanol and ammonia demands coordinated public-private underwriting across Mediterranean, Black Sea, and Atlantic corridors so that developing agricultural exporters are not priced out of perishable food markets by sudden freight surcharges.",
+      "To prevent climate policy from fracturing global trade, multilateral development banks must triple concessional de-risking guarantees to at least 120 billion dollars annually by 2029. Currency-hedging facilities, mutual recognition of emissions verification standards, and open licensing for grid-balancing technologies will allow developing exporters to decarbonize without sacrificing industrial employment. Climate solidarity cannot rest on rhetoric alone; it must be written into the architecture of trade finance and customs cooperation. Thank you very much.",
+    ].join("\n\n"),
+  },
+  {
+    id: "economy-defense-climate-tr-en",
+    title: "Küresel Ekonomi, Savunma ve Yeşil Dönüşüm Zirvesi",
+    category: "Ekonomi & Diplomasi",
+    estimatedMinutes: 3.5,
+    durationLabel: "~3,5 dk",
+    language: "tr-en",
+    speed: "intermediate",
+    tonePresetId: "diplomatic",
+    text: [
+      "Sayın Başkan, değerli bakanlar, uluslararası kuruluşların kıymetli temsilcileri. Bugün küresel ekonomideki yapısal dönüşümü, bölgesel güvenlik mimarisini ve yeşil sanayi politikalarını ortak bir çerçevede değerlendirmek üzere bir araya gelmiş bulunuyoruz. Son beş yılda yaşanan jeopolitik gerilimler, tedarik zincirlerindeki kırılmalar ve enerji piyasalarındaki sert dalgalanmalar, hiçbir ülkenin ekonomik istikrarı güvenlikten ve iklim direncinden bağımsız biçimde koruyamayacağını açıkça ortaya koymuştur.",
+      "Küresel ticaret verilerine baktığımızda, dünya genelinde mal ticaretinin büyüme hızı son iki yılda yüzde 2,6 bandında seyrederken, dijital hizmetler ve yüksek katma değerli mühendislik ihracatı yüzde 8,4 oranında artış kaydetmiştir. Buna karşın finansman maliyetlerinin yüksek seyretmesi ve korumacı ticaret önlemlerinin yaygınlaşması, özellikle gelişmekte olan ekonomilerdeki orta ölçekli üreticiler üzerinde ciddi bir rekabet baskısı oluşturmaktadır. Avrupa Birliği ile Gümrük Birliği çerçevesinde yürütülen ticarette, Sınırda Karbon Düzenleme Mekanizması'nın devreye girmesiyle birlikte demir-çelik, çimento, alüminyum ve gübre sektörlerinde karbon ayak izinin şeffaf biçimde belgelenmesi artık ertelenemez bir zorunluluk haline gelmiştir.",
+      "Diğer yandan bölgesel istikrarın ve kritik altyapı güvenliğinin korunması, ekonomik öngörülebilirliğin temel ön koşuludur. Deniz ticaret koridorlarının kesintisiz işlemesi, enerji iletim hatlarının siber saldırılara karşı güçlendirilmesi ve savunma sanayiinde ortak standartlara dayalı üretim kapasitesinin artırılması, müttefik ülkeler arasında daha derin bir eşgüdüm gerektirmektedir. Yerli mühendislik ekosistemlerinin geliştirilmesi, yalnızca savunma harcamalarının etkinliğini artırmakla kalmamakta; aynı zamanda uydu haberleşmesi, yapay zekâ ve otonom sistemler gibi sivil alanlarda da teknoloji transferini hızlandırmaktadır.",
+      "İklim finansmanı ve enerji arz güvenliği boyutunda ise somut yatırım rakamları önümüzdeki on yılın yönünü belirleyecektir. Uluslararası Enerji Ajansı verilerine göre elektrik şebekelerinin modernizasyonu ve yenilenebilir enerji depolama kapasitesinin üç katına çıkarılması için 2030 yılına kadar küresel ölçekte yıllık 4,5 trilyon dolarlık sermaye akışına ihtiyaç duyulmaktadır. Akdeniz ve Karadeniz havzasında rüzgâr, güneş ve yeşil hidrojen koridorlarının enterkonnekte hatlarla birbirine bağlanması, hem enerji ithalat bağımlılığını yüzde 30'un üzerinde azaltacak hem de sanayi bölgelerinde öngörülebilir elektrik maliyetleri sağlayacaktır.",
+      "Bu dönüşümü kapsayıcı bir kalkınma hamlesine dönüştürmek için önümüzdeki üç yıl içinde üç somut önceliğe odaklanmalıyız. Birincisi, yenilenebilir enerji ve enerji depolama yatırımlarında uzun vadeli yeşil finansman mekanizmalarını genişleterek sanayicimizin dönüşüm maliyetini azaltmak. İkincisi, gümrük süreçlerini tamamen dijitalleştirerek sınır ötesi lojistik sürelerini en az yüzde 25 oranında kısaltmak. Üçüncüsü ise genç mühendislerin, teknik uzmanların ve uluslararası konferans tercümanlarının yeni nesil uzmanlık alanlarına hazırlanması için üniversite-sanayi iş birliğini kurumsallaştırmaktır. Ortak refah ve kalıcı istikrar ancak somut veriye dayalı iş birliğiyle mümkündür. Katılımınız için teşekkür ediyorum.",
+    ].join("\n\n"),
+  },
+  {
+    id: "tr-digital-economy-4m",
+    title: "Dijital Ekonomi, Siber Dayanıklılık ve Bölgesel Kalkınma Forumu",
+    category: "Dijital Ekonomi",
+    estimatedMinutes: 3.5,
+    durationLabel: "~3,5 dk",
+    language: "tr-en",
+    speed: "intermediate",
+    tonePresetId: "executive",
+    text: [
+      "Sayın ev sahipleri, saygıdeğer akademisyenler, iş dünyasının ve kamu kurumlarının değerli temsilcileri, Bölgesel Dijital Ekonomi ve Siber Dayanıklılık Forumu'nun açılış oturumunda sizlere hitap etmekten büyük memnuniyet duyuyorum. Küresel ticaretin ağırlık merkezi hızla fiziksel mal akışından yüksek katma değerli dijital hizmetlere, bulut altyapılarına ve veri odaklı üretim modellerine kayıyor.",
+      "Rakamlar bu dönüşümün ölçeğini açıkça ortaya koyuyor. Geçtiğimiz yıl itibarıyla küresel hizmet ihracatının yüzde elli dördünden fazlası dijital ağlar üzerinden teslim edildi; sınır ötesi e-ticaret hacmi ise son dört yılda iki katını aşarak üç trilyon dolar eşiğine yaklaştı. Ancak yüksek hızlı fiber bağlantıya, güvenilir veri merkezlerine ve dijital ödeme sistemlerine erişimde bölgeler arasındaki uçurum kapanmadıkça, bu büyümenin kapsayıcı olmasından söz edemeyiz.",
+      "Özellikle küçük ve orta ölçekli işletmelerimizin dijital dönüşümü, ekonomik kalkınmamızın kilit halkasını oluşturuyor. Yapılan saha araştırmaları, işletmelerin yüzde altmış ikisinin bulut tabanlı envanter yönetimi, e-fatura entegrasyonu ve temel veri analitiği araçlarına geçmek istediğini, fakat nitelikli teknik personel eksikliği ve başlangıç maliyetleri nedeniyle bu adımı ertelediğini gösteriyor. Bu nedenle sanayi odaları, üniversiteler ve kalkınma ajansları iş birliğinde bölgesel dijital dönüşüm merkezlerinin sayısını önümüzdeki iki yılda iki katına çıkarmayı hedefliyoruz.",
+      "Öte yandan dijitalleşmenin hızı, kritik altyapılarımızı hiç olmadığı kadar karmaşık siber tehditlere açık hale getiriyor. Enerji dağıtım şebekeleri, liman otomasyon sistemleri, hastane kayıt veritabanları ve bankacılık altyapısı üzerinde gerçekleştirilen fidye yazılımı saldırıları geçen yıl küresel ölçekte yüzde otuz sekiz artış gösterdi. Tek bir kurumun kendi sınırları içinde aldığı güvenlik önlemi artık yeterli değildir; kamu ve özel sektör arasında gerçek zamanlı tehdit istihbaratı paylaşımı, ortak tatbikatlar ve zorunlu minimum siber hijyen standartları hayati önem taşımaktadır.",
+      "Beşeri sermaye yatırımı olmadan hiçbir teknolojik strateji kalıcı olamaz. Meslek liselerinden mühendislik fakültelerine kadar müfredatlarımızı yazılım güvenliği, veri bilimi ve yapay zekâ okuryazarlığı odağında güncellerken, kadınların ve genç girişimcilerin teknoloji ekosistemindeki temsilini güçlendirecek burs ve kuluçka programlarını yaygınlaştırmak zorundayız.",
+      "Sözlerimi tamamlarken şunu vurgulamak isterim: Dijital çağda rekabet gücü, yalnızca en yeni yazılımı satın almakla değil, güvenilir altyapı inşa etmek, şeffaf hukuk zemini oluşturmak ve insan kaynağını sürekli geliştirmekle kazanılır. İki gün boyunca sürecek panellerin somut ortaklıklara ve bölgemiz için kalıcı kalkınma projelerine kapı aralamasını diliyor, hepinizi saygıyla selamlıyorum.",
+    ].join("\n\n"),
+  },
+] as const;
 
 export type DevTestSpeechKey = "short" | "medium" | "long";
 
@@ -152,7 +245,7 @@ export interface TextChunkMeta {
 
 export interface TtsRequest {
   text: string;
-  language: string;
+  language: LanguageDirection;
   speed: SpeedLevel;
   tone: string;
   engine: TtsEngine;
@@ -166,6 +259,7 @@ export interface TtsResult {
   mimeType: string;
   fromCache: boolean;
   engineUsed: string;
+  voiceUsed?: string;
   fallbackNotice: string | null;
   chunks: TextChunkMeta[];
 }
@@ -195,6 +289,9 @@ export interface SaveSessionPayload extends MixSettings {
   cleanWavBase64: string;
   mixWavBase64: string;
   durationSec: number;
+  voice?: string;
+  peekStats?: BoothPeekStats;
+  chunks?: TextChunkMeta[];
 }
 
 export interface UpdateMixPayload extends MixSettings {
@@ -218,6 +315,52 @@ export interface SessionMetadata extends MixSettings {
   cleanAudioPath: string;
   mixAudioPath: string;
   durationSec: number;
+  voice?: string;
+  peekStats?: BoothPeekStats;
+  chunks?: TextChunkMeta[];
+  selfEvaluation?: SessionSelfEvaluation;
+}
+
+export interface BoothPeekStats {
+  peekCount: number;
+  totalPeekDurationSec: number;
+  lastPeekAtSec?: number | null;
+}
+
+export interface GlossaryEntry {
+  id: string;
+  sourceTerm: string;
+  targetTerm: string;
+  note?: string;
+  domain?: string;
+  createdAt?: string;
+}
+
+export type SessionErrorCategory =
+  | "omission"
+  | "mistranslation"
+  | "number"
+  | "terminology"
+  | "hesitation"
+  | "delivery"
+  | "other";
+
+export interface SessionErrorMarker {
+  id: string;
+  timestampSec: number;
+  category: SessionErrorCategory;
+  note: string;
+}
+
+export interface SessionSelfEvaluation {
+  accuracy: number;
+  fluency: number;
+  terminology: number;
+  decalageControl: number;
+  notes: string;
+  markers: SessionErrorMarker[];
+  peekStats?: BoothPeekStats;
+  updatedAt?: string;
 }
 
 export interface AppSettings {
@@ -225,6 +368,7 @@ export interface AppSettings {
   hasApiKey: boolean;
   apiKeyHint: string | null;
   apiKeyInKeyring?: boolean;
+  keyringWarning?: string | null;
   defaultGeminiModel: string;
   defaultGeminiVoice: string;
   defaultEdgeVoiceEn: string;
@@ -245,6 +389,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   hasApiKey: false,
   apiKeyHint: null,
   apiKeyInKeyring: false,
+  keyringWarning: null,
   defaultGeminiModel: "gemini-3.8-flash-lite-tts",
   defaultGeminiVoice: "Kore",
   defaultEdgeVoiceEn: "en-US-AndrewMultilingualNeural",

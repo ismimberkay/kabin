@@ -1,8 +1,10 @@
 [package]
 name = "kabin"
 version = "0.1.0"
-description = "Simultane ceviri pratik ve simulasyon studyosu"
+description = "Simultaneous interpreting practice and booth simulation studio"
 authors = ["Kabin"]
+license = "MIT"
+repository = "https://github.com/ismimberkay/kabin"
 edition = "2021"
 
 [lib]
@@ -34,7 +36,13 @@ trash = "5"
 semver = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "3", features = ["sync-secret-service"] }
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+webkit2gtk = { version = "3", features = ["v2_38"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

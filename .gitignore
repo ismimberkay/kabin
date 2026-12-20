@@ -1,8 +1,15 @@
 node_modules/
 dist/
+coverage/
 src-tauri/target/
 src-tauri/gen/schemas/
 *.log
 .DS_Store
+Thumbs.db
 .env
-.env.local
+.env.*
+*.pem
+*.key
+*.pfx
+.vscode/
+.idea/

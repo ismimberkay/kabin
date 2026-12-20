@@ -1,58 +1,33 @@
 import type { AudioInputDevice } from "../types/app";
-import type { AppliedMicConstraints, MicOptions, RecordedAudio, VuLevels } from "./types";
+import type {
+  AppliedMicConstraints,
+  MicOptions,
+  RecordedAudio,
+  VuLevels,
+  VuLevelsListener,
+} from "./types";
 
 const PCM_WORKLET_PROCESSOR_NAME = "kabin-pcm-recorder-processor";
 const MONITOR_OUTPUT_GAIN = 0.85;
 const MONITOR_RAMP_TAU_SEC = 0.015;
 const SILENT_SINK_GAIN = 1e-6;
 const WORKLET_PROBE_TIMEOUT_MS = 600;
+const WORKLET_FLUSH_TIMEOUT_MS = 150;
 const SCRIPT_PROBE_TIMEOUT_MS = 1500;
 const CONTEXT_RESUME_TIMEOUT_MS = 1500;
 const SILENCE_PEAK_THRESHOLD = 1e-5;
+const MAX_SYNC_COMPENSATION_MS = 500;
+const MUTE_RAMP_SEC = 0.005;
 
-const PCM_WORKLET_SOURCE = `
-class KabinPcmRecorderProcessor extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this.hasInput = false;
-  }
-  process(inputs, outputs) {
-    const input = inputs[0];
-    const output = outputs[0];
-    if (input && input.length > 0 && input[0] && input[0].length > 0) {
-      this.hasInput = true;
-      const frameCount = input[0].length;
-      const channelCount = input.length;
-      const copy = new Float32Array(frameCount);
-      if (channelCount === 1) {
-        copy.set(input[0]);
-      } else {
-        const scale = 1 / channelCount;
-        for (let ch = 0; ch < channelCount; ch++) {
-          const chData = input[ch];
-          if (!chData) {
-            continue;
-          }
-          for (let i = 0; i < frameCount; i++) {
-            copy[i] += chData[i] * scale;
-          }
-        }
-      }
-      this.port.postMessage(copy.buffer, [copy.buffer]);
-    } else if (this.hasInput && output && output.length > 0 && output[0] && output[0].length > 0) {
-      const silence = new Float32Array(output[0].length);
-      this.port.postMessage(silence.buffer, [silence.buffer]);
-    }
-    if (output) {
-      for (let ch = 0; ch < output.length; ch++) {
-        output[ch].fill(0);
-      }
-    }
-    return true;
-  }
-}
-registerProcessor("${PCM_WORKLET_PROCESSOR_NAME}", KabinPcmRecorderProcessor);
-`;
+export const WORKLET_BATCH_SIZE = 2048;
+export const PCM_WORKLET_URL = "/pcm-recorder-worklet.js";
+export const MAX_RECORDING_DURATION_SEC = 4 * 60 * 60;
+
+export type RecorderMicOptions = MicOptions & {
+  onDeviceLost?: () => void;
+};
+
+const registeredWorkletContexts = new WeakSet<AudioContext>();
 
 let pendingMicRelease: Promise<void> = Promise.resolve();
 
@@ -314,6 +289,26 @@ export async function listAudioInputDevices(): Promise<AudioInputDevice[]> {
   return inputs;
 }
 
+export function computeRoundTripLatencyMs(
+  ctx: AudioContext | null
+): { roundTripLatencyMs: number; recommendedSyncOffsetMs: number } {
+  const baseLatencySec =
+    ctx && typeof ctx.baseLatency === "number" && Number.isFinite(ctx.baseLatency) && ctx.baseLatency > 0
+      ? ctx.baseLatency
+      : 0;
+  const outputLatencySec =
+    ctx &&
+    typeof ctx.outputLatency === "number" &&
+    Number.isFinite(ctx.outputLatency) &&
+    ctx.outputLatency > 0
+      ? ctx.outputLatency
+      : 0;
+  const roundTripLatencyMs = Math.round((baseLatencySec + outputLatencySec) * 1000);
+  const clampedMagnitude = Math.min(MAX_SYNC_COMPENSATION_MS, Math.max(0, roundTripLatencyMs));
+  const recommendedSyncOffsetMs = clampedMagnitude === 0 ? 0 : -clampedMagnitude;
+  return { roundTripLatencyMs, recommendedSyncOffsetMs };
+}
+
 export class MicMonitor {
   private audioContext: AudioContext | null = null;
   private stream: MediaStream | null = null;
@@ -324,6 +319,20 @@ export class MicMonitor {
   private running = false;
   private monitorOutputEnabled = false;
   private runToken = 0;
+  private onLevels: VuLevelsListener | null = null;
+  private levelListeners = new Set<VuLevelsListener>();
+  private monitoredTrack: MediaStreamTrack | null = null;
+  private trackEndedHandler: (() => void) | null = null;
+
+  private detachTrackEndedListener(): void {
+    if (this.monitoredTrack && this.trackEndedHandler) {
+      if (typeof this.monitoredTrack.removeEventListener === "function") {
+        this.monitoredTrack.removeEventListener("ended", this.trackEndedHandler);
+      }
+    }
+    this.monitoredTrack = null;
+    this.trackEndedHandler = null;
+  }
 
   public isRunning(): boolean {
     return this.running;
@@ -335,6 +344,20 @@ export class MicMonitor {
 
   public getAppliedConstraints(): AppliedMicConstraints {
     return readAppliedConstraints(this.stream);
+  }
+
+  public subscribeLevels(listener: VuLevelsListener): () => void {
+    this.levelListeners.add(listener);
+    return () => {
+      this.levelListeners.delete(listener);
+    };
+  }
+
+  private emitLevels(levels: VuLevels): void {
+    this.onLevels?.(levels);
+    for (const listener of this.levelListeners) {
+      listener(levels);
+    }
   }
 
   public setMonitorOutput(enabled: boolean): void {
@@ -362,10 +385,11 @@ export class MicMonitor {
   }
 
   public async start(
-    options: MicOptions,
-    onLevels: (levels: VuLevels) => void,
+    options: RecorderMicOptions,
+    onLevels?: VuLevelsListener,
     monitorOutput?: boolean
   ): Promise<AppliedMicConstraints> {
+    const token = ++this.runToken;
     const desiredMonitor =
       typeof monitorOutput === "boolean"
         ? monitorOutput
@@ -373,9 +397,13 @@ export class MicMonitor {
           ? options.monitorOutput
           : this.monitorOutputEnabled;
 
-    await this.stop();
-    const token = ++this.runToken;
+    await this.stopInternal(false);
+    if (token !== this.runToken) {
+      return {};
+    }
+
     this.monitorOutputEnabled = desiredMonitor;
+    this.onLevels = onLevels ?? null;
 
     const stream = await openMicStream(options);
     if (token !== this.runToken) {
@@ -385,33 +413,60 @@ export class MicMonitor {
       return {};
     }
 
-    const audioContext = createAudioContext(true);
-    await resumeContextSafely(audioContext);
+    let audioContext: AudioContext | null = null;
+    let sourceNode: MediaStreamAudioSourceNode | null = null;
+    let analyserNode: AnalyserNode | null = null;
+    let monitorGainNode: GainNode | null = null;
 
-    if (token !== this.runToken) {
+    try {
+      audioContext = createAudioContext(true);
+      await resumeContextSafely(audioContext);
+
+      if (token !== this.runToken) {
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+        await audioContext.close().catch(() => undefined);
+        return {};
+      }
+
+      sourceNode = audioContext.createMediaStreamSource(stream);
+      analyserNode = audioContext.createAnalyser();
+      analyserNode.fftSize = 1024;
+      analyserNode.smoothingTimeConstant = 0.18;
+
+      monitorGainNode = audioContext.createGain();
+      const initialGain = this.monitorOutputEnabled ? MONITOR_OUTPUT_GAIN : 0;
+      if (typeof monitorGainNode.gain.setValueAtTime === "function") {
+        monitorGainNode.gain.setValueAtTime(initialGain, audioContext.currentTime);
+      } else {
+        monitorGainNode.gain.value = initialGain;
+      }
+
+      sourceNode.connect(analyserNode);
+      sourceNode.connect(monitorGainNode);
+      monitorGainNode.connect(audioContext.destination);
+    } catch (err) {
+      try {
+        monitorGainNode?.disconnect();
+      } catch {
+      }
+      try {
+        sourceNode?.disconnect();
+      } catch {
+      }
+      try {
+        analyserNode?.disconnect();
+      } catch {
+      }
       for (const track of stream.getTracks()) {
         track.stop();
       }
-      await audioContext.close().catch(() => undefined);
-      return {};
+      if (audioContext && audioContext.state !== "closed") {
+        await audioContext.close().catch(() => undefined);
+      }
+      throw err;
     }
-
-    const sourceNode = audioContext.createMediaStreamSource(stream);
-    const analyserNode = audioContext.createAnalyser();
-    analyserNode.fftSize = 1024;
-    analyserNode.smoothingTimeConstant = 0.18;
-
-    const monitorGainNode = audioContext.createGain();
-    const initialGain = this.monitorOutputEnabled ? MONITOR_OUTPUT_GAIN : 0;
-    if (typeof monitorGainNode.gain.setValueAtTime === "function") {
-      monitorGainNode.gain.setValueAtTime(initialGain, audioContext.currentTime);
-    } else {
-      monitorGainNode.gain.value = initialGain;
-    }
-
-    sourceNode.connect(analyserNode);
-    sourceNode.connect(monitorGainNode);
-    monitorGainNode.connect(audioContext.destination);
 
     this.stream = stream;
     this.audioContext = audioContext;
@@ -420,6 +475,19 @@ export class MicMonitor {
     this.monitorGainNode = monitorGainNode;
     this.running = true;
 
+    const audioTrack = stream.getAudioTracks()[0];
+    if (audioTrack && typeof audioTrack.addEventListener === "function") {
+      const onTrackEnded = (): void => {
+        if (!this.running || token !== this.runToken) {
+          return;
+        }
+        options.onDeviceLost?.();
+      };
+      audioTrack.addEventListener("ended", onTrackEnded);
+      this.monitoredTrack = audioTrack;
+      this.trackEndedHandler = onTrackEnded;
+    }
+
     const buffer = new Float32Array(analyserNode.fftSize);
 
     const tick = (): void => {
@@ -427,7 +495,7 @@ export class MicMonitor {
         return;
       }
       this.analyserNode.getFloatTimeDomainData(buffer);
-      onLevels(computeVuLevels(buffer));
+      this.emitLevels(computeVuLevels(buffer));
       this.rafId = requestAnimationFrame(tick);
     };
 
@@ -436,9 +504,18 @@ export class MicMonitor {
   }
 
   public async stop(): Promise<void> {
-    this.runToken += 1;
+    await this.stopInternal(true);
+  }
+
+  private async stopInternal(invalidateToken: boolean): Promise<void> {
+    const wasRunning = this.running;
+    if (invalidateToken) {
+      this.runToken += 1;
+    }
     this.running = false;
     this.monitorOutputEnabled = false;
+    this.onLevels = null;
+    this.detachTrackEndedListener();
 
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
@@ -485,11 +562,21 @@ export class MicMonitor {
         await ctx.close().catch(() => undefined);
       });
     }
+
+    if (wasRunning && this.levelListeners.size > 0) {
+      this.emitLevels({ rms: 0, peak: 0, clipping: false });
+    }
+  }
+
+  public async dispose(): Promise<void> {
+    await this.stop();
+    this.levelListeners.clear();
   }
 }
 
 export class PcmRecorder {
   private audioContext: AudioContext | null = null;
+  private ownsAudioContext = true;
   private stream: MediaStream | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private workletNode: AudioWorkletNode | null = null;
@@ -500,10 +587,30 @@ export class PcmRecorder {
   private syncStartSample = 0;
   private sampleRate = 48000;
   private startLatencyMs = 0;
-  private recording = false;
+  private lastRoundTripLatencyMs = 0;
+  private lastRecommendedSyncOffsetMs = 0;
+  private captureState: "idle" | "recording" | "flushing" = "idle";
+  private muted = false;
+  private scriptMuteGain = 1;
+  private scriptRampStartGain = 1;
+  private scriptRampTargetGain = 1;
+  private scriptRampStep = 0;
+  private scriptRampTotal = 0;
+  private runToken = 0;
   private captureEngine: "worklet" | "script-processor" = "worklet";
-  private onLevels: ((levels: VuLevels) => void) | null = null;
+  private onLevels: VuLevelsListener | null = null;
+  private levelListeners = new Set<VuLevelsListener>();
   private firstFrameResolve: ((timestampMs: number) => void) | null = null;
+  private flushAckResolve: (() => void) | null = null;
+  private stateChangeHandler: (() => void) | null = null;
+  private stateChangeContext: AudioContext | null = null;
+  private monitoredTrack: MediaStreamTrack | null = null;
+  private trackEndedHandler: (() => void) | null = null;
+  private onDeviceLost: (() => void) | null = null;
+  private deviceLostNotified = false;
+  private nextSyncId = 0;
+  private pendingSyncId: number | null = null;
+  private stopPromise: Promise<RecordedAudio> | null = null;
   private captureArmedMs = 0;
   private lastVuEmitMs = 0;
   private vuWindowSumSq = 0;
@@ -511,17 +618,90 @@ export class PcmRecorder {
   private vuWindowPeak = 0;
 
   public isRecording(): boolean {
-    return this.recording;
+    return this.captureState === "recording";
+  }
+
+  public isMuted(): boolean {
+    return this.muted;
+  }
+
+  public setMuted(muted: boolean): void {
+    const nextMuted = Boolean(muted);
+    const changed = nextMuted !== this.muted;
+    this.muted = nextMuted;
+    if (changed) {
+      this.scriptRampStartGain = this.scriptMuteGain;
+      this.scriptRampTargetGain = nextMuted ? 0 : 1;
+      this.scriptRampStep = 0;
+      this.scriptRampTotal = Math.max(1, Math.round(this.sampleRate * MUTE_RAMP_SEC));
+    }
+    if (this.workletNode && typeof this.workletNode.port.postMessage === "function") {
+      try {
+        this.workletNode.port.postMessage({ type: "mute", muted: nextMuted });
+      } catch {
+      }
+    }
+    if (this.muted) {
+      this.vuWindowSumSq = 0;
+      this.vuWindowSamples = 0;
+      this.vuWindowPeak = 0;
+      this.emitLevels({ rms: 0, peak: 0, clipping: false });
+    }
+  }
+
+  public subscribeLevels(listener: VuLevelsListener): () => void {
+    this.levelListeners.add(listener);
+    return () => {
+      this.levelListeners.delete(listener);
+    };
+  }
+
+  private emitLevels(levels: VuLevels): void {
+    this.onLevels?.(levels);
+    for (const listener of this.levelListeners) {
+      listener(levels);
+    }
+  }
+
+  private detachTrackEndedListener(): void {
+    if (this.monitoredTrack && this.trackEndedHandler) {
+      if (typeof this.monitoredTrack.removeEventListener === "function") {
+        this.monitoredTrack.removeEventListener("ended", this.trackEndedHandler);
+      }
+    }
+    this.monitoredTrack = null;
+    this.trackEndedHandler = null;
+  }
+
+  private notifyDeviceLost(token: number): void {
+    if (this.deviceLostNotified || this.captureState !== "recording" || token !== this.runToken) {
+      return;
+    }
+    this.deviceLostNotified = true;
+    this.onDeviceLost?.();
   }
 
   public markSyncStart(): number {
-    if (!this.recording) {
+    if (this.captureState !== "recording") {
       return 0;
     }
     this.syncStartSample = this.totalSamples;
     this.vuWindowSumSq = 0;
     this.vuWindowSamples = 0;
     this.vuWindowPeak = 0;
+    if (this.workletNode && typeof this.workletNode.port?.postMessage === "function") {
+      const syncId = ++this.nextSyncId;
+      this.pendingSyncId = syncId;
+      try {
+        this.workletNode.port.postMessage({ type: "mark-sync", syncId });
+      } catch {
+        if (this.pendingSyncId === syncId) {
+          this.pendingSyncId = null;
+        }
+      }
+    } else {
+      this.pendingSyncId = null;
+    }
     return this.syncStartSample;
   }
 
@@ -535,24 +715,46 @@ export class PcmRecorder {
     return readAppliedConstraints(this.stream);
   }
 
+  public getRecommendedSyncOffsetMs(): number {
+    return this.lastRecommendedSyncOffsetMs;
+  }
+
+  public getRoundTripLatencyMs(): number {
+    return this.lastRoundTripLatencyMs;
+  }
+
   public async start(
-    options: MicOptions,
-    onLevels?: (levels: VuLevels) => void
-  ): Promise<{ firstFrameTimestampMs: number }> {
-    if (this.recording) {
+    options: RecorderMicOptions,
+    onLevels?: VuLevelsListener,
+    externalContext?: AudioContext
+  ): Promise<{ firstFrameTimestampMs: number; recommendedSyncOffsetMs?: number }> {
+    if (this.captureState !== "idle" || this.stream || this.audioContext || this.stopPromise) {
       await this.stop();
     }
+
+    const token = ++this.runToken;
 
     this.chunks = [];
     this.totalSamples = 0;
     this.syncStartSample = 0;
     this.startLatencyMs = 0;
+    this.lastRoundTripLatencyMs = 0;
+    this.lastRecommendedSyncOffsetMs = 0;
+    this.muted = false;
+    this.scriptMuteGain = 1;
+    this.scriptRampStartGain = 1;
+    this.scriptRampTargetGain = 1;
+    this.scriptRampStep = 0;
+    this.scriptRampTotal = 0;
     this.lastVuEmitMs = 0;
     this.vuWindowSumSq = 0;
     this.vuWindowSamples = 0;
     this.vuWindowPeak = 0;
     this.captureEngine = "worklet";
     this.onLevels = onLevels ?? null;
+    this.onDeviceLost = options.onDeviceLost ?? null;
+    this.deviceLostNotified = false;
+    this.pendingSyncId = null;
 
     const recordOptions: MicOptions = {
       deviceId: options.deviceId,
@@ -563,57 +765,159 @@ export class PcmRecorder {
     };
 
     const stream = await openMicStream(recordOptions);
-    const audioContext = createAudioContext(false);
-    await resumeContextSafely(audioContext);
+    if (token !== this.runToken) {
+      for (const track of stream.getTracks()) {
+        track.stop();
+      }
+      throw new Error("Kayıt başlatılırken durduruldu.");
+    }
+
+    const providedContext = externalContext ?? options.externalContext;
+    const useExternalContext = Boolean(providedContext && providedContext.state !== "closed");
+    let audioContext: AudioContext | null = null;
+    let sourceNode: MediaStreamAudioSourceNode | null = null;
+    let silentGain: GainNode | null = null;
+
+    try {
+      audioContext = useExternalContext ? providedContext! : createAudioContext(false);
+      await resumeContextSafely(audioContext);
+
+      if (token !== this.runToken) {
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+        if (!useExternalContext && audioContext.state !== "closed") {
+          await audioContext.close().catch(() => undefined);
+        }
+        throw new Error("Kayıt başlatılırken durduruldu.");
+      }
+
+      sourceNode = audioContext.createMediaStreamSource(stream);
+      silentGain = audioContext.createGain();
+      if (typeof silentGain.gain.setValueAtTime === "function") {
+        silentGain.gain.setValueAtTime(SILENT_SINK_GAIN, audioContext.currentTime);
+      } else {
+        silentGain.gain.value = SILENT_SINK_GAIN;
+      }
+      silentGain.connect(audioContext.destination);
+    } catch (err) {
+      try {
+        silentGain?.disconnect();
+      } catch {
+      }
+      try {
+        sourceNode?.disconnect();
+      } catch {
+      }
+      for (const track of stream.getTracks()) {
+        track.stop();
+      }
+      if (!useExternalContext && audioContext && audioContext.state !== "closed") {
+        await audioContext.close().catch(() => undefined);
+      }
+      throw err;
+    }
 
     this.stream = stream;
     this.audioContext = audioContext;
+    this.ownsAudioContext = !useExternalContext;
     this.sampleRate = audioContext.sampleRate;
 
-    audioContext.onstatechange = (): void => {
-      if (this.recording && this.audioContext && this.audioContext.state === "suspended") {
+    const onStateChange = (): void => {
+      if (
+        this.captureState === "recording" &&
+        this.audioContext &&
+        this.audioContext.state === "suspended"
+      ) {
         void this.audioContext.resume().catch(() => undefined);
       }
     };
-
-    const sourceNode = audioContext.createMediaStreamSource(stream);
-    const silentGain = audioContext.createGain();
-    if (typeof silentGain.gain.setValueAtTime === "function") {
-      silentGain.gain.setValueAtTime(SILENT_SINK_GAIN, audioContext.currentTime);
-    } else {
-      silentGain.gain.value = SILENT_SINK_GAIN;
+    if (typeof audioContext.addEventListener === "function") {
+      audioContext.addEventListener("statechange", onStateChange);
+      this.stateChangeHandler = onStateChange;
+      this.stateChangeContext = audioContext;
+    } else if (this.ownsAudioContext) {
+      audioContext.onstatechange = onStateChange;
     }
-    silentGain.connect(audioContext.destination);
 
     this.sourceNode = sourceNode;
     this.silentGain = silentGain;
-    this.recording = true;
+    this.captureState = "recording";
     this.captureArmedMs = performance.now();
+
+    const audioTrack = stream.getAudioTracks()[0];
+    if (audioTrack && typeof audioTrack.addEventListener === "function") {
+      const onTrackEnded = (): void => {
+        this.notifyDeviceLost(token);
+      };
+      audioTrack.addEventListener("ended", onTrackEnded);
+      this.monitoredTrack = audioTrack;
+      this.trackEndedHandler = onTrackEnded;
+    }
 
     const workletFirstFrame = await this.tryAttachWorkletAndVerify(
       audioContext,
       sourceNode,
-      silentGain
+      silentGain,
+      token
     );
+
+    if (token !== this.runToken) {
+      throw new Error("Kayıt başlatılırken durduruldu.");
+    }
+
+    if (this.captureState !== "recording") {
+      await this.stop().catch(() => undefined);
+      throw new Error("Kayıt başlatılırken durduruldu.");
+    }
 
     if (workletFirstFrame !== null) {
       this.captureEngine = "worklet";
-      return { firstFrameTimestampMs: workletFirstFrame };
+      const latency = computeRoundTripLatencyMs(audioContext);
+      this.lastRoundTripLatencyMs = latency.roundTripLatencyMs;
+      this.lastRecommendedSyncOffsetMs = latency.recommendedSyncOffsetMs;
+      return {
+        firstFrameTimestampMs: workletFirstFrame,
+        recommendedSyncOffsetMs: latency.recommendedSyncOffsetMs,
+      };
     }
 
-    if (!this.recording) {
-      throw new Error("Kayıt başlatılırken durduruldu.");
-    }
+    this.chunks = [];
+    this.totalSamples = 0;
+    this.syncStartSample = 0;
+    this.pendingSyncId = null;
+    this.lastVuEmitMs = 0;
+    this.vuWindowSumSq = 0;
+    this.vuWindowSamples = 0;
+    this.vuWindowPeak = 0;
+    this.captureArmedMs = performance.now();
+    this.startLatencyMs = 0;
 
     const scriptFirstFrame = await this.attachScriptProcessorAndVerify(
       audioContext,
       sourceNode,
-      silentGain
+      silentGain,
+      token
     );
+
+    if (token !== this.runToken) {
+      throw new Error("Kayıt başlatılırken durduruldu.");
+    }
+
+    if (this.captureState !== "recording") {
+      await this.stop().catch(() => undefined);
+      throw new Error("Kayıt başlatılırken durduruldu.");
+    }
 
     if (scriptFirstFrame !== null) {
       this.captureEngine = "script-processor";
-      return { firstFrameTimestampMs: scriptFirstFrame };
+      const latency = computeRoundTripLatencyMs(audioContext);
+      this.lastRoundTripLatencyMs = latency.roundTripLatencyMs;
+      this.lastRecommendedSyncOffsetMs = latency.recommendedSyncOffsetMs;
+      return {
+        firstFrameTimestampMs: scriptFirstFrame,
+        recommendedSyncOffsetMs: latency.recommendedSyncOffsetMs,
+      };
     }
 
     await this.stop().catch(() => undefined);
@@ -622,14 +926,55 @@ export class PcmRecorder {
     );
   }
 
-  public async stop(): Promise<RecordedAudio> {
-    this.recording = false;
+  public stop(): Promise<RecordedAudio> {
+    if (this.stopPromise) {
+      return this.stopPromise;
+    }
+    let finished = false;
+    let promise: Promise<RecordedAudio> | null = null;
+    promise = this.performStop(() => {
+      finished = true;
+      if (promise !== null && this.stopPromise === promise) {
+        this.stopPromise = null;
+      }
+    });
+    if (!finished) {
+      this.stopPromise = promise;
+    }
+    return promise;
+  }
+
+  private async performStop(onFinally: () => void): Promise<RecordedAudio> {
+    try {
+      const wasRecording = this.captureState !== "idle";
+      this.runToken += 1;
+      this.detachTrackEndedListener();
 
     if (this.firstFrameResolve) {
       const resolve = this.firstFrameResolve;
       this.firstFrameResolve = null;
       resolve(performance.now());
     }
+
+    if (
+      this.captureState === "recording" &&
+      this.workletNode &&
+      (this.totalSamples > 0 || this.pendingSyncId !== null) &&
+      this.audioContext?.state === "running" &&
+      typeof this.workletNode.port.postMessage === "function"
+    ) {
+      this.captureState = "flushing";
+      await this.flushWorkletWithTimeout(this.workletNode, WORKLET_FLUSH_TIMEOUT_MS);
+    }
+
+    this.pendingSyncId = null;
+    this.captureState = "idle";
+
+    const ctx = this.audioContext;
+    const ownsCtx = this.ownsAudioContext;
+    const latency = computeRoundTripLatencyMs(ctx);
+    this.lastRoundTripLatencyMs = latency.roundTripLatencyMs;
+    this.lastRecommendedSyncOffsetMs = latency.recommendedSyncOffsetMs;
 
     this.detachWorklet();
     this.detachScriptProcessor();
@@ -659,9 +1004,17 @@ export class PcmRecorder {
       }
     }
 
-    const ctx = this.audioContext;
+    if (this.stateChangeContext && this.stateChangeHandler) {
+      if (typeof this.stateChangeContext.removeEventListener === "function") {
+        this.stateChangeContext.removeEventListener("statechange", this.stateChangeHandler);
+      }
+      this.stateChangeHandler = null;
+      this.stateChangeContext = null;
+    }
+
     this.audioContext = null;
-    if (ctx) {
+    this.ownsAudioContext = true;
+    if (ctx && ownsCtx) {
       ctx.onstatechange = null;
       if (ctx.state !== "closed") {
         await enqueueMicRelease(async () => {
@@ -689,25 +1042,107 @@ export class PcmRecorder {
     this.chunks = [];
     this.totalSamples = 0;
     this.syncStartSample = 0;
+    this.muted = false;
+    this.scriptMuteGain = 1;
+    this.scriptRampStartGain = 1;
+    this.scriptRampTargetGain = 1;
+    this.scriptRampStep = 0;
+    this.scriptRampTotal = 0;
     this.onLevels = null;
+    this.onDeviceLost = null;
+    this.deviceLostNotified = false;
+
+    if (wasRecording && this.levelListeners.size > 0) {
+      this.emitLevels({ rms: 0, peak: 0, clipping: false });
+    }
 
     const durationSec = this.sampleRate > 0 ? samples.length / this.sampleRate : 0;
     const stats = measureSignalStats(samples);
 
-    return {
-      samples,
-      sampleRate: this.sampleRate,
-      durationSec,
-      startLatencyMs: this.startLatencyMs,
-      peakLevel: stats.peak,
-      rmsLevel: stats.rms,
-      isSilent: stats.isSilent,
-      captureEngine: this.captureEngine,
-    };
+      return {
+        samples,
+        sampleRate: this.sampleRate,
+        durationSec,
+        startLatencyMs: this.startLatencyMs,
+        peakLevel: stats.peak,
+        rmsLevel: stats.rms,
+        isSilent: stats.isSilent,
+        captureEngine: this.captureEngine,
+        recommendedSyncOffsetMs: latency.recommendedSyncOffsetMs,
+        roundTripLatencyMs: latency.roundTripLatencyMs,
+      };
+    } finally {
+      onFinally();
+    }
   }
 
-  private handleChunk(chunk: Float32Array): void {
-    if (!this.recording || chunk.length === 0) {
+  public async dispose(): Promise<void> {
+    await this.stop().catch(() => undefined);
+    this.levelListeners.clear();
+  }
+
+  private flushWorkletWithTimeout(node: AudioWorkletNode, timeoutMs: number): Promise<void> {
+    if (this.audioContext?.state !== "running") {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (this.flushAckResolve === finish) {
+          this.flushAckResolve = null;
+        }
+        resolve();
+      };
+
+      this.flushAckResolve = finish;
+      timer = setTimeout(finish, timeoutMs);
+
+      try {
+        node.port.postMessage({ type: "flush" });
+      } catch {
+        finish();
+      }
+    });
+  }
+
+  private applyScriptMuteRamp(samples: Float32Array): void {
+    if (this.scriptRampTotal === 0) {
+      if (this.scriptMuteGain === 1) {
+        return;
+      }
+      if (this.scriptMuteGain === 0) {
+        samples.fill(0);
+        return;
+      }
+    }
+    for (let i = 0; i < samples.length; i += 1) {
+      if (this.scriptRampTotal > 0 && this.scriptRampStep < this.scriptRampTotal) {
+        this.scriptRampStep += 1;
+        const t = this.scriptRampStep / this.scriptRampTotal;
+        const eased = 0.5 - 0.5 * Math.cos(Math.PI * t);
+        this.scriptMuteGain =
+          this.scriptRampStartGain +
+          (this.scriptRampTargetGain - this.scriptRampStartGain) * eased;
+        if (this.scriptRampStep >= this.scriptRampTotal) {
+          this.scriptMuteGain = this.scriptRampTargetGain;
+          this.scriptRampTotal = 0;
+        }
+      }
+      samples[i] *= this.scriptMuteGain;
+    }
+  }
+
+  private handleChunk(chunk: Float32Array, muteHandled = false): void {
+    if (this.captureState === "idle" || chunk.length === 0) {
       return;
     }
 
@@ -719,19 +1154,51 @@ export class PcmRecorder {
       resolve(now);
     }
 
-    this.chunks.push(chunk);
-    this.totalSamples += chunk.length;
+    let capturedChunk = !muteHandled && this.muted ? new Float32Array(chunk.length) : chunk;
+    const maxSamples =
+      this.sampleRate > 0 ? Math.floor(this.sampleRate * MAX_RECORDING_DURATION_SEC) : 0;
+    if (maxSamples > 0) {
+      if (this.totalSamples >= maxSamples) {
+        return;
+      }
+      const remaining = maxSamples - this.totalSamples;
+      if (capturedChunk.length > remaining) {
+        capturedChunk = capturedChunk.subarray(0, remaining);
+      }
+    }
+    this.chunks.push(capturedChunk);
+    this.totalSamples += capturedChunk.length;
 
-    if (this.onLevels) {
-      for (let i = 0; i < chunk.length; i += 1) {
-        const s = chunk[i];
+    if (this.captureState !== "recording") {
+      return;
+    }
+
+    const hasListeners = this.onLevels !== null || this.levelListeners.size > 0;
+    if (hasListeners) {
+      if (this.muted) {
+        const now = performance.now();
+        if (now - this.lastVuEmitMs >= 16) {
+          this.lastVuEmitMs = now;
+          this.vuWindowSumSq = 0;
+          this.vuWindowSamples = 0;
+          this.vuWindowPeak = 0;
+          this.emitLevels({ rms: 0, peak: 0, clipping: false });
+        }
+        return;
+      }
+
+      for (let i = 0; i < capturedChunk.length; i += 1) {
+        const s = capturedChunk[i];
+        if (!Number.isFinite(s)) {
+          continue;
+        }
         const abs = Math.abs(s);
         this.vuWindowSumSq += s * s;
         if (abs > this.vuWindowPeak) {
           this.vuWindowPeak = abs;
         }
       }
-      this.vuWindowSamples += chunk.length;
+      this.vuWindowSamples += capturedChunk.length;
 
       const now = performance.now();
       if (now - this.lastVuEmitMs >= 16) {
@@ -744,7 +1211,7 @@ export class PcmRecorder {
         this.vuWindowSumSq = 0;
         this.vuWindowSamples = 0;
         this.vuWindowPeak = 0;
-        this.onLevels({
+        this.emitLevels({
           rms,
           peak,
           clipping: peak >= 0.98,
@@ -754,6 +1221,11 @@ export class PcmRecorder {
   }
 
   private detachWorklet(): void {
+    if (this.flushAckResolve) {
+      const resolve = this.flushAckResolve;
+      this.flushAckResolve = null;
+      resolve();
+    }
     if (!this.workletNode) {
       return;
     }
@@ -761,6 +1233,12 @@ export class PcmRecorder {
     this.workletNode = null;
     node.port.onmessage = null;
     node.onprocessorerror = null;
+    if (typeof node.port?.postMessage === "function") {
+      try {
+        node.port.postMessage({ type: "flush" });
+      } catch {
+      }
+    }
     try {
       node.disconnect();
     } catch {
@@ -816,18 +1294,19 @@ export class PcmRecorder {
   private async tryAttachWorkletAndVerify(
     audioContext: AudioContext,
     sourceNode: MediaStreamAudioSourceNode,
-    silentGain: GainNode
+    silentGain: GainNode,
+    token: number
   ): Promise<number | null> {
     if (!audioContext.audioWorklet || typeof AudioWorkletNode === "undefined") {
       return null;
     }
 
-    const blob = new Blob([PCM_WORKLET_SOURCE], { type: "application/javascript" });
-    const blobUrl = URL.createObjectURL(blob);
-
     try {
-      await audioContext.audioWorklet.addModule(blobUrl);
-      if (!this.recording) {
+      if (!registeredWorkletContexts.has(audioContext)) {
+        await audioContext.audioWorklet.addModule(PCM_WORKLET_URL);
+        registeredWorkletContexts.add(audioContext);
+      }
+      if (this.captureState !== "recording" || token !== this.runToken) {
         return null;
       }
 
@@ -838,16 +1317,60 @@ export class PcmRecorder {
       });
 
       let processorErrored = false;
+      let startupVerified = false;
       workletNode.onprocessorerror = (): void => {
         processorErrored = true;
+        if (startupVerified) {
+          this.notifyDeviceLost(token);
+        }
       };
 
       workletNode.port.onmessage = (event: MessageEvent<unknown>): void => {
-        const chunk = extractFloat32Chunk(event.data);
+        const data = event.data;
+        if (data && typeof data === "object" && "type" in data) {
+          const typed = data as { type?: unknown; buffer?: unknown; syncId?: unknown };
+          if (typed.type === "flushed") {
+            if (this.flushAckResolve) {
+              const resolve = this.flushAckResolve;
+              this.flushAckResolve = null;
+              resolve();
+            }
+            return;
+          }
+          if (typed.type === "sync-ack") {
+            if (
+              (this.captureState === "recording" || this.captureState === "flushing") &&
+              this.pendingSyncId !== null &&
+              (typed.syncId === undefined || typed.syncId === this.pendingSyncId)
+            ) {
+              this.pendingSyncId = null;
+              this.syncStartSample = this.totalSamples;
+              this.vuWindowSumSq = 0;
+              this.vuWindowSamples = 0;
+              this.vuWindowPeak = 0;
+            }
+            return;
+          }
+          if (typed.type === "pcm") {
+            const chunk = extractFloat32Chunk(typed.buffer);
+            if (chunk) {
+              this.handleChunk(chunk, true);
+            }
+            return;
+          }
+        }
+        const chunk = extractFloat32Chunk(data);
         if (chunk) {
-          this.handleChunk(chunk);
+          this.handleChunk(chunk, false);
         }
       };
+
+      if (this.muted && typeof workletNode.port.postMessage === "function") {
+        try {
+          workletNode.port.postMessage({ type: "mute", muted: true });
+        } catch {
+        }
+      }
 
       const framePromise = this.waitForFirstFrame(WORKLET_PROBE_TIMEOUT_MS);
 
@@ -857,8 +1380,28 @@ export class PcmRecorder {
 
       await resumeContextSafely(audioContext);
 
+      if (token !== this.runToken) {
+        if (this.workletNode === workletNode) {
+          this.detachWorklet();
+        }
+        return null;
+      }
+
+      if (this.captureState !== "recording") {
+        this.detachWorklet();
+        return null;
+      }
+
       const firstFrameMs = await framePromise;
+      if (token !== this.runToken) {
+        if (this.workletNode === workletNode) {
+          this.detachWorklet();
+        }
+        return null;
+      }
+
       if (firstFrameMs !== null && !processorErrored && this.totalSamples > 0) {
+        startupVerified = true;
         return firstFrameMs;
       }
 
@@ -869,17 +1412,18 @@ export class PcmRecorder {
       }
       return null;
     } catch {
-      this.detachWorklet();
+      if (token === this.runToken) {
+        this.detachWorklet();
+      }
       return null;
-    } finally {
-      URL.revokeObjectURL(blobUrl);
     }
   }
 
   private async attachScriptProcessorAndVerify(
     audioContext: AudioContext,
     sourceNode: MediaStreamAudioSourceNode,
-    silentGain: GainNode
+    silentGain: GainNode,
+    token: number
   ): Promise<number | null> {
     if (typeof audioContext.createScriptProcessor !== "function") {
       return null;
@@ -899,7 +1443,9 @@ export class PcmRecorder {
       for (let ch = 0; ch < numChannels; ch++) {
         channels.push(inputBuffer.getChannelData(ch));
       }
-      this.handleChunk(downmixInputChannels(channels));
+      const downmixed = downmixInputChannels(channels);
+      this.applyScriptMuteRamp(downmixed);
+      this.handleChunk(downmixed, true);
 
       const outputBuffer = event.outputBuffer;
       for (let ch = 0; ch < outputBuffer.numberOfChannels; ch++) {
@@ -915,7 +1461,26 @@ export class PcmRecorder {
 
     await resumeContextSafely(audioContext);
 
+    if (token !== this.runToken) {
+      if (this.scriptNode === scriptNode) {
+        this.detachScriptProcessor();
+      }
+      return null;
+    }
+
+    if (this.captureState !== "recording") {
+      this.detachScriptProcessor();
+      return null;
+    }
+
     const firstFrameMs = await framePromise;
+    if (token !== this.runToken) {
+      if (this.scriptNode === scriptNode) {
+        this.detachScriptProcessor();
+      }
+      return null;
+    }
+
     if (firstFrameMs !== null && this.totalSamples > 0) {
       return firstFrameMs;
     }

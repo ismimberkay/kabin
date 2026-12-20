@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import {
+  AlertTriangle,
   BookOpen,
   Check,
   ChevronDown,
@@ -29,7 +31,7 @@ import {
   previewVoice,
   readBinaryFile,
 } from "../lib/tauriApi";
-import type { AppSettings, CacheStats, UpdateCheckResult } from "../types/app";
+import type { AppSettings, CacheStats, TtsEngine, UpdateCheckResult } from "../types/app";
 
 type PreviewSlot = "gemini" | "edge-en" | "edge-tr";
 
@@ -39,17 +41,41 @@ export interface SettingsModalProps {
   settings: AppSettings;
   cacheStats: CacheStats | null;
   cacheStatsLoaded: boolean;
+  isPreparingTts?: boolean;
+  onBusyChange?: (busy: boolean) => void;
   onClose: () => void;
   onSave: (next: AppSettings, pendingApiKey?: string) => Promise<void>;
   onSaveApiKey: (apiKey: string) => Promise<void>;
   onClearApiKey: () => Promise<void>;
   onClearCache: () => Promise<void>;
+  onRefreshDiagnostics?: () => Promise<void> | void;
 }
 
 const GEMINI_API_STUDIO_URL = "https://aistudio.google.com/apikey";
 
 const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'button:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
+
+function canRestoreFocusTo(el: HTMLElement | null): el is HTMLElement {
+  if (
+    !el ||
+    el === document.body ||
+    el === document.documentElement ||
+    !el.isConnected ||
+    el.hasAttribute("disabled") ||
+    el.closest("[inert]")
+  ) {
+    return false;
+  }
+  let cur: HTMLElement | null = el;
+  while (cur) {
+    if (cur.inert) {
+      return false;
+    }
+    cur = cur.parentElement;
+  }
+  return true;
+}
 
 const GEMINI_MODELS = [
   { id: "gemini-3.8-flash-lite-tts", label: "Gemini 3.8 Flash-Lite (Hızlı)" },
@@ -68,18 +94,61 @@ const GEMINI_VOICES = [
   { id: "Orus", label: "Orus (Erkek — Otoriter)" },
 ] as const;
 
-const EDGE_EN_VOICES = [
-  { id: "en-US-AndrewMultilingualNeural", label: "Andrew (Erkek · Çok Dilli)" },
-  { id: "en-US-AvaMultilingualNeural", label: "Ava (Kadın · Çok Dilli)" },
-  { id: "en-US-BrianMultilingualNeural", label: "Brian (Erkek · Çok Dilli)" },
-  { id: "en-US-EmmaMultilingualNeural", label: "Emma (Kadın · Çok Dilli)" },
-  { id: "en-US-GuyNeural", label: "Guy (Erkek · Haber)" },
-  { id: "en-US-JennyNeural", label: "Jenny (Kadın · Doğal)" },
+export const GEMINI_VOICE_OPTIONS = GEMINI_VOICES;
+
+const EDGE_EN_VOICE_GROUPS = [
+  {
+    group: "ABD ve Çok Dilli (Euro / Uluslararası)",
+    voices: [
+      { id: "en-US-AndrewMultilingualNeural", label: "Andrew (ABD · Erkek · Çok Dilli)" },
+      { id: "en-US-AvaMultilingualNeural", label: "Ava (ABD · Kadın · Çok Dilli)" },
+      { id: "en-US-BrianMultilingualNeural", label: "Brian (ABD · Erkek · Çok Dilli)" },
+      { id: "en-US-EmmaMultilingualNeural", label: "Emma (ABD · Kadın · Çok Dilli)" },
+      { id: "en-US-AriaNeural", label: "Aria (ABD · Kadın · Doğal)" },
+      { id: "en-US-GuyNeural", label: "Guy (ABD · Erkek · Haber)" },
+      { id: "en-US-JennyNeural", label: "Jenny (ABD · Kadın · Konuşma)" },
+    ],
+  },
+  {
+    group: "Britanya Aksanı (Birleşik Krallık)",
+    voices: [
+      { id: "en-GB-SoniaNeural", label: "Sonia (İngiltere · Kadın · Britanya)" },
+      { id: "en-GB-RyanNeural", label: "Ryan (İngiltere · Erkek · Britanya)" },
+      { id: "en-GB-LibbyNeural", label: "Libby (İngiltere · Kadın · Britanya)" },
+    ],
+  },
+  {
+    group: "Hindistan Aksanı",
+    voices: [
+      { id: "en-IN-NeerjaNeural", label: "Neerja (Hindistan · Kadın)" },
+      { id: "en-IN-PrabhatNeural", label: "Prabhat (Hindistan · Erkek)" },
+    ],
+  },
+  {
+    group: "Avustralya Aksanı",
+    voices: [
+      { id: "en-AU-NatashaNeural", label: "Natasha (Avustralya · Kadın)" },
+      { id: "en-AU-WilliamNeural", label: "William (Avustralya · Erkek)" },
+    ],
+  },
+  {
+    group: "İrlanda ve Kanada Aksanları",
+    voices: [
+      { id: "en-IE-EmilyNeural", label: "Emily (İrlanda · Kadın)" },
+      { id: "en-IE-ConnorNeural", label: "Connor (İrlanda · Erkek)" },
+      { id: "en-CA-ClaraNeural", label: "Clara (Kanada · Kadın)" },
+      { id: "en-CA-LiamNeural", label: "Liam (Kanada · Erkek)" },
+    ],
+  },
 ] as const;
 
-const EDGE_TR_VOICES = [
-  { id: "tr-TR-AhmetNeural", label: "Ahmet (Erkek · Türkçe)" },
-  { id: "tr-TR-EmelNeural", label: "Emel (Kadın · Türkçe)" },
+export const EDGE_EN_VOICE_OPTIONS = EDGE_EN_VOICE_GROUPS.flatMap((entry) =>
+  entry.voices.map((voice) => ({ ...voice, accent: entry.group })),
+);
+
+export const EDGE_TR_VOICE_OPTIONS = [
+  { id: "tr-TR-AhmetNeural", label: "Ahmet (Türkiye · Erkek)", accent: "Türkçe" },
+  { id: "tr-TR-EmelNeural", label: "Emel (Türkiye · Kadın)", accent: "Türkçe" },
 ] as const;
 
 function formatBytes(bytes: number): string {
@@ -98,15 +167,19 @@ export function SettingsModal({
   settings,
   cacheStats,
   cacheStatsLoaded,
+  isPreparingTts = false,
+  onBusyChange,
   onClose,
   onSave,
   onSaveApiKey,
   onClearApiKey,
   onClearCache,
+  onRefreshDiagnostics,
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [isUpdatingApiKey, setIsUpdatingApiKey] = useState(false);
+  const [isConfirmingDeleteKey, setIsConfirmingDeleteKey] = useState(false);
   const [apiKeyNotice, setApiKeyNotice] = useState<string | null>(null);
   const [apiKeyError, setApiKeyError] = useState<string | null>(null);
   const [showKey, setShowKey] = useState(false);
@@ -120,26 +193,55 @@ export function SettingsModal({
   const [loadingPreviewSlot, setLoadingPreviewSlot] = useState<PreviewSlot | null>(null);
   const [playingPreviewSlot, setPlayingPreviewSlot] = useState<PreviewSlot | null>(null);
   const [previewError, setPreviewError] = useState<{ slot: PreviewSlot; message: string } | null>(null);
+  const [previewNotice, setPreviewNotice] = useState<{ slot: PreviewSlot; message: string } | null>(null);
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<string | null>(null);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const deleteKeyTriggerButtonRef = useRef<HTMLButtonElement | null>(null);
+  const cancelDeleteKeyButtonRef = useRef<HTMLButtonElement | null>(null);
+  const restoreDeleteKeyFocusRef = useRef<boolean>(false);
   const previewAudioCtxRef = useRef<AudioContext | null>(null);
   const previewSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const previewRequestIdRef = useRef<number>(0);
+  const savingRef = useRef<boolean>(false);
   const wasOpenRef = useRef<boolean>(false);
   const initialExpandApiGuideRef = useRef(initialExpandApiGuide);
   initialExpandApiGuideRef.current = initialExpandApiGuide;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const isConfirmingDeleteKeyRef = useRef(isConfirmingDeleteKey);
+  isConfirmingDeleteKeyRef.current = isConfirmingDeleteKey;
+
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+
+  const isBusy = isSaving || isUpdatingApiKey || isClearingCache;
+  const isBusyRef = useRef(isBusy);
+  isBusyRef.current = isBusy;
+
+  useEffect(() => {
+    onBusyChangeRef.current?.(isOpen && isBusy);
+    return () => {
+      onBusyChangeRef.current?.(false);
+    };
+  }, [isBusy, isOpen]);
+
+  const requestClose = useCallback(() => {
+    if (!isBusyRef.current) {
+      onCloseRef.current();
+    }
+  }, []);
 
   const hasStoredApiKey = Boolean(settings.hasApiKey || settings.geminiApiKey.trim().length > 0);
-
+  const isUsingLocalFileFallback = hasStoredApiKey && settings.apiKeyInKeyring === false;
+  const keyringWarning = settings.keyringWarning?.trim() || null;
   const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
-  const saveShortcut = isApple ? "⌘S" : "Ctrl+S";
+  const saveKeys = isApple ? ["⌘", "S"] : ["Ctrl", "S"];
 
   const stopVoicePreview = useCallback(() => {
     previewRequestIdRef.current += 1;
@@ -175,12 +277,14 @@ export function SettingsModal({
     if (isOpen && !wasOpenRef.current) {
       setDraft(settings);
       setApiKeyInput("");
+      setIsConfirmingDeleteKey(false);
       setApiKeyNotice(null);
       setApiKeyError(null);
       setErrorMsg(null);
       setCacheNotice(null);
       setCacheError(null);
       setPreviewError(null);
+      setPreviewNotice(null);
       setUpdateError(null);
       setShowKey(false);
       setIsGuideOpen(initialExpandApiGuide || !hasStoredApiKey);
@@ -192,10 +296,32 @@ export function SettingsModal({
         apiKeyInKeyring: settings.apiKeyInKeyring,
       }));
     } else if (!isOpen) {
+      setIsConfirmingDeleteKey(false);
       disposePreviewAudio();
     }
     wasOpenRef.current = isOpen;
   }, [disposePreviewAudio, hasStoredApiKey, initialExpandApiGuide, isOpen, settings]);
+
+  useEffect(() => {
+    if (!isOpen || appVersion !== null) {
+      return;
+    }
+
+    let cancelled = false;
+    void getVersion()
+      .then((version) => {
+        if (!cancelled && version.trim().length > 0) {
+          setAppVersion(version.trim());
+        }
+      })
+      .catch(() => {
+        undefined;
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [appVersion, isOpen]);
 
   useEffect(() => {
     return () => {
@@ -206,9 +332,10 @@ export function SettingsModal({
   const handlePreviewVoice = useCallback(
     async (
       slot: PreviewSlot,
-      engine: "gemini-lite" | "edge",
+      engine: TtsEngine,
       voice: string,
       language: "en-tr" | "tr-en",
+      model?: string,
     ) => {
       if (playingPreviewSlot === slot || loadingPreviewSlot === slot) {
         stopVoicePreview();
@@ -217,8 +344,9 @@ export function SettingsModal({
 
       stopVoicePreview();
       setPreviewError(null);
+      setPreviewNotice(null);
 
-      if (engine === "gemini-lite") {
+      if (engine !== "edge") {
         if (!hasStoredApiKey && apiKeyInput.trim().length === 0) {
           setPreviewError({
             slot,
@@ -226,10 +354,12 @@ export function SettingsModal({
           });
           return;
         }
-        if (!hasStoredApiKey && apiKeyInput.trim().length > 0) {
+        if (apiKeyInput.trim().length > 0) {
           setPreviewError({
             slot,
-            message: "Önizlemek için önce girdiğin API anahtarını kaydet.",
+            message: hasStoredApiKey
+              ? "Önizlemek için önce girdiğin yeni anahtarı yanındaki Anahtarı Güncelle düğmesiyle kaydet."
+              : "Önizlemek için önce girdiğin anahtarı yanındaki Anahtarı Kaydet düğmesiyle kaydet.",
           });
           return;
         }
@@ -240,7 +370,7 @@ export function SettingsModal({
       setLoadingPreviewSlot(slot);
 
       try {
-        const result = await previewVoice(engine, voice, language);
+        const result = await previewVoice(engine, voice, language, model);
         if (previewRequestIdRef.current !== requestId) {
           return;
         }
@@ -278,6 +408,14 @@ export function SettingsModal({
         previewSourceRef.current = source;
         setLoadingPreviewSlot(null);
         setPlayingPreviewSlot(slot);
+        if (engine !== "edge" && result.engineUsed === "edge") {
+          setPreviewNotice({
+            slot,
+            message:
+              result.fallbackNotice?.trim() ||
+              "Gemini kota sınırına ulaştığı için örnek ses Edge ile oynatıldı.",
+          });
+        }
         source.start(0);
       } catch (err) {
         if (previewRequestIdRef.current !== requestId) {
@@ -289,9 +427,11 @@ export function SettingsModal({
           slot,
           message: err instanceof Error ? err.message : "Örnek ses oynatılamadı.",
         });
+      } finally {
+        void onRefreshDiagnostics?.();
       }
     },
-    [apiKeyInput, hasStoredApiKey, loadingPreviewSlot, playingPreviewSlot, stopVoicePreview],
+    [apiKeyInput, hasStoredApiKey, loadingPreviewSlot, onRefreshDiagnostics, playingPreviewSlot, stopVoicePreview],
   );
 
   const handleSaveApiKey = async () => {
@@ -300,13 +440,14 @@ export function SettingsModal({
       return;
     }
     setIsUpdatingApiKey(true);
+    setIsConfirmingDeleteKey(false);
     setApiKeyError(null);
     setApiKeyNotice(null);
     try {
       await onSaveApiKey(trimmed);
       setApiKeyInput("");
       setShowKey(false);
-      setApiKeyNotice("API anahtarı güvenli kasaya kaydedildi.");
+      setApiKeyNotice("API anahtarı kaydedildi.");
     } catch (err) {
       setApiKeyError(err instanceof Error ? err.message : "API anahtarı kaydedilemedi.");
     } finally {
@@ -324,7 +465,11 @@ export function SettingsModal({
     try {
       await onClearApiKey();
       setApiKeyInput("");
+      setIsConfirmingDeleteKey(false);
       setApiKeyNotice("API anahtarı silindi.");
+      window.requestAnimationFrame(() => {
+        apiKeyInputRef.current?.focus();
+      });
     } catch (err) {
       setApiKeyError(err instanceof Error ? err.message : "API anahtarı silinemedi.");
     } finally {
@@ -332,23 +477,39 @@ export function SettingsModal({
     }
   };
 
+  useEffect(() => {
+    if (isConfirmingDeleteKey) {
+      cancelDeleteKeyButtonRef.current?.focus();
+    } else if (restoreDeleteKeyFocusRef.current) {
+      restoreDeleteKeyFocusRef.current = false;
+      deleteKeyTriggerButtonRef.current?.focus();
+    }
+  }, [isConfirmingDeleteKey]);
+
   const handleSave = useCallback(async () => {
-    if (isSaving) {
+    if (savingRef.current || isSaving || isUpdatingApiKey || isClearingCache) {
       return;
     }
+    savingRef.current = true;
     setIsSaving(true);
     setErrorMsg(null);
+    setApiKeyError(null);
+    setApiKeyNotice(null);
     try {
       const pendingKey = apiKeyInput.trim();
       await onSave(draft, pendingKey.length > 0 ? pendingKey : undefined);
-      setApiKeyInput("");
+      if (pendingKey.length > 0) {
+        setApiKeyInput("");
+        setShowKey(false);
+      }
       onCloseRef.current();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Ayarlar kaydedilemedi.");
     } finally {
+      savingRef.current = false;
       setIsSaving(false);
     }
-  }, [apiKeyInput, draft, isSaving, onSave]);
+  }, [apiKeyInput, draft, isClearingCache, isSaving, isUpdatingApiKey, onSave]);
 
   const handleSaveRef = useRef(handleSave);
   handleSaveRef.current = handleSave;
@@ -369,7 +530,18 @@ export function SettingsModal({
 
     return () => {
       window.cancelAnimationFrame(rafId);
-      previouslyFocused?.focus();
+      if (canRestoreFocusTo(previouslyFocused)) {
+        previouslyFocused.focus();
+      } else {
+        const mainEl = document.querySelector("main");
+        if (!mainEl?.inert && !mainEl?.hasAttribute("inert")) {
+          document
+            .querySelector<HTMLElement>(
+              'main button:not([disabled]):not([tabindex="-1"]), aside button:not([disabled]):not([tabindex="-1"])',
+            )
+            ?.focus();
+        }
+      }
     };
   }, [isOpen]);
 
@@ -379,8 +551,20 @@ export function SettingsModal({
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) {
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
+        if (isBusyRef.current) {
+          return;
+        }
+        if (isConfirmingDeleteKeyRef.current) {
+          restoreDeleteKeyFocusRef.current = true;
+          setIsConfirmingDeleteKey(false);
+          return;
+        }
         onCloseRef.current();
         return;
       }
@@ -395,7 +579,7 @@ export function SettingsModal({
       if (event.key === "Tab" && dialogRef.current) {
         const focusables = Array.from(
           dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-        );
+        ).filter((el) => el.getClientRects().length > 0);
         if (focusables.length === 0) {
           return;
         }
@@ -496,6 +680,9 @@ export function SettingsModal({
     }
   };
 
+  const resolvedVersion = updateResult?.currentVersion ?? appVersion;
+  const hasUnsavedApiKeyInput = apiKeyInput.trim().length > 0;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -503,17 +690,17 @@ export function SettingsModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-modal-title"
-      onClick={onClose}
+      onClick={requestClose}
     >
       <div
         ref={dialogRef}
-        className="flex max-h-[88dvh] w-full max-w-2xl flex-col border border-line-default bg-surface-card"
-        style={{ borderRadius: "var(--radius-panel)", boxShadow: "var(--shadow-modal)" }}
+        className="flex max-h-[88dvh] w-full max-w-2xl flex-col rounded-[var(--radius-panel)] border border-line-default bg-surface-card"
+        style={{ boxShadow: "var(--shadow-modal)" }}
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-line-subtle px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-amber-soft text-accent-amber">
+            <span className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] bg-accent-amber-soft text-accent-amber">
               <Settings className="h-4 w-4" aria-hidden="true" />
             </span>
             <div>
@@ -528,9 +715,10 @@ export function SettingsModal({
           <button
             ref={closeButtonRef}
             type="button"
-            onClick={onClose}
+            disabled={isBusy}
+            onClick={requestClose}
             aria-label="Ayarları kapat"
-            className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+            className="studio-btn flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -547,7 +735,7 @@ export function SettingsModal({
             {errorMsg && (
               <div
                 role="alert"
-                className="rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3.5 py-2.5 text-sm text-ink-primary"
+                className="rounded-[var(--radius-control)] border border-studio-crimson-border bg-studio-crimson-soft px-3.5 py-2.5 text-sm text-ink-primary"
               >
                 {errorMsg}
               </div>
@@ -564,24 +752,82 @@ export function SettingsModal({
                 </label>
 
                 {hasStoredApiKey && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-studio-emerald-border bg-studio-emerald-soft px-3 py-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-studio-emerald">
-                      <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border px-3 py-2 ${
+                      isUsingLocalFileFallback
+                        ? "border-accent-amber-border bg-accent-amber-soft"
+                        : "border-studio-emerald-border bg-studio-emerald-soft"
+                    }`}
+                  >
+                    <span
+                      className={`inline-flex items-start gap-1.5 text-xs font-medium ${
+                        isUsingLocalFileFallback ? "text-accent-amber" : "text-studio-emerald"
+                      }`}
+                    >
+                      {isUsingLocalFileFallback ? (
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      )}
                       <span>
-                        {settings.apiKeyInKeyring !== false
-                          ? `Anahtar sistem kasasında kayıtlı${settings.apiKeyHint ? ` (${settings.apiKeyHint})` : ""}`
-                          : `API anahtarı kayıtlı${settings.apiKeyHint ? ` (${settings.apiKeyHint})` : ""}`}
+                        {isUsingLocalFileFallback
+                          ? `Yerel ayar dosyasında kayıtlı${settings.apiKeyHint ? ` (${settings.apiKeyHint})` : ""} — işletim sistemi kasasına erişilemedi`
+                          : settings.apiKeyInKeyring === true
+                            ? `İşletim sistemi kasasında şifreli kayıtlı${settings.apiKeyHint ? ` (${settings.apiKeyHint})` : ""}`
+                            : `API anahtarı kayıtlı${settings.apiKeyHint ? ` (${settings.apiKeyHint})` : ""}`}
                       </span>
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleClearApiKey()}
-                      disabled={isUpdatingApiKey}
-                      className="studio-btn inline-flex items-center gap-1 rounded-md border border-studio-crimson-border bg-studio-crimson-fill px-2.5 py-1 text-[11px] font-semibold text-ink-primary hover:bg-studio-crimson-fill-hover disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <Trash2 className="h-3 w-3" aria-hidden="true" />
-                      <span>{isUpdatingApiKey ? "Siliniyor…" : "Anahtarı Sil"}</span>
-                    </button>
+
+                    {!isConfirmingDeleteKey ? (
+                      <button
+                        ref={deleteKeyTriggerButtonRef}
+                        type="button"
+                        onClick={() => {
+                          setApiKeyError(null);
+                          setApiKeyNotice(null);
+                          setIsConfirmingDeleteKey(true);
+                        }}
+                        disabled={isUpdatingApiKey}
+                        className="studio-btn inline-flex items-center gap-1 rounded-[var(--radius-chip)] border border-studio-crimson-border bg-studio-crimson-soft px-2.5 py-1 text-[11px] font-semibold text-ink-primary hover:bg-studio-crimson-fill disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        <span>Anahtarı Sil</span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1.5" role="group" aria-label="Anahtar silme onayı">
+                        <span className="text-[11px] font-medium text-ink-primary">Emin misin?</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleClearApiKey()}
+                          disabled={isUpdatingApiKey}
+                          className="studio-btn inline-flex items-center gap-1 rounded-[var(--radius-chip)] border border-studio-crimson-border bg-studio-crimson-fill px-2.5 py-1 text-[11px] font-semibold text-ink-primary hover:bg-studio-crimson-fill-hover disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {isUpdatingApiKey ? "Siliniyor…" : "Sil"}
+                        </button>
+                        <button
+                          ref={cancelDeleteKeyButtonRef}
+                          type="button"
+                          onClick={() => {
+                            restoreDeleteKeyFocusRef.current = true;
+                            setIsConfirmingDeleteKey(false);
+                          }}
+                          disabled={isUpdatingApiKey}
+                          className="studio-btn rounded-[var(--radius-chip)] border border-line-default bg-surface-card px-2 py-1 text-[11px] font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:opacity-50"
+                        >
+                          İptal
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {keyringWarning && (
+                  <div
+                    role="status"
+                    className="flex items-start gap-2 rounded-[var(--radius-control)] border border-accent-amber-border bg-accent-amber-soft px-3 py-2 text-xs text-ink-primary"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
+                    <span>{keyringWarning}</span>
                   </div>
                 )}
 
@@ -607,7 +853,7 @@ export function SettingsModal({
                       type="button"
                       onClick={() => setShowKey((prev) => !prev)}
                       aria-label={showKey ? "API anahtarını gizle" : "API anahtarını göster"}
-                      className="studio-btn absolute right-2 flex h-7 w-7 items-center justify-center rounded-md text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+                      className="studio-btn absolute right-2 flex h-7 w-7 items-center justify-center rounded-[var(--radius-chip)] text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
                     >
                       {showKey ? (
                         <EyeOff className="h-4 w-4" aria-hidden="true" />
@@ -619,8 +865,8 @@ export function SettingsModal({
                   <button
                     type="button"
                     onClick={() => void handleSaveApiKey()}
-                    disabled={isUpdatingApiKey || apiKeyInput.trim().length === 0}
-                    className="studio-btn inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded-[10px] border border-accent-amber-border bg-accent-amber-soft px-3 text-xs font-semibold text-accent-amber hover:bg-accent-amber-soft-hover disabled:cursor-not-allowed disabled:opacity-45"
+                    disabled={isUpdatingApiKey || !hasUnsavedApiKeyInput}
+                    className="studio-btn inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border border-accent-amber-border bg-accent-amber-soft px-3 text-xs font-semibold text-accent-amber hover:bg-accent-amber-soft-hover disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     {isUpdatingApiKey ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -630,6 +876,13 @@ export function SettingsModal({
                     <span>{hasStoredApiKey ? "Anahtarı Güncelle" : "Anahtarı Kaydet"}</span>
                   </button>
                 </div>
+
+                {hasUnsavedApiKeyInput && (
+                  <p className="text-xs text-accent-amber">
+                    Girdiğin anahtar henüz kaydedilmedi — yanındaki düğmeyle hemen kaydedebilir veya alttaki{" "}
+                    <strong className="font-semibold">Ayarları Kaydet</strong> ile tüm ayarlarla birlikte uygulayabilirsin.
+                  </p>
+                )}
 
                 {apiKeyNotice && (
                   <p
@@ -645,24 +898,28 @@ export function SettingsModal({
                 {apiKeyError && (
                   <p
                     role="alert"
-                    className="rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
+                    className="rounded-[var(--radius-control)] border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
                   >
                     {apiKeyError}
                   </p>
                 )}
 
                 <p className="text-xs text-ink-muted">
-                  Anahtar işletim sisteminin güvenli kasasında şifreli saklanır; arayüze geri gönderilmez ve üçüncü taraflarla paylaşılmaz.
+                  Anahtar öncelikle işletim sisteminin güvenli kasasında şifreli saklanır; kasa kullanılamıyorsa yalnızca bu cihazdaki yerel ayar dosyasına yazılır ve üçüncü taraflarla paylaşılmaz.
                 </p>
               </div>
 
-              <div className="overflow-hidden rounded-lg border border-accent-amber-border bg-surface-input">
+              <div className="rounded-[var(--radius-control)] border border-accent-amber-border bg-surface-input">
                 <button
                   type="button"
                   aria-expanded={isGuideOpen}
                   aria-controls="gemini-api-eli5-guide"
                   onClick={() => setIsGuideOpen((prev) => !prev)}
-                  className="studio-btn flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-surface-raised"
+                  className={`studio-btn flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-surface-raised focus-visible:outline-offset-[-2px] ${
+                    isGuideOpen
+                      ? "rounded-t-[calc(var(--radius-control)-1px)]"
+                      : "rounded-[calc(var(--radius-control)-1px)]"
+                  }`}
                 >
                   <span className="flex items-center gap-2 text-xs font-semibold text-ink-primary">
                     <BookOpen className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
@@ -686,7 +943,7 @@ export function SettingsModal({
 
                     <ol className="space-y-2.5">
                       <li className="flex items-start gap-2.5">
-                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-amber-soft font-mono text-[11px] font-semibold text-accent-amber">
+                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-[var(--radius-pill)] bg-accent-amber-soft font-mono text-[11px] font-semibold text-accent-amber">
                           1
                         </span>
                         <div className="space-y-1.5">
@@ -700,7 +957,7 @@ export function SettingsModal({
                             type="button"
                             disabled={isOpeningUrl}
                             onClick={() => void handleOpenAiStudio()}
-                            className="studio-btn inline-flex items-center gap-1.5 rounded-md border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-xs font-semibold text-accent-amber hover:bg-accent-amber-soft-hover disabled:opacity-50"
+                            className="studio-btn inline-flex items-center gap-1.5 rounded-[var(--radius-chip)] border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-xs font-semibold text-accent-amber hover:bg-accent-amber-soft-hover disabled:opacity-50"
                           >
                             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>
@@ -711,7 +968,7 @@ export function SettingsModal({
                       </li>
 
                       <li className="flex items-start gap-2.5">
-                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-amber-soft font-mono text-[11px] font-semibold text-accent-amber">
+                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-[var(--radius-pill)] bg-accent-amber-soft font-mono text-[11px] font-semibold text-accent-amber">
                           2
                         </span>
                         <p>
@@ -723,24 +980,28 @@ export function SettingsModal({
                       </li>
 
                       <li className="flex items-start gap-2.5">
-                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-amber-soft font-mono text-[11px] font-semibold text-accent-amber">
+                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-[var(--radius-pill)] bg-accent-amber-soft font-mono text-[11px] font-semibold text-accent-amber">
                           3
                         </span>
                         <p>
                           <strong className="font-semibold text-ink-primary">
                             Çıkan{" "}
-                            <code translate="no" className="rounded bg-surface-raised px-1 py-0.5 font-mono text-[11px] text-ink-primary">
+                            <code
+                              translate="no"
+                              className="rounded-[var(--radius-chip)] bg-surface-raised px-1 py-0.5 font-mono text-[11px] text-ink-primary"
+                            >
                               AIza…
                             </code>{" "}
                             kodunu kopyala ve yapıştır:
                           </strong>{" "}
-                          Kodu yukarıdaki <em>Google AI Studio API Anahtarı</em> kutusuna yapıştırıp aşağıdan{" "}
-                          <strong className="text-ink-primary">Ayarları Kaydet</strong>&apos;e bas.
+                          Kodu yukarıdaki <em>Google AI Studio API Anahtarı</em> kutusuna yapıştırıp yanındaki{" "}
+                          <strong className="text-ink-primary">Anahtarı Kaydet</strong> düğmesine bas (istersen doğrudan pencerenin altından{" "}
+                          <strong className="text-ink-primary">Ayarları Kaydet</strong> ile tüm ayarlarla birlikte kaydedebilirsin).
                         </p>
                       </li>
                     </ol>
 
-                    <div className="flex items-start gap-2 rounded-md border border-studio-emerald-border bg-studio-emerald-soft px-3 py-2 text-[11px] text-ink-primary">
+                    <div className="flex items-start gap-2 rounded-[var(--radius-control)] border border-studio-emerald-border bg-studio-emerald-soft px-3 py-2 text-[11px] text-ink-primary">
                       <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-emerald" aria-hidden="true" />
                       <p>
                         <strong className="font-semibold">Ücretsiz Kullanım Kotası + Hesapsız Seçenek:</strong>{" "}
@@ -758,14 +1019,18 @@ export function SettingsModal({
                   <label htmlFor="default-gemini-model" className="block text-sm font-medium text-ink-secondary">
                     Varsayılan Gemini Modeli
                   </label>
-                  <select
-                    id="default-gemini-model"
-                    value={draft.defaultGeminiModel}
-                    onChange={(event) =>
-                      setDraft((prev) => ({ ...prev, defaultGeminiModel: event.target.value }))
-                    }
-                    className="studio-input w-full px-3 py-2 text-sm text-ink-primary"
-                  >
+                    <select
+                      id="default-gemini-model"
+                      value={draft.defaultGeminiModel}
+                      onChange={(event) => {
+                        if (playingPreviewSlot === "gemini" || loadingPreviewSlot === "gemini") {
+                          stopVoicePreview();
+                        }
+                        setPreviewNotice((prev) => (prev?.slot === "gemini" ? null : prev));
+                        setDraft((prev) => ({ ...prev, defaultGeminiModel: event.target.value }));
+                      }}
+                      className="studio-input w-full px-3 py-2 text-sm text-ink-primary"
+                    >
                     {GEMINI_MODELS.map((model) => (
                       <option key={model.id} value={model.id}>
                         {model.label}
@@ -786,6 +1051,7 @@ export function SettingsModal({
                         if (playingPreviewSlot === "gemini" || loadingPreviewSlot === "gemini") {
                           stopVoicePreview();
                         }
+                        setPreviewNotice((prev) => (prev?.slot === "gemini" ? null : prev));
                         setDraft((prev) => ({ ...prev, defaultGeminiVoice: event.target.value }));
                       }}
                       className="studio-input min-w-0 flex-1 px-3 py-2 text-sm text-ink-primary"
@@ -799,7 +1065,15 @@ export function SettingsModal({
                     <button
                       type="button"
                       onClick={() =>
-                        void handlePreviewVoice("gemini", "gemini-lite", draft.defaultGeminiVoice, "en-tr")
+                        void handlePreviewVoice(
+                          "gemini",
+                          draft.defaultGeminiModel === "gemini-3.8-flash-tts"
+                            ? "gemini-flash"
+                            : "gemini-lite",
+                          draft.defaultGeminiVoice,
+                          "en-tr",
+                          draft.defaultGeminiModel,
+                        )
                       }
                       aria-label={
                         playingPreviewSlot === "gemini"
@@ -807,7 +1081,7 @@ export function SettingsModal({
                           : "Gemini sesini örnek dinle"
                       }
                       title="Örnek Dinle"
-                      className={`studio-btn inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-medium ${
+                      className={`studio-btn inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-medium ${
                         playingPreviewSlot === "gemini"
                           ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber hover:bg-accent-amber-soft-hover"
                           : "border-line-default bg-surface-raised text-ink-primary hover:border-line-strong"
@@ -826,10 +1100,21 @@ export function SettingsModal({
                 </div>
               </div>
 
+              {previewNotice?.slot === "gemini" && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-start gap-2 rounded-[var(--radius-control)] border border-accent-amber-border bg-accent-amber-soft px-3 py-2 text-xs text-ink-primary"
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
+                  <span>{previewNotice.message}</span>
+                </div>
+              )}
+
               {previewError?.slot === "gemini" && (
                 <p
                   role="alert"
-                  className="rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
+                  className="rounded-[var(--radius-control)] border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
                 >
                   {previewError.message}
                 </p>
@@ -837,13 +1122,18 @@ export function SettingsModal({
             </section>
 
             <section className="space-y-3.5 border-t border-line-subtle pt-4">
-              <h3 className="text-xs font-semibold tracking-wide text-ink-secondary">
-                Edge Seslendirme (Hesap Gerektirmeyen Yedek Sesler)
-              </h3>
+              <div className="space-y-0.5">
+                <h3 className="text-xs font-semibold tracking-wide text-ink-secondary">
+                  Edge Seslendirme ve Aksan Seçimi (Hesapsız)
+                </h3>
+                <p className="text-xs text-ink-muted">
+                  Britanya, Hindistan, Avustralya, İrlanda, Kanada ve ABD aksanlarıyla farklı konuşmacılara alışabilirsin.
+                </p>
+              </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <label htmlFor="edge-voice-en" className="block text-sm font-medium text-ink-secondary">
-                    İngilizce Ses (EN → TR)
+                    İngilizce Ses ve Aksan (EN → TR)
                   </label>
                   <div className="flex items-center gap-1.5">
                     <select
@@ -857,10 +1147,14 @@ export function SettingsModal({
                       }}
                       className="studio-input min-w-0 flex-1 px-3 py-2 text-sm text-ink-primary"
                     >
-                      {EDGE_EN_VOICES.map((voice) => (
-                        <option key={voice.id} value={voice.id}>
-                          {voice.label}
-                        </option>
+                      {EDGE_EN_VOICE_GROUPS.map((group) => (
+                        <optgroup key={group.group} label={group.group}>
+                          {group.voices.map((voice) => (
+                            <option key={voice.id} value={voice.id}>
+                              {voice.label}
+                            </option>
+                          ))}
+                        </optgroup>
                       ))}
                     </select>
                     <button
@@ -874,7 +1168,7 @@ export function SettingsModal({
                           : "İngilizce Edge sesini örnek dinle"
                       }
                       title="Örnek Dinle"
-                      className={`studio-btn inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-medium ${
+                      className={`studio-btn inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-medium ${
                         playingPreviewSlot === "edge-en"
                           ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber hover:bg-accent-amber-soft-hover"
                           : "border-line-default bg-surface-raised text-ink-primary hover:border-line-strong"
@@ -908,7 +1202,7 @@ export function SettingsModal({
                       }}
                       className="studio-input min-w-0 flex-1 px-3 py-2 text-sm text-ink-primary"
                     >
-                      {EDGE_TR_VOICES.map((voice) => (
+                      {EDGE_TR_VOICE_OPTIONS.map((voice) => (
                         <option key={voice.id} value={voice.id}>
                           {voice.label}
                         </option>
@@ -925,7 +1219,7 @@ export function SettingsModal({
                           : "Türkçe Edge sesini örnek dinle"
                       }
                       title="Örnek Dinle"
-                      className={`studio-btn inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded-[10px] border px-2.5 text-xs font-medium ${
+                      className={`studio-btn inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-medium ${
                         playingPreviewSlot === "edge-tr"
                           ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber hover:bg-accent-amber-soft-hover"
                           : "border-line-default bg-surface-raised text-ink-primary hover:border-line-strong"
@@ -947,7 +1241,7 @@ export function SettingsModal({
               {(previewError?.slot === "edge-en" || previewError?.slot === "edge-tr") && (
                 <p
                   role="alert"
-                  className="rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
+                  className="rounded-[var(--radius-control)] border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
                 >
                   {previewError.message}
                 </p>
@@ -959,7 +1253,7 @@ export function SettingsModal({
                 Varsayılan Miks Dengesi
               </h3>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-2 rounded-lg border border-line-subtle bg-surface-input p-3.5">
+                <div className="space-y-2 rounded-[var(--radius-control)] border border-line-subtle bg-surface-input p-3.5">
                   <div className="flex items-center justify-between">
                     <label htmlFor="default-orig-gain" className="text-sm font-medium text-ink-secondary">
                       Orijinal Konuşma
@@ -975,6 +1269,7 @@ export function SettingsModal({
                     max={100}
                     step={5}
                     value={Math.round(draft.defaultOriginalGain * 100)}
+                    aria-valuetext={`Yüzde ${Math.round(draft.defaultOriginalGain * 100)}`}
                     onChange={(event) =>
                       setDraft((prev) => ({
                         ...prev,
@@ -995,7 +1290,7 @@ export function SettingsModal({
                   </div>
                 </div>
 
-                <div className="space-y-2 rounded-lg border border-line-subtle bg-surface-input p-3.5">
+                <div className="space-y-2 rounded-[var(--radius-control)] border border-line-subtle bg-surface-input p-3.5">
                   <div className="flex items-center justify-between">
                     <label htmlFor="default-trans-gain" className="text-sm font-medium text-ink-secondary">
                       Çeviri Sesim
@@ -1011,6 +1306,7 @@ export function SettingsModal({
                     max={150}
                     step={5}
                     value={Math.round(draft.defaultTranslationGain * 100)}
+                    aria-valuetext={`Yüzde ${Math.round(draft.defaultTranslationGain * 100)}`}
                     onChange={(event) =>
                       setDraft((prev) => ({
                         ...prev,
@@ -1039,7 +1335,7 @@ export function SettingsModal({
               </h3>
               <div className="flex flex-wrap items-center gap-2">
                 <div
-                  className="min-w-0 flex-1 truncate rounded-lg border border-line-subtle bg-surface-input px-3 py-2 font-mono text-xs text-ink-secondary"
+                  className="min-w-0 flex-1 truncate rounded-[var(--radius-control)] border border-line-subtle bg-surface-input px-3 py-2 font-mono text-xs text-ink-secondary"
                   title={draft.outputDir ?? "Varsayılan uygulama kayıt klasörü"}
                 >
                   {draft.outputDir ?? "Varsayılan uygulama kayıt klasörü"}
@@ -1047,7 +1343,7 @@ export function SettingsModal({
                 <button
                   type="button"
                   onClick={handlePickOutputDir}
-                  className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-default bg-surface-raised px-3 py-2 text-xs font-medium text-ink-primary hover:border-line-strong"
+                  className="studio-btn inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-line-default bg-surface-raised px-3 py-2 text-xs font-medium text-ink-primary hover:border-line-strong"
                 >
                   <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
                   Klasör Seç
@@ -1056,13 +1352,16 @@ export function SettingsModal({
                   <button
                     type="button"
                     onClick={() => setDraft((prev) => ({ ...prev, outputDir: null }))}
-                    className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-subtle px-3 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+                    className="studio-btn inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-line-subtle px-3 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
                   >
                     <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                     Varsayılan
                   </button>
                 )}
               </div>
+              <p className="text-xs text-ink-muted">
+                Yeni klasör yalnızca bundan sonraki kayıtlar için geçerlidir; mevcut oturumlar taşınana kadar eski klasörde kalır.
+              </p>
             </section>
 
             <section className="space-y-3 border-t border-line-subtle pt-4">
@@ -1072,19 +1371,19 @@ export function SettingsModal({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <HardDrive className="h-4 w-4 text-ink-muted" aria-hidden="true" />
-                  <p className="text-xs text-ink-muted tabular-nums">
+                  <p className="text-xs tabular-nums text-ink-muted">
                     {cacheStats
                       ? `${cacheStats.entryCount} ses dosyası · ${formatBytes(cacheStats.totalBytes)}`
                       : cacheStatsLoaded
-                        ? "Önbellek bilgisi alınamadı (masaüstü uygulaması dışında)"
+                        ? "Önbellek bilgisi şu an kullanılamıyor."
                         : "Önbellek bilgisi yükleniyor…"}
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => void handleClearCache()}
-                  disabled={isClearingCache || !cacheStats || cacheStats.entryCount === 0}
-                  className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-studio-crimson-border bg-studio-crimson-fill px-3 py-1.5 text-xs font-medium text-ink-primary hover:bg-studio-crimson-fill-hover disabled:cursor-not-allowed disabled:opacity-45"
+                  disabled={isClearingCache || isPreparingTts || !cacheStats || cacheStats.entryCount === 0}
+                  className="studio-btn inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-studio-crimson-border bg-studio-crimson-fill px-3 py-1.5 text-xs font-medium text-ink-primary hover:bg-studio-crimson-fill-hover disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   {isClearingCache ? "Temizleniyor…" : "Önbelleği Temizle"}
@@ -1103,7 +1402,7 @@ export function SettingsModal({
               {cacheError && (
                 <p
                   role="alert"
-                  className="rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
+                  className="rounded-[var(--radius-control)] border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
                 >
                   {cacheError}
                 </p>
@@ -1125,13 +1424,13 @@ export function SettingsModal({
               </h3>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="font-mono text-xs tabular-nums text-ink-secondary">
-                  Kabin v{updateResult?.currentVersion ?? "0.1.0"}
+                  {resolvedVersion ? `Kabin v${resolvedVersion}` : "Kabin (Web önizleme)"}
                 </p>
                 <button
                   type="button"
                   onClick={() => void handleCheckUpdates()}
                   disabled={isCheckingUpdates}
-                  className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-default bg-surface-raised px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-55"
+                  className="studio-btn inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-line-default bg-surface-raised px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-55"
                 >
                   {isCheckingUpdates ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-amber" aria-hidden="true" />
@@ -1157,7 +1456,7 @@ export function SettingsModal({
                 <div
                   role="status"
                   aria-live="polite"
-                  className="space-y-2.5 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-3.5 py-3 text-xs text-ink-primary"
+                  className="space-y-2.5 rounded-[var(--radius-control)] border border-accent-amber-border bg-accent-amber-soft px-3.5 py-3 text-xs text-ink-primary"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-accent-amber">
@@ -1171,7 +1470,7 @@ export function SettingsModal({
                             void handleOpenReleaseUrl(updateResult.releaseUrl);
                           }
                         }}
-                        className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-xs font-semibold text-accent-amber hover:bg-accent-amber-soft-hover"
+                        className="studio-btn inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-xs font-semibold text-accent-amber hover:bg-accent-amber-soft-hover"
                       >
                         <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                         İndirme Sayfasını Aç
@@ -1190,7 +1489,7 @@ export function SettingsModal({
                 <p
                   role="status"
                   aria-live="polite"
-                  className="rounded-lg border border-line-subtle bg-surface-input px-3 py-2 text-xs text-ink-secondary"
+                  className="rounded-[var(--radius-control)] border border-line-subtle bg-surface-input px-3 py-2 text-xs text-ink-secondary"
                 >
                   {updateResult.message}
                 </p>
@@ -1199,7 +1498,7 @@ export function SettingsModal({
               {updateError && (
                 <p
                   role="alert"
-                  className="rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
+                  className="rounded-[var(--radius-control)] border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
                 >
                   {updateError}
                 </p>
@@ -1210,20 +1509,32 @@ export function SettingsModal({
           <div className="flex items-center justify-end gap-2.5 border-t border-line-subtle px-5 py-3.5">
             <button
               type="button"
-              onClick={onClose}
-              className="studio-btn inline-flex items-center gap-2 rounded-lg border border-line-default px-3.5 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+              disabled={isBusy}
+              onClick={requestClose}
+              className="studio-btn inline-flex items-center gap-2 rounded-[var(--radius-control)] border border-line-default px-3.5 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
             >
               İptal
               <kbd className="studio-kbd">Esc</kbd>
             </button>
             <button
               type="submit"
-              disabled={isSaving}
-              className="studio-btn inline-flex items-center gap-2 rounded-lg bg-accent-amber px-4 py-2 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover disabled:opacity-60"
+              disabled={isBusy}
+              className="studio-btn inline-flex items-center gap-2 rounded-[var(--radius-control)] bg-accent-amber px-4 py-2 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover disabled:opacity-60"
             >
               <Save className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{isSaving ? "Kaydediliyor…" : "Ayarları Kaydet"}</span>
-              <kbd className="studio-kbd-on-accent">{saveShortcut}</kbd>
+              <span className="inline-flex items-center gap-0.5">
+                {saveKeys.map((keyLabel, idx) => (
+                  <Fragment key={keyLabel}>
+                    {idx > 0 && (
+                      <span aria-hidden="true" className="font-mono text-[9px] text-ink-on-accent/70">
+                        +
+                      </span>
+                    )}
+                    <kbd className="studio-kbd-on-accent">{keyLabel}</kbd>
+                  </Fragment>
+                ))}
+              </span>
             </button>
           </div>
         </form>

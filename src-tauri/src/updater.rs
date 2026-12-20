@@ -6,23 +6,123 @@ use serde::Deserialize;
 
 use crate::models::UpdateCheckResult;
 
-pub const DEFAULT_GITHUB_REPO: &str = "berkaymanci/kabin";
+pub const DEFAULT_GITHUB_REPO: &str = "ismimberkay/kabin";
 
 const GITHUB_API_BASE: &str = "https://api.github.com/repos";
 const GITHUB_RELEASE_URL_PREFIX: &str = "https://github.com/";
 const REQUEST_TIMEOUT_SECS: u64 = 8;
+const MAX_UPDATE_RESPONSE_BYTES: usize = 512 * 1024;
 
-pub fn sanitize_release_url(url: Option<String>) -> Option<String> {
+pub fn is_valid_github_repo(repo: &str) -> bool {
+    let trimmed = repo.trim();
+    let Some((owner, name)) = trimmed.split_once('/') else {
+        return false;
+    };
+    if name.contains('/') {
+        return false;
+    }
+    let valid_segment = |seg: &str| {
+        !seg.is_empty()
+            && seg.len() <= 100
+            && seg != "."
+            && seg != ".."
+            && !seg.contains("..")
+            && seg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    valid_segment(owner) && valid_segment(name)
+}
+
+fn is_valid_release_segment(seg: &str) -> bool {
+    !seg.is_empty()
+        && seg.len() <= 200
+        && seg != "."
+        && seg != ".."
+        && !seg.contains("..")
+        && seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'))
+}
+
+fn is_valid_release_tag_segment(seg: &str) -> bool {
+    if seg.is_empty() || seg.len() > 200 || seg == "." || seg == ".." || seg.contains("..") {
+        return false;
+    }
+    let bytes = seg.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' {
+            if i + 2 < bytes.len() && bytes[i + 1] == b'2' && matches!(bytes[i + 2], b'B' | b'b') {
+                i += 3;
+                continue;
+            }
+            return false;
+        }
+        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+') {
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn sanitize_release_url_for_repo(url: Option<String>, repo: &str) -> Option<String> {
+    let scoped_repo = if is_valid_github_repo(repo) {
+        repo.trim()
+    } else {
+        DEFAULT_GITHUB_REPO
+    };
+    let expected_prefix = format!("{GITHUB_RELEASE_URL_PREFIX}{scoped_repo}/releases/");
+
     url.and_then(|raw| {
         let trimmed = raw.trim();
-        if trimmed.starts_with(GITHUB_RELEASE_URL_PREFIX)
-            && !trimmed.chars().any(char::is_whitespace)
+        if trimmed.len() <= expected_prefix.len()
+            || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+            || trimmed.contains("..")
+            || trimmed.contains('\\')
+            || trimmed.contains('@')
         {
+            return None;
+        }
+        if !trimmed.starts_with(GITHUB_RELEASE_URL_PREFIX) {
+            return None;
+        }
+        let prefix_matches = trimmed
+            .get(..expected_prefix.len())
+            .map(|p| p.eq_ignore_ascii_case(&expected_prefix))
+            .unwrap_or(false);
+        if !prefix_matches {
+            return None;
+        }
+        let suffix = &trimmed[expected_prefix.len()..];
+        let valid_suffix = if suffix == "latest" {
+            true
+        } else if let Some(tag) = suffix.strip_prefix("tag/") {
+            is_valid_release_tag_segment(tag)
+        } else if let Some(rest) = suffix.strip_prefix("download/") {
+            if let Some((tag, asset)) = rest.split_once('/') {
+                !asset.contains('/')
+                    && is_valid_release_tag_segment(tag)
+                    && is_valid_release_segment(asset)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if valid_suffix {
             Some(trimmed.to_string())
         } else {
             None
         }
     })
+}
+
+pub fn sanitize_release_url(url: Option<String>) -> Option<String> {
+    sanitize_release_url_for_repo(url, DEFAULT_GITHUB_REPO)
 }
 
 #[derive(Debug, Deserialize)]
@@ -34,6 +134,8 @@ struct GitHubRelease {
     body: Option<String>,
     #[serde(default)]
     draft: bool,
+    #[serde(default)]
+    prerelease: bool,
 }
 
 pub fn parse_semver(raw: &str) -> Option<Version> {
@@ -48,20 +150,24 @@ pub fn parse_semver(raw: &str) -> Option<Version> {
 pub fn is_newer_version(current: &str, latest: &str) -> Option<bool> {
     let current_ver = parse_semver(current)?;
     let latest_ver = parse_semver(latest)?;
-    Some(latest_ver > current_ver)
+    if current_ver.pre.is_empty() && !latest_ver.pre.is_empty() {
+        return Some(false);
+    }
+    Some(latest_ver.cmp_precedence(&current_ver).is_gt())
 }
 
 pub fn resolve_github_repo(repo: Option<&str>) -> String {
     if let Some(explicit) = repo {
         let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
+        if is_valid_github_repo(trimmed) {
             return trimmed.to_string();
         }
     }
 
+    #[cfg(debug_assertions)]
     if let Ok(env_repo) = std::env::var("KABIN_GITHUB_REPO") {
         let trimmed = env_repo.trim();
-        if !trimmed.is_empty() {
+        if is_valid_github_repo(trimmed) {
             return trimmed.to_string();
         }
     }
@@ -94,6 +200,14 @@ fn not_published_result(current_version: &str) -> UpdateCheckResult {
 }
 
 pub fn evaluate_release_json(current_version: &str, payload: &str) -> UpdateCheckResult {
+    evaluate_release_json_for_repo(current_version, payload, DEFAULT_GITHUB_REPO)
+}
+
+pub fn evaluate_release_json_for_repo(
+    current_version: &str,
+    payload: &str,
+    repo: &str,
+) -> UpdateCheckResult {
     let Ok(release) = serde_json::from_str::<GitHubRelease>(payload) else {
         return offline_result(
             current_version,
@@ -106,10 +220,7 @@ pub fn evaluate_release_json(current_version: &str, payload: &str) -> UpdateChec
     }
 
     let Some(latest_ver) = parse_semver(&release.tag_name) else {
-        return offline_result(
-            current_version,
-            "Yayınlanan sürüm numarası çözümlenemedi.",
-        );
+        return offline_result(current_version, "Yayınlanan sürüm numarası çözümlenemedi.");
     };
 
     let release_notes = release.body.and_then(|notes| {
@@ -121,10 +232,16 @@ pub fn evaluate_release_json(current_version: &str, payload: &str) -> UpdateChec
         }
     });
 
-    let release_url = sanitize_release_url(release.html_url);
+    let release_url = sanitize_release_url_for_repo(release.html_url, repo);
 
     let update_available = parse_semver(current_version)
-        .map(|current_ver| latest_ver > current_ver)
+        .map(|current_ver| {
+            if current_ver.pre.is_empty() && (release.prerelease || !latest_ver.pre.is_empty()) {
+                false
+            } else {
+                latest_ver.cmp_precedence(&current_ver).is_gt()
+            }
+        })
         .unwrap_or(false);
 
     if update_available {
@@ -150,15 +267,29 @@ pub fn evaluate_release_json(current_version: &str, payload: &str) -> UpdateChec
     }
 }
 
-pub async fn check_for_updates(current_version: &str, repo: Option<&str>) -> UpdateCheckResult {
-    let Ok(client) = reqwest::Client::builder()
+pub fn build_update_http_client() -> Result<reqwest::Client, reqwest::Error> {
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            attempt.error("too many redirects")
+        } else if attempt.url().scheme() == "https"
+            && attempt.url().host_str() == Some("api.github.com")
+        {
+            attempt.follow()
+        } else {
+            attempt.error("disallowed redirect target")
+        }
+    });
+
+    reqwest::Client::builder()
+        .https_only(true)
+        .redirect(redirect_policy)
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .build()
-    else {
-        return offline_result(
-            current_version,
-            "Güncelleme istemcisi başlatılamadı.",
-        );
+}
+
+pub async fn check_for_updates(current_version: &str, repo: Option<&str>) -> UpdateCheckResult {
+    let Ok(client) = build_update_http_client() else {
+        return offline_result(current_version, "Güncelleme istemcisi başlatılamadı.");
     };
 
     check_for_updates_with_client(&client, current_version, repo).await
@@ -173,7 +304,7 @@ pub async fn check_for_updates_with_client(
     let url = format!("{GITHUB_API_BASE}/{resolved_repo}/releases/latest");
 
     let user_agent = format!("Kabin/{current_version}");
-    let response = match client
+    let mut response = match client
         .get(&url)
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .header("User-Agent", user_agent)
@@ -201,8 +332,41 @@ pub async fn check_for_updates_with_client(
         );
     }
 
-    match response.text().await {
-        Ok(body) => evaluate_release_json(current_version, &body),
+    if response
+        .content_length()
+        .map(|len| len > MAX_UPDATE_RESPONSE_BYTES as u64)
+        .unwrap_or(false)
+    {
+        return offline_result(
+            current_version,
+            "Güncelleme yanıtı güvenlik boyut sınırını aşıyor.",
+        );
+    }
+
+    let mut body_bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if body_bytes.len().saturating_add(chunk.len()) > MAX_UPDATE_RESPONSE_BYTES {
+                    return offline_result(
+                        current_version,
+                        "Güncelleme yanıtı güvenlik boyut sınırını aşıyor.",
+                    );
+                }
+                body_bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(_) => {
+                return offline_result(
+                    current_version,
+                    "Güncelleme yanıtı okunamadı. Daha sonra tekrar dene.",
+                );
+            }
+        }
+    }
+
+    match String::from_utf8(body_bytes) {
+        Ok(body) => evaluate_release_json_for_repo(current_version, &body, &resolved_repo),
         Err(_) => offline_result(
             current_version,
             "Güncelleme yanıtı okunamadı. Daha sonra tekrar dene.",
@@ -221,16 +385,61 @@ mod tests {
         assert_eq!(is_newer_version("0.2.0", "v0.1.9"), Some(false));
         assert_eq!(is_newer_version("0.2.0-beta.1", "v0.2.0"), Some(true));
         assert_eq!(is_newer_version("0.2.0", "v0.2.0-rc.1"), Some(false));
-        assert_eq!(is_newer_version("0.1.0", "v0.2.0-beta.1"), Some(true));
-        assert_eq!(is_newer_version("0.2.0-alpha.1", "v0.2.0-beta.1"), Some(true));
+        assert_eq!(is_newer_version("0.1.0", "v0.2.0-beta.1"), Some(false));
+        assert_eq!(
+            is_newer_version("0.2.0-alpha.1", "v0.2.0-beta.1"),
+            Some(true)
+        );
+        assert_eq!(is_newer_version("0.1.0", "v0.1.0+20261220"), Some(false));
+        assert_eq!(
+            is_newer_version("0.1.0+20261219", "v0.1.0+20261220"),
+            Some(false)
+        );
+        assert_eq!(is_newer_version("0.1.0", "v0.2.0+20261220"), Some(true));
         assert_eq!(is_newer_version("0.1.0", "not-a-version"), None);
+    }
+
+    #[test]
+    fn evaluate_release_json_suppresses_prerelease_for_stable_and_ignores_build_metadata() {
+        let prerelease_flag = r#"{
+            "tag_name": "v0.2.0",
+            "html_url": "https://github.com/ismimberkay/kabin/releases/tag/v0.2.0",
+            "draft": false,
+            "prerelease": true
+        }"#;
+        let stable_res = evaluate_release_json("0.1.0", prerelease_flag);
+        assert!(!stable_res.update_available);
+        assert_eq!(stable_res.status, "up_to_date");
+
+        let pre_tag = r#"{
+            "tag_name": "v0.2.0-beta.2",
+            "html_url": "https://github.com/ismimberkay/kabin/releases/tag/v0.2.0-beta.2",
+            "draft": false,
+            "prerelease": true
+        }"#;
+        let stable_vs_pre = evaluate_release_json("0.1.0", pre_tag);
+        assert!(!stable_vs_pre.update_available);
+        let pre_vs_pre = evaluate_release_json("0.2.0-beta.1", pre_tag);
+        assert!(pre_vs_pre.update_available);
+
+        let build_meta_same = r#"{
+            "tag_name": "v0.1.0+20261220",
+            "html_url": "https://github.com/ismimberkay/kabin/releases/tag/v0.1.0%2B20261220",
+            "draft": false
+        }"#;
+        let build_res = evaluate_release_json("0.1.0", build_meta_same);
+        assert!(!build_res.update_available);
+        assert_eq!(
+            build_res.release_url.as_deref(),
+            Some("https://github.com/ismimberkay/kabin/releases/tag/v0.1.0%2B20261220")
+        );
     }
 
     #[test]
     fn evaluate_release_json_detects_update_available() {
         let json = r#"{
             "tag_name": "v0.2.0",
-            "html_url": "https://github.com/berkaymanci/kabin/releases/tag/v0.2.0",
+            "html_url": "https://github.com/ismimberkay/kabin/releases/tag/v0.2.0",
             "body": "  Keyring support and archive search.  ",
             "draft": false
         }"#;
@@ -242,7 +451,7 @@ mod tests {
         assert_eq!(result.status, "update_available");
         assert_eq!(
             result.release_url.as_deref(),
-            Some("https://github.com/berkaymanci/kabin/releases/tag/v0.2.0")
+            Some("https://github.com/ismimberkay/kabin/releases/tag/v0.2.0")
         );
         assert_eq!(
             result.release_notes.as_deref(),
@@ -254,7 +463,7 @@ mod tests {
     fn evaluate_release_json_handles_up_to_date_and_older_remote() {
         let same_json = r#"{
             "tag_name": "v0.1.0",
-            "html_url": "https://github.com/berkaymanci/kabin/releases/tag/v0.1.0",
+            "html_url": "https://github.com/ismimberkay/kabin/releases/tag/v0.1.0",
             "body": "   "
         }"#;
         let same = evaluate_release_json("0.1.0", same_json);
@@ -265,7 +474,7 @@ mod tests {
 
         let older_json = r#"{
             "tag_name": "v0.1.9",
-            "html_url": "https://github.com/berkaymanci/kabin/releases/tag/v0.1.9"
+            "html_url": "https://github.com/ismimberkay/kabin/releases/tag/v0.1.9"
         }"#;
         let older = evaluate_release_json("0.2.0", older_json);
         assert!(!older.update_available);
@@ -301,18 +510,17 @@ mod tests {
     #[test]
     fn evaluate_release_json_enforces_github_https_url_allowlist() {
         let disallowed_cases = [
-            "http://github.com/berkaymanci/kabin/releases/tag/v0.2.0",
-            "https://github.com.evil.example/berkaymanci/kabin/releases/tag/v0.2.0",
+            "http://github.com/ismimberkay/kabin/releases/tag/v0.2.0",
+            "https://github.com.evil.example/ismimberkay/kabin/releases/tag/v0.2.0",
             "javascript:alert(1)",
             "file:///C:/Windows/System32/calc.exe",
-            "https://evil.example/https://github.com/berkaymanci/kabin",
+            "https://evil.example/https://github.com/ismimberkay/kabin",
             "   ",
         ];
 
         for bad_url in disallowed_cases {
-            let payload = format!(
-                r#"{{"tag_name": "v0.2.0", "html_url": "{bad_url}", "draft": false}}"#
-            );
+            let payload =
+                format!(r#"{{"tag_name": "v0.2.0", "html_url": "{bad_url}", "draft": false}}"#);
             let result = evaluate_release_json("0.1.0", &payload);
             assert!(result.update_available);
             assert_eq!(result.release_url, None, "should reject {bad_url}");
@@ -320,13 +528,96 @@ mod tests {
 
         let valid_payload = r#"{
             "tag_name": "v0.2.0",
-            "html_url": "  https://github.com/berkaymanci/kabin/releases/tag/v0.2.0  ",
+            "html_url": "  https://github.com/ismimberkay/kabin/releases/tag/v0.2.0  ",
             "draft": false
         }"#;
         let valid = evaluate_release_json("0.1.0", valid_payload);
         assert_eq!(
             valid.release_url.as_deref(),
-            Some("https://github.com/berkaymanci/kabin/releases/tag/v0.2.0")
+            Some("https://github.com/ismimberkay/kabin/releases/tag/v0.2.0")
         );
+    }
+
+    #[test]
+    fn resolve_github_repo_validates_owner_repo_format() {
+        assert_eq!(
+            resolve_github_repo(Some("../evil/repo")),
+            DEFAULT_GITHUB_REPO
+        );
+        assert_eq!(
+            resolve_github_repo(Some("owner/repo/extra")),
+            DEFAULT_GITHUB_REPO
+        );
+        assert_eq!(
+            resolve_github_repo(Some("owner/repo?foo=1#bar")),
+            DEFAULT_GITHUB_REPO
+        );
+        assert_eq!(resolve_github_repo(Some("only-owner")), DEFAULT_GITHUB_REPO);
+        assert_eq!(resolve_github_repo(Some("owner/..")), DEFAULT_GITHUB_REPO);
+        assert_eq!(
+            resolve_github_repo(Some("valid_Org-1/repo.name_2")),
+            "valid_Org-1/repo.name_2"
+        );
+    }
+
+    #[test]
+    fn sanitize_release_url_scopes_to_resolved_repo() {
+        let foreign_repo_payload = r#"{
+            "tag_name": "v0.2.0",
+            "html_url": "https://github.com/attacker/kabin/releases/tag/v0.2.0",
+            "draft": false
+        }"#;
+        let result = evaluate_release_json("0.1.0", foreign_repo_payload);
+        assert_eq!(result.release_url, None);
+
+        let prefix_trick_payload = r#"{
+            "tag_name": "v0.2.0",
+            "html_url": "https://github.com/ismimberkay/kabin-evil/releases/tag/v0.2.0",
+            "draft": false
+        }"#;
+        let result_trick = evaluate_release_json("0.1.0", prefix_trick_payload);
+        assert_eq!(result_trick.release_url, None);
+
+        for bad_path in [
+            "https://github.com/ismimberkay/kabin/issues/1",
+            "https://github.com/ismimberkay/kabin/releases/",
+            "https://github.com/ismimberkay/kabin/releases/%2e%2e/issues",
+            "https://github.com/ismimberkay/kabin/releases/%2E%2E/issues",
+            "https://github.com/ismimberkay/kabin/releases/tag/v0.2.0\x00",
+            "https://github.com/ismimberkay/kabin/releases/tag/v0.2.0\x1f",
+            "https://github.com/ismimberkay/kabin/releases/tag/v0.2.0?foo=1",
+            "https://github.com/ismimberkay/kabin/releases/tag/v0.2.0#frag",
+            "https://github.com/ismimberkay/kabin/releases/tag/v0.2.0\"calc",
+            "https://github.com/ismimberkay/kabin/releases/tag/v0.2.0'calc",
+            "https://github.com/ismimberkay/kabin/releases/tag/v0.2.0%20",
+            "https://github.com/ismimberkay/kabin/releases/tag/v0.2.0/extra",
+            "https://github.com/ismimberkay/kabin/releases/tag/",
+            "https://github.com/ismimberkay/kabin/releases/latest/",
+            "https://github.com/ismimberkay/kabin/releases/download/v0.2.0",
+            "https://github.com/ismimberkay/kabin/releases/download/v0.2.0/a/b",
+            "https://github.com/ismimberkay/kabin/releases/other/v0.2.0",
+        ] {
+            assert_eq!(
+                sanitize_release_url(Some(bad_path.to_string())),
+                None,
+                "expected release URL '{bad_path}' to be rejected"
+            );
+        }
+
+        for good_path in [
+            "https://github.com/ismimberkay/kabin/releases/latest",
+            "https://github.com/ismimberkay/kabin/releases/tag/v0.2.0-rc.1",
+            "https://github.com/ismimberkay/kabin/releases/tag/v0.2.0+20261220",
+            "https://github.com/ismimberkay/kabin/releases/tag/v0.2.0%2B20261220",
+            "https://github.com/ismimberkay/kabin/releases/tag/v0.2.0%2b20261220",
+            "https://github.com/ismimberkay/kabin/releases/download/v0.2.0+20261220/Kabin_0.2.0+20261220_x64-setup.exe",
+            "https://github.com/ismimberkay/kabin/releases/download/v0.2.0/Kabin_0.2.0_x64-setup.exe",
+        ] {
+            assert_eq!(
+                sanitize_release_url(Some(good_path.to_string())).as_deref(),
+                Some(good_path),
+                "expected release URL '{good_path}' to be accepted"
+            );
+        }
     }
 }

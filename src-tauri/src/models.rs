@@ -57,6 +57,8 @@ pub struct TtsResult {
     pub mime_type: String,
     pub from_cache: bool,
     pub engine_used: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_used: Option<String>,
     pub fallback_notice: Option<String>,
     pub chunks: Vec<TextChunkMeta>,
 }
@@ -67,6 +69,15 @@ pub struct CacheStats {
     pub entry_count: usize,
     pub total_bytes: u64,
     pub cache_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoothPeekStats {
+    pub peek_count: u32,
+    pub total_peek_duration_sec: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_peek_at_sec: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +98,12 @@ pub struct SaveSessionPayload {
     pub normalize: bool,
     pub stereo_split: bool,
     pub duration_sec: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peek_stats: Option<BoothPeekStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunks: Option<Vec<TextChunkMeta>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,14 +141,20 @@ pub struct SessionMetadata {
     pub normalize: bool,
     pub stereo_split: bool,
     pub duration_sec: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peek_stats: Option<BoothPeekStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunks: Option<Vec<TextChunkMeta>>,
 }
 
 fn default_hide_text() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     #[serde(default)]
     pub gemini_api_key: String,
@@ -156,6 +179,33 @@ pub struct AppSettings {
     pub has_api_key: bool,
     #[serde(default)]
     pub api_key_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyring_warning: Option<String>,
+}
+
+impl std::fmt::Debug for AppSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppSettings")
+            .field("gemini_api_key", &"[REDACTED]")
+            .field("default_gemini_model", &self.default_gemini_model)
+            .field("default_gemini_voice", &self.default_gemini_voice)
+            .field("default_edge_voice_en", &self.default_edge_voice_en)
+            .field("default_edge_voice_tr", &self.default_edge_voice_tr)
+            .field("preferred_mic_id", &self.preferred_mic_id)
+            .field("default_original_gain", &self.default_original_gain)
+            .field("default_translation_gain", &self.default_translation_gain)
+            .field("echo_cancellation", &self.echo_cancellation)
+            .field("auto_gain_control", &self.auto_gain_control)
+            .field("noise_suppression", &self.noise_suppression)
+            .field("output_dir", &self.output_dir)
+            .field("onboarding_completed", &self.onboarding_completed)
+            .field("hide_text_during_practice", &self.hide_text_during_practice)
+            .field("api_key_in_keyring", &self.api_key_in_keyring)
+            .field("has_api_key", &self.has_api_key)
+            .field("api_key_hint", &self.api_key_hint)
+            .field("keyring_warning", &self.keyring_warning)
+            .finish()
+    }
 }
 
 impl Default for AppSettings {
@@ -178,6 +228,7 @@ impl Default for AppSettings {
             api_key_in_keyring: false,
             has_api_key: false,
             api_key_hint: None,
+            keyring_warning: None,
         }
     }
 }
@@ -310,9 +361,11 @@ mod tests {
 
     #[test]
     fn redacted_for_ui_strips_raw_secret_and_populates_metadata() {
-        let mut settings = AppSettings::default();
-        settings.gemini_api_key = "AIzaSySecretKey99997xQ2".to_string();
-        settings.api_key_in_keyring = true;
+        let settings = AppSettings {
+            gemini_api_key: "AIzaSySecretKey99997xQ2".to_string(),
+            api_key_in_keyring: true,
+            ..Default::default()
+        };
 
         let redacted = settings.redacted_for_ui();
         assert!(redacted.gemini_api_key.is_empty());
@@ -324,5 +377,27 @@ mod tests {
         assert!(empty_redacted.gemini_api_key.is_empty());
         assert!(!empty_redacted.has_api_key);
         assert_eq!(empty_redacted.api_key_hint, None);
+    }
+
+    #[test]
+    fn debug_redacts_api_key_and_serde_defaults_partial_json() {
+        let settings = AppSettings {
+            gemini_api_key: "AIzaSuperSecretDebugLeak999".to_string(),
+            preferred_mic_id: "mic-studio".to_string(),
+            ..Default::default()
+        };
+        let debug_output = format!("{settings:?}");
+        assert!(debug_output.contains("[REDACTED]"));
+        assert!(!debug_output.contains("AIzaSuperSecretDebugLeak999"));
+        assert!(debug_output.contains("mic-studio"));
+
+        let partial: AppSettings = serde_json::from_str(r#"{"preferredMicId":"mic-2"}"#).unwrap();
+        let defaults = AppSettings::default();
+        assert_eq!(partial.preferred_mic_id, "mic-2");
+        assert_eq!(partial.default_gemini_voice, defaults.default_gemini_voice);
+        assert_eq!(
+            partial.hide_text_during_practice,
+            defaults.hide_text_during_practice
+        );
     }
 }

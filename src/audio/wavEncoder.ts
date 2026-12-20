@@ -1,3 +1,29 @@
+import type { MixWorkerRequest, MixWorkerResponse } from "./mixWorker";
+import type { AudioWorkerOptions, MonoWavRenderResult } from "./types";
+
+const BASE64_CHUNK_BYTES = 32766;
+const DEFAULT_WAV_WORKER_TIMEOUT_MS = 120000;
+let nextWavWorkerRequestId = 1;
+
+function createAbortError(): Error {
+  const err = new Error("Ses kodlama işlemi iptal edildi.");
+  err.name = "AbortError";
+  return err;
+}
+
+function createTimeoutError(): Error {
+  const err = new Error("WAV kodlama zaman aşımına uğradı.");
+  err.name = "TimeoutError";
+  return err;
+}
+
+function createWorkerBootstrapError(cause: unknown): Error {
+  const message = cause instanceof Error ? cause.message : "Worker başlatılamadı.";
+  const err = new Error(message);
+  err.name = "WorkerBootstrapError";
+  return err;
+}
+
 function writeAscii(view: DataView, offset: number, text: string): void {
   for (let i = 0; i < text.length; i++) {
     view.setUint8(offset + i, text.charCodeAt(i));
@@ -81,24 +107,12 @@ export function uint8ToBase64(bytes: Uint8Array): string {
     return "";
   }
 
-  const chunkSize = 24576;
   const encodedParts: string[] = [];
-
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    const end = Math.min(offset + chunkSize, bytes.length);
-    const subParts: string[] = [];
-    const subChunkSize = 4096;
-
-    for (let i = offset; i < end; i += subChunkSize) {
-      const subEnd = Math.min(i + subChunkSize, end);
-      let s = "";
-      for (let j = i; j < subEnd; j++) {
-        s += String.fromCharCode(bytes[j]);
-      }
-      subParts.push(s);
-    }
-
-    encodedParts.push(btoa(subParts.join("")));
+  for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_BYTES) {
+    const end = Math.min(offset + BASE64_CHUNK_BYTES, bytes.length);
+    const slice = bytes.subarray(offset, end);
+    const binary = String.fromCharCode.apply(null, slice as unknown as number[]);
+    encodedParts.push(btoa(binary));
   }
 
   return encodedParts.join("");
@@ -128,4 +142,169 @@ export function base64ToUint8(base64: string): Uint8Array {
   }
 
   return output;
+}
+
+function runMonoWavWorker(
+  request: Extract<MixWorkerRequest, { kind: "mono-wav" }>,
+  transfer: Transferable[],
+  options?: AudioWorkerOptions
+): Promise<MixWorkerResponse> {
+  return new Promise((resolve, reject) => {
+    if (options?.signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL("./mixWorker.ts", import.meta.url), {
+        type: "module",
+      });
+    } catch (err) {
+      reject(createWorkerBootstrapError(err));
+      return;
+    }
+
+    const timeoutMs =
+      typeof options?.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+        ? options.timeoutMs
+        : DEFAULT_WAV_WORKER_TIMEOUT_MS;
+
+    let settled = false;
+    let receivedMessage = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (options?.signal) {
+        options.signal.removeEventListener("abort", onAbort);
+      }
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.onmessageerror = null;
+      worker.terminate();
+    };
+
+    const onAbort = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      reject(createAbortError());
+    };
+
+    if (options?.signal) {
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    timer = setTimeout(() => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      reject(createTimeoutError());
+    }, timeoutMs);
+
+    worker.onmessage = (event: MessageEvent<MixWorkerResponse>) => {
+      receivedMessage = true;
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(event.data);
+    };
+
+    worker.onerror = (event: ErrorEvent) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      if (!receivedMessage) {
+        reject(createWorkerBootstrapError(event.error ?? new Error(event.message || "WAV kodlayıcı worker hatası.")));
+        return;
+      }
+      reject(new Error(event.message || "WAV kodlayıcı worker hatası."));
+    };
+
+    worker.onmessageerror = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      reject(new Error("WAV kodlayıcı yanıtı okunamadı."));
+    };
+
+    try {
+      worker.postMessage(request, transfer);
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(err instanceof Error ? err : new Error("WAV kodlama isteği gönderilemedi."));
+      }
+    }
+  });
+}
+
+export async function encodeMonoWavAsync(
+  samples: Float32Array,
+  sampleRate: number,
+  options?: AudioWorkerOptions
+): Promise<MonoWavRenderResult> {
+  if (options?.signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const runSync = (): MonoWavRenderResult => {
+    const wavBytes = encodeMonoWav(samples, sampleRate);
+    return {
+      wavBytes,
+      wavBase64: uint8ToBase64(wavBytes),
+    };
+  };
+
+  if (typeof Worker === "undefined") {
+    return runSync();
+  }
+
+  let response: MixWorkerResponse;
+  try {
+    const clonedSamples = new Float32Array(samples);
+    response = await runMonoWavWorker(
+      {
+        id: nextWavWorkerRequestId++,
+        kind: "mono-wav",
+        samples: clonedSamples,
+        sampleRate,
+      },
+      [clonedSamples.buffer],
+      options
+    );
+  } catch (err) {
+    if (err instanceof Error && err.name === "WorkerBootstrapError") {
+      return runSync();
+    }
+    throw err;
+  }
+
+  if (!response.ok) {
+    throw new Error(response.error);
+  }
+
+  if (response.kind !== "mono-wav") {
+    throw new Error("Beklenmeyen WAV kodlayıcı yanıtı.");
+  }
+
+  return {
+    wavBytes: response.wavBytes,
+    wavBase64: response.wavBase64,
+  };
 }

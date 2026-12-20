@@ -33,7 +33,7 @@ interface SpanChange {
   end: number;
 }
 
-const TOKEN_PATTERN = /([\p{L}\p{N}_]+(?:['’][\p{L}\p{N}_]+)*)|(\s+)|([^\p{L}\p{N}_\s])/gu;
+const TOKEN_PATTERN = /([\p{L}\p{M}\p{N}_]+(?:['’][\p{L}\p{M}\p{N}_]+)*)|(\s+)|([^\p{L}\p{M}\p{N}_\s])/gu;
 const MAX_MYERS_EDIT_DISTANCE = 1500;
 
 function tokenizeText(text: string): TextToken[] {
