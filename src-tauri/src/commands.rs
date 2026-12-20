@@ -6,10 +6,13 @@ use tauri_plugin_opener::OpenerExt;
 use crate::docx_reader;
 use crate::models::{
     AppSettings, CacheStats, DailyUsageStats, GenerateTitleRequest, PolishTextRequest,
-    PolishTextResult, SaveSessionPayload, SessionMetadata, SourceDocument, TtsRequest, TtsResult,
-    UpdateMixPayload,
+    PolishTextResult, ProviderInfo, SaveSessionPayload, SessionMetadata, SourceDocument,
+    TtsRequest, TtsResult, UpdateCheckResult, UpdateMixPayload,
 };
 use crate::storage::{cache, sessions, settings, usage};
+use crate::tts::provider::{
+    ProviderRegistry, TtsSynthesisContext, EDGE_PROVIDER_ID, GEMINI_LITE_PROVIDER_ID,
+};
 use crate::tts::{self, TtsSynthError};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -93,6 +96,7 @@ fn write_cached_timings(cache_dir: &Path, key: &str, timings: &[tts::ChunkTiming
 }
 
 async fn synthesize_with_edge_cached(
+    registry: &ProviderRegistry,
     config_dir: &Path,
     cache_dir: &Path,
     request: &TtsRequest,
@@ -105,7 +109,7 @@ async fn synthesize_with_edge_cached(
         &request.language,
         &request.speed,
         "default",
-        "edge",
+        EDGE_PROVIDER_ID,
         voice,
     );
 
@@ -119,13 +123,28 @@ async fn synthesize_with_edge_cached(
             audio_path: path.to_string_lossy().to_string(),
             mime_type,
             from_cache: true,
-            engine_used: "edge".to_string(),
+            engine_used: EDGE_PROVIDER_ID.to_string(),
             fallback_notice,
             chunks,
         });
     }
 
-    let audio = tts::edge::synthesize_edge(voice, &request.language, &request.speed, &chunks)
+    let provider = registry
+        .get(EDGE_PROVIDER_ID)
+        .ok_or_else(|| "Edge TTS sağlayıcısı kayıtlı değil.".to_string())?;
+
+    let ctx = TtsSynthesisContext {
+        api_key: "",
+        model: "",
+        voice,
+        language: &request.language,
+        speed: &request.speed,
+        tone: "default",
+        chunks: &chunks,
+    };
+
+    let audio = provider
+        .synthesize(&ctx)
         .await
         .map_err(|e| format!("Edge TTS seslendirme başarısız: {e}"))?;
 
@@ -139,7 +158,7 @@ async fn synthesize_with_edge_cached(
         audio_path: saved.to_string_lossy().to_string(),
         mime_type: audio.mime_type,
         from_cache: false,
-        engine_used: "edge".to_string(),
+        engine_used: EDGE_PROVIDER_ID.to_string(),
         fallback_notice,
         chunks,
     })
@@ -148,6 +167,11 @@ async fn synthesize_with_edge_cached(
 #[tauri::command]
 pub fn read_source_file(path: String) -> Result<SourceDocument, String> {
     docx_reader::read_source_document(Path::new(&path))
+}
+
+#[tauri::command]
+pub fn list_tts_providers() -> Result<Vec<ProviderInfo>, String> {
+    Ok(ProviderRegistry::with_defaults().list())
 }
 
 #[tauri::command]
@@ -166,22 +190,37 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
         return Err("Metin parçalanamadı.".to_string());
     }
 
-    if request.engine == "edge" {
+    let registry = ProviderRegistry::with_defaults();
+
+    if request.engine == EDGE_PROVIDER_ID {
         let voice = edge_voice_for_language(
             request.voice.as_deref(),
             &request.language,
             &app_settings,
         );
-        return synthesize_with_edge_cached(&config_dir, &cache_dir, &request, chunks, &voice, None)
-            .await;
+        return synthesize_with_edge_cached(
+            &registry,
+            &config_dir,
+            &cache_dir,
+            &request,
+            chunks,
+            &voice,
+            None,
+        )
+        .await;
     }
+
+    let requested_provider = registry.get(&request.engine);
+    let provider = requested_provider
+        .or_else(|| registry.get(GEMINI_LITE_PROVIDER_ID))
+        .ok_or_else(|| format!("Desteklenmeyen TTS sağlayıcısı: {}", request.engine))?;
+    let provider_info = provider.info();
 
     let model = match request.model.as_deref().map(str::trim) {
         Some(m) if !m.is_empty() => m.to_string(),
-        _ => match request.engine.as_str() {
-            "gemini-flash" => "gemini-3.8-flash-tts".to_string(),
-            "gemini-lite" => "gemini-3.8-flash-lite-tts".to_string(),
-            _ => app_settings.default_gemini_model.clone(),
+        _ => match requested_provider.and_then(|p| p.info().default_model) {
+            Some(default_model) => default_model,
+            None => app_settings.default_gemini_model.clone(),
         },
     };
 
@@ -190,7 +229,11 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
         _ => app_settings.default_gemini_voice.clone(),
     };
 
-    let engine_id = format!("gemini:{model}");
+    let engine_id = if provider_info.id.starts_with("gemini") {
+        format!("gemini:{model}")
+    } else {
+        provider_info.id.clone()
+    };
     let cache_key = cache::build_cache_key(
         trimmed_text,
         &request.language,
@@ -217,9 +260,10 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
     }
 
     let api_key = app_settings.gemini_api_key.trim();
-    if api_key.is_empty() {
+    if provider_info.requires_api_key && api_key.is_empty() {
         let edge_voice = edge_voice_for_language(None, &request.language, &app_settings);
         return synthesize_with_edge_cached(
+            &registry,
             &config_dir,
             &cache_dir,
             &request,
@@ -233,17 +277,20 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
         .await;
     }
 
-    match tts::gemini::synthesize_gemini(
-        api_key,
-        &model,
-        &voice,
-        &request.language,
-        &request.speed,
-        &request.tone,
-        &chunks,
-    )
-    .await
-    {
+    let synthesis_result = {
+        let ctx = TtsSynthesisContext {
+            api_key,
+            model: &model,
+            voice: &voice,
+            language: &request.language,
+            speed: &request.speed,
+            tone: &request.tone,
+            chunks: &chunks,
+        };
+        provider.synthesize(&ctx).await
+    };
+
+    match synthesis_result {
         Ok(audio) => {
             let saved = cache::write_cache(&cache_dir, &cache_key, &audio.extension, &audio.bytes)?;
             tts::apply_chunk_timings(&mut chunks, &audio.chunk_timings);
@@ -263,6 +310,7 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
             usage::record_gemini_rate_limited(&config_dir);
             let edge_voice = edge_voice_for_language(None, &request.language, &app_settings);
             synthesize_with_edge_cached(
+                &registry,
                 &config_dir,
                 &cache_dir,
                 &request,
@@ -400,6 +448,19 @@ pub fn list_sessions(app: AppHandle) -> Result<Vec<SessionMetadata>, String> {
     let app_settings = settings::load_settings(&config_dir);
     let sessions_dir = resolve_sessions_dir(&app, &app_settings)?;
     sessions::list_sessions(&sessions_dir)
+}
+
+#[tauri::command]
+pub fn trash_session(app: AppHandle, session_id: String) -> Result<Vec<SessionMetadata>, String> {
+    let config_dir = resolve_app_data_dir(&app)?;
+    let app_settings = settings::load_settings(&config_dir);
+    let sessions_dir = resolve_sessions_dir(&app, &app_settings)?;
+    sessions::trash_session(&sessions_dir, &session_id)
+}
+
+#[tauri::command]
+pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+    Ok(crate::updater::check_for_updates(env!("CARGO_PKG_VERSION"), None).await)
 }
 
 #[tauri::command]

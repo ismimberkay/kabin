@@ -11,17 +11,25 @@ import {
   FolderOpen,
   HardDrive,
   Loader2,
+  RefreshCw,
   RotateCcw,
   Save,
   Settings,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
   Volume2,
   X,
 } from "lucide-react";
-import { openExternalUrl, pickDirectory, previewVoice, readBinaryFile } from "../lib/tauriApi";
-import type { AppSettings, CacheStats } from "../types/app";
+import {
+  checkForUpdates,
+  openExternalUrl,
+  pickDirectory,
+  previewVoice,
+  readBinaryFile,
+} from "../lib/tauriApi";
+import type { AppSettings, CacheStats, UpdateCheckResult } from "../types/app";
 
 type PreviewSlot = "gemini" | "edge-en" | "edge-tr";
 
@@ -104,6 +112,9 @@ export function SettingsModal({
   const [loadingPreviewSlot, setLoadingPreviewSlot] = useState<PreviewSlot | null>(null);
   const [playingPreviewSlot, setPlayingPreviewSlot] = useState<PreviewSlot | null>(null);
   const [previewError, setPreviewError] = useState<{ slot: PreviewSlot; message: string } | null>(null);
+  const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
@@ -156,6 +167,7 @@ export function SettingsModal({
       setCacheNotice(null);
       setCacheError(null);
       setPreviewError(null);
+      setUpdateError(null);
       setShowKey(false);
       setIsGuideOpen(initialExpandApiGuide || settings.geminiApiKey.trim().length === 0);
     } else {
@@ -390,6 +402,38 @@ export function SettingsModal({
     }
   };
 
+  const handleCheckUpdates = async () => {
+    if (isCheckingUpdates) {
+      return;
+    }
+    setIsCheckingUpdates(true);
+    setUpdateError(null);
+    try {
+      const result = await checkForUpdates();
+      setUpdateResult(result);
+    } catch (err) {
+      setUpdateResult(null);
+      setUpdateError(
+        err instanceof Error
+          ? err.message
+          : "Güncelleme denetimi şu an yapılamadı. İnternet bağlantını kontrol edip tekrar dene.",
+      );
+    } finally {
+      setIsCheckingUpdates(false);
+    }
+  };
+
+  const handleOpenReleaseUrl = async (url: string) => {
+    setUpdateError(null);
+    try {
+      await openExternalUrl(url);
+    } catch (err) {
+      setUpdateError(
+        err instanceof Error ? err.message : "İndirme sayfası tarayıcıda açılamadı.",
+      );
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -453,9 +497,17 @@ export function SettingsModal({
               </h3>
 
               <div className="space-y-1.5">
-                <label htmlFor="gemini-api-key" className="block text-sm font-medium text-ink-secondary">
-                  Google AI Studio API Anahtarı
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="gemini-api-key" className="block text-sm font-medium text-ink-secondary">
+                    Google AI Studio API Anahtarı
+                  </label>
+                  {draft.geminiApiKey.trim().length > 0 && settings.apiKeyInKeyring && (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-studio-emerald-border bg-studio-emerald-soft px-2 py-0.5 text-[11px] font-medium text-studio-emerald">
+                      <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      Sistem kasasında şifreli saklanıyor
+                    </span>
+                  )}
+                </div>
                 <div className="relative flex items-center">
                   <input
                     ref={apiKeyInputRef}
@@ -946,6 +998,93 @@ export function SettingsModal({
                   title={cacheStats.cacheDir}
                 >
                   {cacheStats.cacheDir}
+                </p>
+              )}
+            </section>
+
+            <section className="space-y-3 border-t border-line-subtle pt-4">
+              <h3 className="text-xs font-semibold tracking-wide text-ink-secondary">
+                Uygulama Sürümü ve Güncelleme
+              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="font-mono text-xs tabular-nums text-ink-secondary">
+                  Kabin v{updateResult?.currentVersion ?? "0.1.0"}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handleCheckUpdates()}
+                  disabled={isCheckingUpdates}
+                  className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-default bg-surface-raised px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-55"
+                >
+                  {isCheckingUpdates ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-amber" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
+                  )}
+                  <span>{isCheckingUpdates ? "Denetleniyor…" : "Güncellemeleri Denetle"}</span>
+                </button>
+              </div>
+
+              {updateResult?.status === "up_to_date" && (
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-studio-emerald"
+                >
+                  <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>Uygulama güncel</span>
+                </p>
+              )}
+
+              {updateResult?.status === "update_available" && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="space-y-2.5 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-3.5 py-3 text-xs text-ink-primary"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-accent-amber">
+                      Yeni sürüm hazır: v{updateResult.latestVersion}
+                    </span>
+                    {updateResult.releaseUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (updateResult.releaseUrl) {
+                            void handleOpenReleaseUrl(updateResult.releaseUrl);
+                          }
+                        }}
+                        className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-xs font-semibold text-accent-amber hover:bg-accent-amber-soft-hover"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                        İndirme Sayfasını Aç
+                      </button>
+                    )}
+                  </div>
+                  {updateResult.releaseNotes && (
+                    <p className="line-clamp-4 whitespace-pre-line text-[11px] leading-relaxed text-ink-secondary">
+                      {updateResult.releaseNotes}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {(updateResult?.status === "not_published" || updateResult?.status === "offline") && (
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="rounded-lg border border-line-subtle bg-surface-input px-3 py-2 text-xs text-ink-secondary"
+                >
+                  {updateResult.message}
+                </p>
+              )}
+
+              {updateError && (
+                <p
+                  role="alert"
+                  className="rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
+                >
+                  {updateError}
                 </p>
               )}
             </section>

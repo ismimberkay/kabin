@@ -7,11 +7,13 @@ import type {
   DailyUsageStats,
   PolishTextRequest,
   PolishTextResult,
+  ProviderInfo,
   SaveSessionPayload,
   SessionMetadata,
   SourceDocument,
   TtsRequest,
   TtsResult,
+  UpdateCheckResult,
   UpdateMixPayload,
 } from "../types/app";
 
@@ -97,6 +99,18 @@ export async function saveSessionMp3(
 
 export async function listSessions(): Promise<SessionMetadata[]> {
   return invoke<SessionMetadata[]>("list_sessions");
+}
+
+export async function trashSession(sessionId: string): Promise<SessionMetadata[]> {
+  return invoke<SessionMetadata[]>("trash_session", { sessionId });
+}
+
+export async function listTtsProviders(): Promise<ProviderInfo[]> {
+  return invoke<ProviderInfo[]>("list_tts_providers");
+}
+
+export async function checkForUpdates(): Promise<UpdateCheckResult> {
+  return invoke<UpdateCheckResult>("check_for_updates");
 }
 
 export async function getSettings(): Promise<AppSettings> {

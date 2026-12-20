@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod keyring_store;
 pub mod sessions;
 pub mod settings;
 pub mod usage;

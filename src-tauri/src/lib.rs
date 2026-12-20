@@ -3,6 +3,7 @@ pub mod docx_reader;
 pub mod models;
 pub mod storage;
 pub mod tts;
+pub mod updater;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -13,6 +14,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             commands::read_source_file,
+            commands::list_tts_providers,
             commands::prepare_tts,
             commands::preview_voice,
             commands::read_binary_file,
@@ -23,6 +25,8 @@ pub fn run() {
             commands::save_session_mix_settings,
             commands::save_session_mp3,
             commands::list_sessions,
+            commands::trash_session,
+            commands::check_for_updates,
             commands::get_settings,
             commands::save_settings,
             commands::open_path_in_explorer,

@@ -149,6 +149,8 @@ pub struct AppSettings {
     pub onboarding_completed: bool,
     #[serde(default = "default_hide_text")]
     pub hide_text_during_practice: bool,
+    #[serde(default)]
+    pub api_key_in_keyring: bool,
 }
 
 impl Default for AppSettings {
@@ -168,6 +170,7 @@ impl Default for AppSettings {
             output_dir: None,
             onboarding_completed: false,
             hide_text_during_practice: true,
+            api_key_in_keyring: false,
         }
     }
 }
@@ -222,4 +225,26 @@ pub struct PolishTextResult {
 pub struct GenerateTitleRequest {
     pub text: String,
     pub language: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInfo {
+    pub id: String,
+    pub display_name: String,
+    pub supports_custom_tone: bool,
+    pub requires_api_key: bool,
+    pub default_model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub update_available: bool,
+    pub release_url: Option<String>,
+    pub release_notes: Option<String>,
+    pub status: String,
+    pub message: String,
 }

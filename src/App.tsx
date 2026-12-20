@@ -31,6 +31,7 @@ import {
   prepareTts,
   readBinaryFile,
   saveSettings,
+  trashSession,
 } from "./lib/tauriApi";
 import {
   DEFAULT_APP_SETTINGS,
@@ -948,6 +949,28 @@ export function App() {
     );
   };
 
+  const handleTrashSession = useCallback(
+    async (sessionId: string) => {
+      if (isRecording) {
+        return;
+      }
+      const prevIndex = sessions.findIndex((item) => item.id === sessionId);
+      const remaining = await trashSession(sessionId);
+      setSessions(remaining);
+      if (selectedSessionId === sessionId || selectedSession?.id === sessionId) {
+        setHasUnsavedMix(false);
+        setPendingNavigation(null);
+        if (remaining.length === 0) {
+          setSelectedSessionId(null);
+        } else {
+          const nextIndex = Math.min(Math.max(0, prevIndex), remaining.length - 1);
+          setSelectedSessionId(remaining[nextIndex].id);
+        }
+      }
+    },
+    [isRecording, selectedSession?.id, selectedSessionId, sessions],
+  );
+
   const handleRetryWithSameText = (session: SessionMetadata) => {
     if (activeView === "archive" && hasUnsavedMix) {
       setPendingNavigation({ type: "retry", session });
@@ -991,6 +1014,7 @@ export function App() {
         sessions={sessions}
         selectedSessionId={selectedSession?.id ?? null}
         onSelectSession={handleSelectSession}
+        onTrashSession={handleTrashSession}
         cacheStats={cacheStats}
         isRecording={isRecording}
         onOpenSettings={() => {

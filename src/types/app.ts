@@ -210,6 +210,7 @@ export interface SessionMetadata extends MixSettings {
 
 export interface AppSettings {
   geminiApiKey: string;
+  apiKeyInKeyring?: boolean;
   defaultGeminiModel: string;
   defaultGeminiVoice: string;
   defaultEdgeVoiceEn: string;
@@ -227,6 +228,7 @@ export interface AppSettings {
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   geminiApiKey: "",
+  apiKeyInKeyring: false,
   defaultGeminiModel: "gemini-3.8-flash-lite-tts",
   defaultGeminiVoice: "Kore",
   defaultEdgeVoiceEn: "en-US-AndrewMultilingualNeural",
@@ -241,6 +243,24 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   outputDir: null,
   onboardingCompleted: false,
 };
+
+export interface ProviderInfo {
+  id: string;
+  displayName: string;
+  supportsCustomTone: boolean;
+  requiresApiKey: boolean;
+  defaultModel: string | null;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string | null;
+  releaseNotes: string | null;
+  status: "up_to_date" | "update_available" | "not_published" | "offline";
+  message: string;
+}
 
 export interface AudioInputDevice {
   deviceId: string;

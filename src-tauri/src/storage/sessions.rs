@@ -382,6 +382,93 @@ pub fn list_sessions(sessions_dir: &Path) -> Result<Vec<SessionMetadata>, String
     Ok(sessions)
 }
 
+fn verify_contained_session_folder(
+    canonical_sessions_dir: &Path,
+    candidate_folder: &Path,
+) -> Result<PathBuf, String> {
+    let canonical_folder = fs::canonicalize(candidate_folder).map_err(|e| {
+        format!(
+            "Failed to resolve session directory {}: {e}",
+            candidate_folder.display()
+        )
+    })?;
+
+    if canonical_folder == canonical_sessions_dir
+        || !canonical_folder.starts_with(canonical_sessions_dir)
+        || canonical_folder.parent() != Some(canonical_sessions_dir)
+    {
+        return Err(format!(
+            "Refusing to trash path outside sessions directory: {}",
+            candidate_folder.display()
+        ));
+    }
+
+    Ok(canonical_folder)
+}
+
+pub fn trash_session_with<F>(
+    sessions_dir: &Path,
+    session_id: &str,
+    trash_fn: F,
+) -> Result<Vec<SessionMetadata>, String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    let trimmed_id = session_id.trim();
+    if trimmed_id.is_empty() {
+        return Err("Session ID cannot be empty".to_string());
+    }
+
+    if !sessions_dir.exists() {
+        return Err(format!("Session not found: {trimmed_id}"));
+    }
+
+    let canonical_sessions_dir = fs::canonicalize(sessions_dir).map_err(|e| {
+        format!(
+            "Failed to resolve sessions directory {}: {e}",
+            sessions_dir.display()
+        )
+    })?;
+
+    let entries = fs::read_dir(&canonical_sessions_dir).map_err(|e| {
+        format!(
+            "Failed to read sessions directory {}: {e}",
+            sessions_dir.display()
+        )
+    })?;
+
+    for entry in entries.flatten() {
+        let folder_path = entry.path();
+        if !folder_path.is_dir() {
+            continue;
+        }
+        let meta_path = folder_path.join("session.json");
+        let Ok(content) = fs::read_to_string(&meta_path) else {
+            continue;
+        };
+        let Ok(metadata) = serde_json::from_str::<SessionMetadata>(&content) else {
+            continue;
+        };
+        if metadata.id != trimmed_id {
+            continue;
+        }
+
+        let canonical_folder =
+            verify_contained_session_folder(&canonical_sessions_dir, &folder_path)?;
+        trash_fn(&canonical_folder)?;
+        return list_sessions(sessions_dir);
+    }
+
+    Err(format!("Session not found: {trimmed_id}"))
+}
+
+pub fn trash_session(sessions_dir: &Path, session_id: &str) -> Result<Vec<SessionMetadata>, String> {
+    trash_session_with(sessions_dir, session_id, |folder_path| {
+        trash::delete(folder_path)
+            .map_err(|e| format!("Failed to move session to Recycle Bin: {e}"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,5 +664,78 @@ mod tests {
             update_session_mix_settings(&missing_dir, &session.id, 0.3, 0.8, 0, true, false)
                 .unwrap_err();
         assert!(missing_dir_err.contains("Session not found"));
+    }
+
+    #[test]
+    fn trash_session_rejects_missing_empty_and_traversal_ids() {
+        let dir = tempdir().unwrap();
+        let sessions_dir = dir.path().join("sessions");
+
+        let empty_err = trash_session(&sessions_dir, "   ").unwrap_err();
+        assert!(empty_err.contains("cannot be empty"));
+
+        let missing_dir_err = trash_session(&sessions_dir, "nonexistent-id").unwrap_err();
+        assert!(missing_dir_err.contains("Session not found"));
+
+        fs::create_dir_all(&sessions_dir).unwrap();
+        let missing_err = trash_session(&sessions_dir, "nonexistent-id").unwrap_err();
+        assert!(missing_err.contains("Session not found"));
+
+        let traversal_err = trash_session(&sessions_dir, "../outside").unwrap_err();
+        assert!(traversal_err.contains("Session not found"));
+    }
+
+    #[test]
+    fn verify_contained_session_folder_enforces_strict_child_containment() {
+        let dir = tempdir().unwrap();
+        let sessions_dir = dir.path().join("sessions");
+        let child_dir = sessions_dir.join("valid-session_deneme-01");
+        let nested_dir = child_dir.join("nested");
+        let outside_dir = dir.path().join("outside");
+
+        fs::create_dir_all(&nested_dir).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+
+        let canonical_root = fs::canonicalize(&sessions_dir).unwrap();
+
+        let valid = verify_contained_session_folder(&canonical_root, &child_dir).unwrap();
+        assert_eq!(valid, fs::canonicalize(&child_dir).unwrap());
+
+        assert!(verify_contained_session_folder(&canonical_root, &sessions_dir).is_err());
+        assert!(verify_contained_session_folder(&canonical_root, &outside_dir).is_err());
+        assert!(verify_contained_session_folder(&canonical_root, dir.path()).is_err());
+        assert!(verify_contained_session_folder(&canonical_root, &nested_dir).is_err());
+    }
+
+    #[test]
+    fn trash_session_with_moves_matching_session_and_returns_remaining() {
+        let dir = tempdir().unwrap();
+        let cache_dir = dir.path().join("cache");
+        let sessions_dir = dir.path().join("sessions");
+        let mock_bin = dir.path().join("mock_recycle_bin");
+        fs::create_dir_all(&mock_bin).unwrap();
+
+        let tts_a = write_cache(&cache_dir, "trash-a", "mp3", b"ORIG_A").unwrap();
+        let tts_b = write_cache(&cache_dir, "trash-b", "mp3", b"ORIG_B").unwrap();
+        let s1 = save_session(&sessions_dir, sample_payload("Birinci Oturum", &tts_a)).unwrap();
+        let s2 = save_session(&sessions_dir, sample_payload("Ikinci Oturum", &tts_b)).unwrap();
+
+        let mut trashed_paths = Vec::new();
+        let remaining = trash_session_with(&sessions_dir, &s1.id, |folder_path| {
+            trashed_paths.push(folder_path.to_path_buf());
+            let name = folder_path
+                .file_name()
+                .ok_or_else(|| "Missing folder name".to_string())?;
+            fs::rename(folder_path, mock_bin.join(name))
+                .map_err(|e| format!("Mock move failed: {e}"))
+        })
+        .unwrap();
+
+        assert_eq!(trashed_paths.len(), 1);
+        assert!(trashed_paths[0].starts_with(fs::canonicalize(&sessions_dir).unwrap()));
+        assert!(!Path::new(&s1.folder_path).exists());
+        assert!(mock_bin.join(&s1.folder_name).is_dir());
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, s2.id);
     }
 }

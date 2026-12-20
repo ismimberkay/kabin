@@ -29,6 +29,9 @@ pdf-extract = "0.12"
 chrono = { version = "0.4", features = ["serde"] }
 kothok-edge-tts = "0.2.10"
 uuid = { version = "1", features = ["v4"] }
+keyring = { version = "3", features = ["windows-native", "apple-native"] }
+trash = "5"
+semver = "1"
 
 [dev-dependencies]
 tempfile = "3"
