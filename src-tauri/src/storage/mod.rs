@@ -1,6 +1,7 @@
 pub mod cache;
 pub mod sessions;
 pub mod settings;
+pub mod usage;
 
 use std::fs;
 use std::path::Path;

@@ -14,6 +14,7 @@ import { saveSession } from "../lib/tauriApi";
 import { SPEED_PRESETS } from "../types/app";
 import type {
   LanguageDirection,
+  RecordingDiagnostics,
   SessionMetadata,
   SpeedLevel,
   TtsResult,
@@ -37,6 +38,7 @@ export interface PracticeBoothProps {
   onBackToSetup: () => void;
   onRecordingStateChange: (isRecording: boolean) => void;
   onSessionSaved: (session: SessionMetadata) => void;
+  onRecordingDiagnostics?: (diagnostics: RecordingDiagnostics) => void;
 }
 
 type BoothPhase = "decoding" | "countdown" | "recording" | "saving" | "error";
@@ -65,6 +67,7 @@ export function PracticeBooth({
   onBackToSetup,
   onRecordingStateChange,
   onSessionSaved,
+  onRecordingDiagnostics,
 }: PracticeBoothProps) {
   const [phase, setPhase] = useState<BoothPhase>("decoding");
   const [errorOrigin, setErrorOrigin] = useState<ErrorOrigin>("startup");
@@ -275,6 +278,17 @@ export function PracticeBooth({
       const recorded = recorder ? await recorder.stop() : null;
       onRecordingStateChange(false);
 
+      if (recorded) {
+        onRecordingDiagnostics?.({
+          captureEngine: recorded.captureEngine,
+          sampleRate: recorded.sampleRate,
+          peakLevel: recorded.peakLevel,
+          rmsLevel: recorded.rmsLevel,
+          durationSec: recorded.durationSec,
+          isSilent: recorded.isSilent,
+        });
+      }
+
       if (!recorded || recorded.samples.length === 0) {
         throw new Error("Kayıt verisi alınamadı. Mikrofon bağlantısını kontrol et.");
       }
@@ -347,6 +361,7 @@ export function PracticeBooth({
     defaultOriginalGain,
     defaultTranslationGain,
     language,
+    onRecordingDiagnostics,
     onRecordingStateChange,
     onSessionSaved,
     phase,

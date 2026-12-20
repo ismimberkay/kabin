@@ -3,6 +3,7 @@ import { Archive } from "lucide-react";
 import { listAudioInputDevices, MicMonitor } from "./audio/recorder";
 import { decodeAudioBytes } from "./audio/syncPlayer";
 import type { AppliedMicConstraints, MicOptions, VuLevels } from "./audio/types";
+import { DevToolsPanel } from "./components/DevToolsPanel";
 import { MixStudio } from "./components/MixStudio";
 import { PracticeBooth } from "./components/PracticeBooth";
 import { SessionArchive } from "./components/SessionArchive";
@@ -10,23 +11,34 @@ import type { AppViewMode } from "./components/SessionArchive";
 import { SettingsModal } from "./components/SettingsModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { SourceInputPanel } from "./components/SourceInputPanel";
+import type { PolishFeedback } from "./components/SourceInputPanel";
 import { SpeechControls } from "./components/SpeechControls";
 import { WelcomeOnboardingModal } from "./components/WelcomeOnboardingModal";
 import {
   clearTtsCache,
   getCacheStats,
+  getDailyUsage,
   getSettings,
   listSessions,
+  polishSpeechText,
   prepareTts,
   readBinaryFile,
   saveSettings,
 } from "./lib/tauriApi";
-import { DEFAULT_APP_SETTINGS, SAMPLE_SPEECH, TONE_PRESETS } from "./types/app";
+import {
+  DEFAULT_APP_SETTINGS,
+  DEV_TEST_SPEECHES,
+  SAMPLE_SPEECH,
+  TONE_PRESETS,
+} from "./types/app";
 import type {
   AppSettings,
   AudioInputDevice,
   CacheStats,
+  DailyUsageStats,
+  DevTestSpeechKey,
   LanguageDirection,
+  RecordingDiagnostics,
   SessionMetadata,
   SpeedLevel,
   TtsEngine,
@@ -39,6 +51,67 @@ interface PreparedAudioState {
   result: TtsResult;
   bytes: Uint8Array;
   durationSec: number;
+}
+
+interface TtsDiagnostics {
+  engine: string;
+  fromCache: boolean;
+  durationSec: number;
+}
+
+const KEYLESS_POLISH_NOTICE =
+  "Anahtarsız temizlik yalnızca temel paragraf ve biçim düzenlemesi yapar; konuşmacı profiline uygun en iyi sonuç için 1 dakikada ücretsiz Gemini anahtarınızı girin.";
+
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function createEmptyDailyUsage(): DailyUsageStats {
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
+  return {
+    date: `${yyyy}-${mm}-${dd}`,
+    geminiTtsCalls: 0,
+    cacheHitsSaved: 0,
+    geminiTextPolishCalls: 0,
+    edgeTtsCalls: 0,
+    rateLimitedToday: false,
+  };
+}
+
+function polishSpeechBrowserFallback(raw: string): string {
+  const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const lines = normalized.split("\n");
+  const paragraphs: string[] = [];
+  let current: string[] = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) {
+      if (current.length > 0) {
+        paragraphs.push(current.join(" "));
+        current = [];
+      }
+      continue;
+    }
+    if (/^(-{3,}|_{3,}|={3,}|\*{3,})$/.test(trimmed)) {
+      continue;
+    }
+    if (/^(?:[-–—]?\s*\d{1,4}\s*[-–—]?|(?:page|sayfa)\s+\d+(?:\s*(?:of|\/)\s*\d+)?)$/i.test(trimmed)) {
+      continue;
+    }
+    current.push(trimmed);
+  }
+  if (current.length > 0) {
+    paragraphs.push(current.join(" "));
+  }
+
+  return paragraphs
+    .map((p) => p.replace(/[ \t]{2,}/g, " ").trim())
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 function isValidSpeedLevel(value: string): value is SpeedLevel {
@@ -74,6 +147,7 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [cacheStatsLoaded, setCacheStatsLoaded] = useState(false);
+  const [dailyUsage, setDailyUsage] = useState<DailyUsageStats | null>(null);
   const [sessions, setSessions] = useState<SessionMetadata[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
 
@@ -92,6 +166,11 @@ export function App() {
   const [engine, setEngine] = useState<TtsEngine>("gemini-lite");
   const [hideTextDuringPractice, setHideTextDuringPractice] = useState(true);
 
+  const [isPolishing, setIsPolishing] = useState(false);
+  const [prePolishText, setPrePolishText] = useState<string | null>(null);
+  const [polishFeedback, setPolishFeedback] = useState<PolishFeedback | null>(null);
+  const [polishError, setPolishError] = useState<string | null>(null);
+
   const [devices, setDevices] = useState<AudioInputDevice[]>([]);
   const [selectedMicId, setSelectedMicId] = useState("");
   const [isRefreshingDevices, setIsRefreshingDevices] = useState(false);
@@ -109,10 +188,26 @@ export function App() {
   const [isPreparingTts, setIsPreparingTts] = useState(false);
   const [prepareError, setPrepareError] = useState<string | null>(null);
   const [preparedAudio, setPreparedAudio] = useState<PreparedAudioState | null>(null);
+  const [lastTtsDiag, setLastTtsDiag] = useState<TtsDiagnostics | null>(null);
+  const [lastRecordingDiagnostics, setLastRecordingDiagnostics] =
+    useState<RecordingDiagnostics | null>(null);
 
   const micMonitorRef = useRef<MicMonitor | null>(null);
   const loopbackRef = useRef<boolean>(false);
   const filePickerTriggerRef = useRef<(() => void) | null>(null);
+
+  const refreshDailyUsage = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      setDailyUsage((prev) => prev ?? createEmptyDailyUsage());
+      return;
+    }
+    try {
+      const stats = await getDailyUsage();
+      setDailyUsage(stats);
+    } catch {
+      setDailyUsage((prev) => prev ?? createEmptyDailyUsage());
+    }
+  }, []);
 
   const refreshDevices = useCallback(async () => {
     setIsRefreshingDevices(true);
@@ -150,10 +245,11 @@ export function App() {
   useEffect(() => {
     const boot = async () => {
       try {
-        const [loadedSettings, loadedSessions, loadedCache] = await Promise.all([
+        const [loadedSettings, loadedSessions, loadedCache, loadedUsage] = await Promise.all([
           getSettings(),
           listSessions(),
           getCacheStats(),
+          getDailyUsage().catch(() => createEmptyDailyUsage()),
         ]);
         const normalizedSettings: AppSettings = {
           ...DEFAULT_APP_SETTINGS,
@@ -180,11 +276,13 @@ export function App() {
         }
         setSessions(loadedSessions);
         setCacheStats(loadedCache);
+        setDailyUsage(loadedUsage);
         if (loadedSessions.length > 0) {
           setSelectedSessionId(loadedSessions[0].id);
         }
       } catch {
         setSettings(DEFAULT_APP_SETTINGS);
+        setDailyUsage(createEmptyDailyUsage());
         setIsWelcomeOpen(true);
       } finally {
         setCacheStatsLoaded(true);
@@ -285,6 +383,15 @@ export function App() {
     setPrepareError(null);
   }, [sourceText, language, speed, tonePresetId, customTone, engine]);
 
+  const handleSourceTextChange = useCallback((nextText: string) => {
+    setSourceText(nextText);
+    if (nextText.trim().length === 0) {
+      setPrePolishText(null);
+      setPolishFeedback(null);
+      setPolishError(null);
+    }
+  }, []);
+
   const handleLoadSampleSpeech = useCallback(() => {
     setSourceTitle(SAMPLE_SPEECH.title);
     setSourceText(SAMPLE_SPEECH.text);
@@ -292,14 +399,93 @@ export function App() {
     setSpeed(SAMPLE_SPEECH.speed);
     setTonePresetId(SAMPLE_SPEECH.tonePresetId);
     setCustomTone("");
+    setPrePolishText(null);
+    setPolishFeedback(null);
+    setPolishError(null);
   }, []);
+
+  const handleLoadDevSpeech = useCallback((key: DevTestSpeechKey) => {
+    const sample = DEV_TEST_SPEECHES[key];
+    setSourceTitle(sample.title);
+    setSourceText(sample.text);
+    setLanguage(sample.language);
+    setSpeed(sample.speed);
+    setTonePresetId(sample.tonePresetId);
+    setCustomTone("");
+    setPrePolishText(null);
+    setPolishFeedback(null);
+    setPolishError(null);
+    if (!isRecording) {
+      setActiveView("studio");
+      setStudioStage("setup");
+    }
+  }, [isRecording]);
+
+  const handlePolishSpeech = useCallback(async () => {
+    if (sourceText.trim().length === 0 || isPolishing || isPreparingTts) {
+      return;
+    }
+
+    const originalSnapshot = sourceText;
+    setIsPolishing(true);
+    setPolishError(null);
+
+    try {
+      if (!isTauriRuntime()) {
+        const cleaned = polishSpeechBrowserFallback(originalSnapshot);
+        setPrePolishText(originalSnapshot);
+        setSourceText(cleaned);
+        setPolishFeedback({
+          mode: "local",
+          notice: KEYLESS_POLISH_NOTICE,
+        });
+        return;
+      }
+
+      const result = await polishSpeechText({
+        text: originalSnapshot,
+        language,
+        tone: resolveToneRequestKey(tonePresetId, customTone),
+      });
+
+      setPrePolishText(originalSnapshot);
+      setSourceText(result.text);
+      setPolishFeedback({
+        mode: result.mode,
+        notice: result.notice,
+      });
+      await refreshDailyUsage();
+    } catch (err) {
+      setPolishError(err instanceof Error ? err.message : "Konuşma metni düzenlenemedi.");
+    } finally {
+      setIsPolishing(false);
+    }
+  }, [
+    customTone,
+    isPolishing,
+    isPreparingTts,
+    language,
+    refreshDailyUsage,
+    sourceText,
+    tonePresetId,
+  ]);
+
+  const handleUndoPolish = useCallback(() => {
+    if (prePolishText === null) {
+      return;
+    }
+    setSourceText(prePolishText);
+    setPrePolishText(null);
+    setPolishFeedback(null);
+    setPolishError(null);
+  }, [prePolishText]);
 
   const handlePrepareSpeech = useCallback(async () => {
     if (sourceText.trim().length === 0) {
       setPrepareError("Önce seslendirilecek konuşma metnini gir veya bir dosya yükle.");
       return;
     }
-    if (isPreparingTts) {
+    if (isPreparingTts || isPolishing) {
       return;
     }
 
@@ -342,21 +528,32 @@ export function App() {
         bytes,
         durationSec: decoded.duration,
       });
+      setLastTtsDiag({
+        engine: result.engineUsed,
+        fromCache: result.fromCache,
+        durationSec: decoded.duration,
+      });
 
-      const updatedCache = await getCacheStats().catch(() => null);
+      const [updatedCache] = await Promise.all([
+        getCacheStats().catch(() => null),
+        refreshDailyUsage(),
+      ]);
       if (updatedCache) {
         setCacheStats(updatedCache);
       }
     } catch (err) {
       setPrepareError(err instanceof Error ? err.message : "Konuşma sesi hazırlanamadı.");
+      await refreshDailyUsage();
     } finally {
       setIsPreparingTts(false);
     }
   }, [
     customTone,
     engine,
+    isPolishing,
     isPreparingTts,
     language,
+    refreshDailyUsage,
     settings.defaultEdgeVoiceEn,
     settings.defaultEdgeVoiceTr,
     settings.defaultGeminiModel,
@@ -399,6 +596,18 @@ export function App() {
     }
   }, []);
 
+  const handleResetOnboarding = useCallback(() => {
+    setIsSettingsOpen(false);
+    setIsShortcutsOpen(false);
+    setExpandSettingsApiGuide(false);
+    setSettings((prev) => {
+      const next: AppSettings = { ...prev, onboardingCompleted: false };
+      void saveSettings(next).catch(() => undefined);
+      return next;
+    });
+    setIsWelcomeOpen(true);
+  }, []);
+
   const handleChooseGeminiSetup = useCallback(() => {
     completeOnboarding(true);
   }, [completeOnboarding]);
@@ -416,6 +625,10 @@ export function App() {
     setIsShortcutsOpen(false);
   }, []);
 
+  const handleReloadPage = useCallback(() => {
+    window.location.reload();
+  }, []);
+
   const anyModalOpen = isWelcomeOpen || isSettingsOpen || isShortcutsOpen;
 
   useEffect(() => {
@@ -423,6 +636,12 @@ export function App() {
 
     const handleGlobalKeyDown = (event: KeyboardEvent) => {
       const hasCommandMod = isApple ? event.metaKey : event.ctrlKey;
+
+      if (import.meta.env.DEV && hasCommandMod && event.shiftKey && (event.key === "r" || event.key === "R")) {
+        event.preventDefault();
+        window.location.reload();
+        return;
+      }
 
       if (hasCommandMod && event.key === ",") {
         event.preventDefault();
@@ -443,7 +662,7 @@ export function App() {
           if (preparedAudio && !isPreparingTts) {
             void handleStartPractice();
           }
-        } else if (sourceText.trim().length > 0 && !isPreparingTts) {
+        } else if (sourceText.trim().length > 0 && !isPreparingTts && !isPolishing) {
           void handlePrepareSpeech();
         }
         return;
@@ -451,7 +670,7 @@ export function App() {
 
       if (isSetupVisible && hasCommandMod && !event.shiftKey && (event.key === "o" || event.key === "O")) {
         event.preventDefault();
-        if (!isPreparingTts) {
+        if (!isPreparingTts && !isPolishing) {
           filePickerTriggerRef.current?.();
         }
         return;
@@ -483,6 +702,7 @@ export function App() {
     anyModalOpen,
     handlePrepareSpeech,
     handleStartPractice,
+    isPolishing,
     isPreparingTts,
     isRecording,
     isWelcomeOpen,
@@ -521,11 +741,11 @@ export function App() {
     [],
   );
 
-  const handleClearCache = async () => {
+  const handleClearCache = useCallback(async () => {
     const nextStats = await clearTtsCache();
     setCacheStats(nextStats);
     setPreparedAudio(null);
-  };
+  }, []);
 
   const handleSelectSession = (session: SessionMetadata) => {
     if (isRecording) {
@@ -557,6 +777,9 @@ export function App() {
     }
     setPreparedAudio(null);
     setPrepareError(null);
+    setPrePolishText(null);
+    setPolishFeedback(null);
+    setPolishError(null);
     setStudioStage("setup");
     setActiveView("studio");
   };
@@ -670,8 +893,14 @@ export function App() {
                   speed={speed}
                   hasGeminiApiKey={settings.geminiApiKey.trim().length > 0}
                   onTitleChange={setSourceTitle}
-                  onTextChange={setSourceText}
+                  onTextChange={handleSourceTextChange}
                   onLoadSampleSpeech={handleLoadSampleSpeech}
+                  onPolishSpeech={() => void handlePolishSpeech()}
+                  isPolishing={isPolishing}
+                  canUndoPolish={prePolishText !== null}
+                  onUndoPolish={handleUndoPolish}
+                  polishFeedback={polishFeedback}
+                  polishError={polishError}
                   onPrepareSpeech={() => void handlePrepareSpeech()}
                   onStartPractice={() => void handleStartPractice()}
                   onOpenApiTutorial={() => {
@@ -702,6 +931,7 @@ export function App() {
                   engine={engine}
                   onEngineChange={setEngine}
                   hasGeminiApiKey={settings.geminiApiKey.trim().length > 0}
+                  dailyUsage={dailyUsage}
                   onOpenApiTutorial={() => {
                     setExpandSettingsApiGuide(true);
                     setIsSettingsOpen(true);
@@ -763,6 +993,7 @@ export function App() {
               onBackToSetup={() => setStudioStage("setup")}
               onRecordingStateChange={setIsRecording}
               onSessionSaved={(saved) => void handleSessionSaved(saved)}
+              onRecordingDiagnostics={setLastRecordingDiagnostics}
             />
           )}
 
@@ -823,6 +1054,20 @@ export function App() {
         isOpen={isShortcutsOpen}
         onClose={handleCloseShortcuts}
       />
+
+      {import.meta.env.DEV && (
+        <DevToolsPanel
+          onReload={handleReloadPage}
+          onResetOnboarding={handleResetOnboarding}
+          onLoadDevSpeech={handleLoadDevSpeech}
+          onClearCache={handleClearCache}
+          lastTtsEngine={lastTtsDiag?.engine ?? null}
+          lastTtsFromCache={lastTtsDiag?.fromCache ?? null}
+          lastTtsDurationSec={lastTtsDiag?.durationSec ?? null}
+          dailyUsage={dailyUsage}
+          lastRecordingDiagnostics={lastRecordingDiagnostics}
+        />
+      )}
     </div>
   );
 }

@@ -1,0 +1,631 @@
+use reqwest::StatusCode;
+use serde::Deserialize;
+use serde_json::json;
+use std::time::Duration;
+
+const POLISH_PRIMARY_MODEL: &str = "gemini-2.5-flash-lite";
+const POLISH_FALLBACK_MODEL: &str = "gemini-2.5-flash";
+const MEGA_PARAGRAPH_THRESHOLD_CHARS: usize = 650;
+const SPLIT_TARGET_CHARS: usize = 420;
+const SPLIT_MIN_CHARS: usize = 200;
+
+#[derive(Deserialize)]
+struct GeminiTextResponse {
+    candidates: Option<Vec<GeminiTextCandidate>>,
+}
+
+#[derive(Deserialize)]
+struct GeminiTextCandidate {
+    content: Option<GeminiTextContent>,
+}
+
+#[derive(Deserialize)]
+struct GeminiTextContent {
+    parts: Option<Vec<GeminiTextPart>>,
+}
+
+#[derive(Deserialize)]
+struct GeminiTextPart {
+    text: Option<String>,
+}
+
+fn normalize_inline_chars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\u{00A0}' | '\u{2007}' | '\u{202F}' | '\t' => out.push(' '),
+            '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}' => {}
+            '\u{2018}' | '\u{2019}' => out.push('\''),
+            '\u{201C}' | '\u{201D}' => out.push('"'),
+            '\u{2013}' => out.push('-'),
+            '\u{2014}' => out.push_str(" — "),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn collapse_spaces(input: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut prev_space = false;
+    for ch in input.trim().chars() {
+        if ch.is_whitespace() {
+            if !prev_space {
+                result.push(' ');
+                prev_space = true;
+            }
+        } else {
+            result.push(ch);
+            prev_space = false;
+        }
+    }
+    result
+        .replace(" ,", ",")
+        .replace(" .", ".")
+        .replace(" ;", ";")
+        .replace(" :", ":")
+        .replace(" !", "!")
+        .replace(" ?", "?")
+        .replace("  ", " ")
+        .trim()
+        .to_string()
+}
+
+fn is_decorative_divider(line: &str) -> bool {
+    let non_ws: Vec<char> = line.chars().filter(|c| !c.is_whitespace()).collect();
+    if non_ws.len() < 3 {
+        return false;
+    }
+    let first = non_ws[0];
+    let is_divider_char = matches!(
+        first,
+        '-' | '_' | '=' | '*' | '~' | '•' | '─' | '━' | '—' | '–'
+    );
+    is_divider_char && non_ws.iter().all(|&c| c == first)
+}
+
+fn is_standalone_page_number(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    if trimmed.chars().all(|c| c.is_ascii_digit()) && trimmed.len() <= 5 {
+        return true;
+    }
+
+    let stripped = trimmed
+        .trim_matches(|c: char| {
+            c.is_whitespace() || matches!(c, '-' | '–' | '—' | '[' | ']' | '(' | ')' | '|' | '/')
+        })
+        .trim();
+
+    if !stripped.is_empty() && stripped.chars().all(|c| c.is_ascii_digit()) && stripped.len() <= 5 {
+        return true;
+    }
+
+    if let Some((left, right)) = stripped.split_once('/') {
+        let l = left.trim();
+        let r = right.trim();
+        if !l.is_empty()
+            && !r.is_empty()
+            && l.len() <= 4
+            && r.len() <= 4
+            && l.chars().all(|c| c.is_ascii_digit())
+            && r.chars().all(|c| c.is_ascii_digit())
+        {
+            return true;
+        }
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    if tokens.is_empty() {
+        return false;
+    }
+
+    let is_page_prefix = matches!(tokens[0], "page" | "sayfa" | "p." | "pp." | "s.");
+    if !is_page_prefix || tokens.len() < 2 || tokens.len() > 4 {
+        return false;
+    }
+
+    let first_num_ok = tokens[1]
+        .trim_matches(|c: char| matches!(c, '-' | '–' | '—' | '/' | '.'))
+        .chars()
+        .all(|c| c.is_ascii_digit() || c == '-' || c == '/');
+    if !first_num_ok || !tokens[1].chars().any(|c| c.is_ascii_digit()) {
+        return false;
+    }
+
+    match tokens.len() {
+        2 => true,
+        3 => tokens[2].chars().all(|c| c.is_ascii_digit() || c == '/'),
+        4 => {
+            matches!(tokens[2], "of" | "/" | "-")
+                && tokens[3].chars().all(|c| c.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
+fn is_list_item_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("- ")
+        || trimmed.starts_with("* ")
+        || trimmed.starts_with("• ")
+        || trimmed.starts_with("▪ ")
+        || trimmed.starts_with("– ")
+    {
+        return true;
+    }
+
+    let mut chars = trimmed.chars().peekable();
+    let mut digit_count = 0usize;
+    while let Some(&c) = chars.peek() {
+        if c.is_ascii_digit() {
+            digit_count += 1;
+            chars.next();
+        } else {
+            break;
+        }
+    }
+    if digit_count > 0 && digit_count <= 3 {
+        if let Some(delim) = chars.next() {
+            if (delim == '.' || delim == ')') && chars.peek() == Some(&' ') {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn should_dehyphenate(prev: &str, next: &str) -> bool {
+    if !prev.ends_with('-') {
+        return false;
+    }
+    let without_hyphen = &prev[..prev.len() - 1];
+    let Some(before_hyphen) = without_hyphen.chars().last() else {
+        return false;
+    };
+    let Some(first_next) = next.chars().next() else {
+        return false;
+    };
+    before_hyphen.is_alphabetic() && first_next.is_lowercase()
+}
+
+fn split_sentences(paragraph: &str) -> Vec<String> {
+    let mut sentences = Vec::new();
+    let mut current = String::new();
+    let chars: Vec<char> = paragraph.chars().collect();
+    let len = chars.len();
+    let mut i = 0;
+
+    while i < len {
+        let ch = chars[i];
+        current.push(ch);
+
+        let is_ender = matches!(ch, '.' | '!' | '?');
+        if is_ender {
+            let mut j = i + 1;
+            while j < len && matches!(chars[j], '"' | '\'' | ')' | ']' | '”' | '’') {
+                current.push(chars[j]);
+                j += 1;
+            }
+            let at_end = j >= len;
+            let followed_by_space = !at_end && chars[j].is_whitespace();
+            if at_end || followed_by_space {
+                let candidate = current.trim();
+                let next_starts_upper = if followed_by_space {
+                    let mut k = j;
+                    while k < len && chars[k].is_whitespace() {
+                        k += 1;
+                    }
+                    k >= len
+                        || chars[k].is_uppercase()
+                        || matches!(chars[k], '"' | '\'' | '(' | '«')
+                } else {
+                    true
+                };
+
+                if !candidate.is_empty() && next_starts_upper {
+                    sentences.push(candidate.to_string());
+                    current.clear();
+                    i = j;
+                    while i < len && chars[i].is_whitespace() {
+                        i += 1;
+                    }
+                    continue;
+                }
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+
+    let tail = current.trim();
+    if !tail.is_empty() {
+        sentences.push(tail.to_string());
+    }
+
+    sentences
+}
+
+fn split_mega_paragraph(paragraph: &str) -> Vec<String> {
+    if paragraph.chars().count() <= MEGA_PARAGRAPH_THRESHOLD_CHARS {
+        return vec![paragraph.to_string()];
+    }
+
+    let sentences = split_sentences(paragraph);
+    if sentences.len() <= 1 {
+        return vec![paragraph.to_string()];
+    }
+
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+
+    for sentence in sentences {
+        let sentence_len = sentence.chars().count();
+        let current_len = current.chars().count();
+
+        if current_len >= SPLIT_MIN_CHARS && current_len + 1 + sentence_len > SPLIT_TARGET_CHARS {
+            chunks.push(current.trim().to_string());
+            current.clear();
+        }
+
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(&sentence);
+    }
+
+    if !current.trim().is_empty() {
+        chunks.push(current.trim().to_string());
+    }
+
+    if chunks.is_empty() {
+        vec![paragraph.to_string()]
+    } else {
+        chunks
+    }
+}
+
+pub fn polish_speech_local(raw: &str) -> String {
+    let normalized_newlines = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let mut blocks: Vec<Vec<String>> = Vec::new();
+    let mut current_block: Vec<String> = Vec::new();
+
+    for raw_line in normalized_newlines.lines() {
+        let cleaned_line = collapse_spaces(&normalize_inline_chars(raw_line));
+        if cleaned_line.is_empty() {
+            if !current_block.is_empty() {
+                blocks.push(std::mem::take(&mut current_block));
+            }
+            continue;
+        }
+
+        if is_decorative_divider(&cleaned_line) || is_standalone_page_number(&cleaned_line) {
+            if !current_block.is_empty() {
+                blocks.push(std::mem::take(&mut current_block));
+            }
+            continue;
+        }
+
+        if is_list_item_line(&cleaned_line) {
+            if !current_block.is_empty() {
+                blocks.push(std::mem::take(&mut current_block));
+            }
+            blocks.push(vec![cleaned_line]);
+            continue;
+        }
+
+        current_block.push(cleaned_line);
+    }
+
+    if !current_block.is_empty() {
+        blocks.push(current_block);
+    }
+
+    let mut paragraphs: Vec<String> = Vec::new();
+    for block in blocks {
+        let mut merged = String::new();
+        for line in block {
+            if merged.is_empty() {
+                merged.push_str(&line);
+            } else if should_dehyphenate(&merged, &line) {
+                merged.pop();
+                merged.push_str(&line);
+            } else {
+                merged.push(' ');
+                merged.push_str(&line);
+            }
+        }
+        let tidy = collapse_spaces(&merged);
+        if tidy.is_empty() {
+            continue;
+        }
+        paragraphs.extend(split_mega_paragraph(&tidy));
+    }
+
+    paragraphs.join("\n\n")
+}
+
+fn describe_profile(tone: &str) -> String {
+    let normalized: String = tone.split_whitespace().collect::<Vec<_>>().join(" ");
+    match normalized.to_ascii_lowercase().as_str() {
+        "" | "neutral" => "balanced, clear conference speech".to_string(),
+        "diplomatic"
+        | "eu-parliament"
+        | "parliament"
+        | "european parliament"
+        | "european parliament speaker" => {
+            "formal diplomatic / European Parliament plenary address".to_string()
+        }
+        "state-address" | "president" => {
+            "dignified official state address / international summit speech".to_string()
+        }
+        "executive" | "boss" => "crisp corporate executive briefing".to_string(),
+        "broadcast-anchor" => "clear studio broadcast news anchor bulletin".to_string(),
+        "academic" => "articulate academic conference lecture".to_string(),
+        "conversational" => "warm, natural conversational talk / interview".to_string(),
+        _ => normalized,
+    }
+}
+
+pub fn build_polish_system_instruction(language: &str, tone: &str) -> String {
+    let language_rule = match language.trim().to_ascii_lowercase().as_str() {
+        "tr-en" => {
+            "Keep the output strictly in natural Turkish (Türkçe). Never translate it into English or another language."
+        }
+        _ => {
+            "Keep the output strictly in natural American English. Never translate it into Turkish or another language."
+        }
+    };
+
+    let profile = describe_profile(tone);
+
+    format!(
+        "You are preparing a clean, speakable source speech transcript for simultaneous interpreting practice.\n\
+         {language_rule}\n\
+         Target speaker profile: {profile}.\n\
+         Rules:\n\
+         - Preserve all factual meaning, arguments, figures, dates, and proper nouns faithfully.\n\
+         - Remove copy-paste noise: broken hard line wraps, standalone page numbers, headers/footers, decorative dividers, stray citations, and web clutter.\n\
+         - Format into crisp, natural spoken paragraphs with smooth transitions suited to the target speaker profile.\n\
+         - Return ONLY the cleaned speech text itself. Do NOT add titles, markdown fences, bullet explanations, introductions, or commentary."
+    )
+}
+
+fn strip_markdown_fences(text: &str) -> String {
+    let trimmed = text.trim();
+    if let Some(after_open) = trimmed.strip_prefix("```") {
+        let body = match after_open.find('\n') {
+            Some(idx) => &after_open[idx + 1..],
+            None => after_open,
+        };
+        if let Some(before_close) = body.trim_end().strip_suffix("```") {
+            return before_close.trim().to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn extract_polished_text(body_text: &str) -> Result<String, String> {
+    let parsed: GeminiTextResponse = serde_json::from_str(body_text)
+        .map_err(|e| format!("Gemini metin yanıtı ayrıştırılamadı: {e}"))?;
+
+    let parts = parsed
+        .candidates
+        .and_then(|mut c| c.drain(..).next())
+        .and_then(|c| c.content)
+        .and_then(|c| c.parts)
+        .ok_or_else(|| "Gemini yanıtında düzenlenmiş metin bulunamadı.".to_string())?;
+
+    let mut combined = String::new();
+    for part in parts {
+        if let Some(text) = part.text {
+            combined.push_str(&text);
+        }
+    }
+
+    let cleaned = strip_markdown_fences(&combined.replace("\r\n", "\n").replace('\r', "\n"));
+    if cleaned.is_empty() {
+        return Err("Gemini boş metin döndürdü.".to_string());
+    }
+
+    Ok(cleaned)
+}
+
+async fn request_gemini_polish_for_model(
+    client: &reqwest::Client,
+    api_key: &str,
+    model: &str,
+    system_instruction: &str,
+    raw: &str,
+) -> Result<String, (StatusCode, String)> {
+    let endpoint = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    );
+
+    let payload = json!({
+        "systemInstruction": {
+            "parts": [
+                { "text": system_instruction }
+            ]
+        },
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    { "text": raw }
+                ]
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.3
+        }
+    });
+
+    let response = client
+        .post(&endpoint)
+        .header("x-goog-api-key", api_key)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Ağ hatası: {e}")))?;
+
+    let status = response.status();
+    let body_text = response
+        .text()
+        .await
+        .map_err(|e| (status, format!("Yanıt okunamadı: {e}")))?;
+
+    if !status.is_success() {
+        return Err((status, format!("HTTP {} ({body_text})", status.as_u16())));
+    }
+
+    extract_polished_text(&body_text).map_err(|msg| (status, msg))
+}
+
+pub async fn polish_speech_gemini(
+    api_key: &str,
+    raw: &str,
+    language: &str,
+    tone: &str,
+) -> Result<String, String> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Err("Gemini API anahtarı yapılandırılmamış.".to_string());
+    }
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Düzenlenecek metin boş olamaz.".to_string());
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| format!("HTTP istemcisi oluşturulamadı: {e}"))?;
+
+    let system_instruction = build_polish_system_instruction(language, tone);
+
+    match request_gemini_polish_for_model(
+        &client,
+        key,
+        POLISH_PRIMARY_MODEL,
+        &system_instruction,
+        trimmed,
+    )
+    .await
+    {
+        Ok(text) => Ok(text),
+        Err((status, primary_err))
+            if status == StatusCode::NOT_FOUND || status == StatusCode::TOO_MANY_REQUESTS =>
+        {
+            request_gemini_polish_for_model(
+                &client,
+                key,
+                POLISH_FALLBACK_MODEL,
+                &system_instruction,
+                trimmed,
+            )
+            .await
+            .map_err(|(_, fallback_err)| format!("{primary_err}; yedek model hatası: {fallback_err}"))
+        }
+        Err((_, err)) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_polish_cleans_pdf_line_wraps_page_numbers_and_dividers() {
+        let messy = "\
+Page 1 of 4
+Ladies and gentlemen, we are gath-
+ered here today to discuss cli-
+mate resilience across Europe.
+
+---
+
+- 2 -
+First, we must accelerate grid moderni-
+zation.
+Second, local municipalities need predictable funding.
+
+Sayfa 3
+1. Expand cross-border interconnectors.
+2. Support clean industrial transitions.";
+
+        let cleaned = polish_speech_local(messy);
+        assert!(!cleaned.contains("Page 1 of 4"));
+        assert!(!cleaned.contains("- 2 -"));
+        assert!(!cleaned.contains("Sayfa 3"));
+        assert!(!cleaned.contains("---"));
+        assert!(cleaned.contains("gathered here today to discuss climate resilience across Europe."));
+        assert!(cleaned.contains("accelerate grid modernization. Second, local municipalities"));
+        assert!(cleaned.contains("1. Expand cross-border interconnectors."));
+        assert!(cleaned.contains("2. Support clean industrial transitions."));
+    }
+
+    #[test]
+    fn local_polish_splits_mega_wall_of_text_on_sentences_with_turkish_chars() {
+        let sentences = [
+            "Sayın başkan ve değerli delegeler, bugün iklim değişikliğiyle mücadelede somut adımları ele alıyoruz.",
+            "Enerji dönüşümü yalnızca çevresel bir zorunluluk değil, aynı zamanda ekonomik dayanıklılık meselesidir.",
+            "Şehirlerimizdeki ulaşım ağlarını yenilemek ve yenilenebilir kaynakların payını artırmak önceliğimizdir.",
+            "Üniversiteler, yerel yönetimler ve özel sektör arasında güçlü bir iş birliği kurmak zorundayız.",
+            "Özellikle genç mühendislerin ve araştırmacıların bu sürece doğrudan katılması büyük önem taşıyor.",
+            "Bölgesel kalkınma fonlarının şeffaf biçimde yönlendirilmesi, adil dönüşümün temel güvencesidir.",
+            "Önümüzdeki beş yılda karbon emisyonlarını ölçülebilir biçimde azaltmak için ortak takvim belirlemeliyiz.",
+            "Gelecek nesillere yaşanabilir bir dünya bırakmak hepimizin ortak sorumluluğudur.",
+        ];
+        let mega = sentences.join(" ");
+        assert!(mega.chars().count() > MEGA_PARAGRAPH_THRESHOLD_CHARS);
+
+        let cleaned = polish_speech_local(&mega);
+        let paragraphs: Vec<&str> = cleaned.split("\n\n").collect();
+        assert!(paragraphs.len() >= 2);
+        assert!(cleaned.contains("Sayın başkan"));
+        assert!(cleaned.contains("iş birliği"));
+        assert!(cleaned.contains("yaşanabilir bir dünya"));
+        for p in paragraphs {
+            assert!(!p.is_empty());
+        }
+    }
+
+    #[test]
+    fn extracts_gemini_polished_text_and_strips_code_fences() {
+        let body = json!({
+            "candidates": [{
+                "content": {
+                    "parts": [{
+                        "text": "```text\nDistinguished delegates, thank you for convening today.\n\nOur shared responsibility is clear.\n```"
+                    }]
+                }
+            }]
+        })
+        .to_string();
+
+        let extracted = extract_polished_text(&body).unwrap();
+        assert_eq!(
+            extracted,
+            "Distinguished delegates, thank you for convening today.\n\nOur shared responsibility is clear."
+        );
+    }
+
+    #[test]
+    fn build_system_instruction_preserves_language_and_profile() {
+        let tr = build_polish_system_instruction("tr-en", "broadcast-anchor");
+        assert!(tr.contains("Turkish"));
+        assert!(tr.contains("broadcast news anchor"));
+
+        let en = build_polish_system_instruction("en-tr", "diplomatic");
+        assert!(en.contains("American English"));
+        assert!(en.contains("European Parliament"));
+    }
+}

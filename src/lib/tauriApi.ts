@@ -4,6 +4,9 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AppSettings,
   CacheStats,
+  DailyUsageStats,
+  PolishTextRequest,
+  PolishTextResult,
   SaveSessionPayload,
   SessionMetadata,
   SourceDocument,
@@ -91,4 +94,12 @@ export async function openPathInExplorer(path: string): Promise<void> {
 
 export async function openExternalUrl(url: string): Promise<void> {
   return openUrl(url);
+}
+
+export async function getDailyUsage(): Promise<DailyUsageStats> {
+  return invoke<DailyUsageStats>("get_daily_usage");
+}
+
+export async function polishSpeechText(request: PolishTextRequest): Promise<PolishTextResult> {
+  return invoke<PolishTextResult>("polish_speech_text", { request });
 }

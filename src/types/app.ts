@@ -85,6 +85,33 @@ export const SAMPLE_SPEECH: SampleSpeech = {
   ].join("\n\n"),
 };
 
+export type DevTestSpeechKey = "short" | "medium" | "long";
+
+export const DEV_TEST_SPEECHES: Readonly<Record<DevTestSpeechKey, SampleSpeech>> = {
+  short: {
+    title: "Kısa Test — Enerji Brifingi (10 sn)",
+    language: "en-tr",
+    speed: "intermediate",
+    tonePresetId: "executive",
+    text: "Good morning, colleagues. Today we adopt three practical measures to modernize regional energy grids and protect households from sudden winter price shocks.",
+  },
+  medium: SAMPLE_SPEECH,
+  long: {
+    title: "Uzun Test — Çok Parçalı Zirve Konuşması (~2.5 dk)",
+    language: "en-tr",
+    speed: "intermediate",
+    tonePresetId: "state-address",
+    text: [
+      "Distinguished delegates, ministers, and partners from across the international community, thank you for convening today to address the future of resilient supply chains, digital infrastructure, and equitable trade.",
+      "Over the past five years, global commerce has faced unprecedented disruption. Regional conflicts, extreme weather along critical maritime corridors, and concentrated manufacturing bottlenecks have demonstrated that efficiency without resilience leaves every economy exposed.",
+      "In response, governments and industry leaders must build transparent early-warning networks capable of tracking vital inputs before shortages cascade into consumer markets. From medical supplies to clean-energy semiconductors, diversification is not an ideological retreat from trade—it is prudent risk management.",
+      "At the same time, rapid advances in artificial intelligence and cross-border data flows require coherent international standards. Citizens expect innovation to expand economic opportunity without eroding privacy, labor protections, or democratic accountability.",
+      "Small and medium-sized enterprises deserve particular attention in this transition. Without affordable financing, interoperable customs platforms, and practical technical assistance, smaller exporters risk being left behind by complex compliance regimes.",
+      "Let us therefore commit to measurable milestones over the next twenty-four months: modernizing port digitization, expanding joint vocational training, and aligning green industrial standards so that sustainable growth benefits every region fairly.",
+    ].join("\n\n"),
+  },
+};
+
 export interface SourceDocument {
   title: string;
   text: string;
@@ -216,4 +243,46 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
 export interface AudioInputDevice {
   deviceId: string;
   label: string;
+}
+
+export interface DailyUsageStats {
+  date: string;
+  geminiTtsCalls: number;
+  cacheHitsSaved: number;
+  geminiTextPolishCalls: number;
+  edgeTtsCalls: number;
+  rateLimitedToday: boolean;
+}
+
+export interface PolishTextRequest {
+  text: string;
+  language: LanguageDirection;
+  tone: string;
+}
+
+export interface PolishTextResult {
+  text: string;
+  mode: "gemini" | "local";
+  notice: string | null;
+}
+
+export interface RecordingDiagnostics {
+  captureEngine: "worklet" | "script-processor";
+  sampleRate: number;
+  peakLevel: number;
+  rmsLevel: number;
+  durationSec: number;
+  isSilent: boolean;
+}
+
+declare global {
+  interface ImportMetaEnv {
+    readonly DEV: boolean;
+    readonly PROD: boolean;
+    readonly MODE: string;
+  }
+
+  interface ImportMeta {
+    readonly env: ImportMetaEnv;
+  }
 }

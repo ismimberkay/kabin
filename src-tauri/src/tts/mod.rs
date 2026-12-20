@@ -1,6 +1,7 @@
 pub mod chunker;
 pub mod edge;
 pub mod gemini;
+pub mod text_polish;
 pub mod wav;
 
 use crate::models::{TextChunkMeta, WordTiming};

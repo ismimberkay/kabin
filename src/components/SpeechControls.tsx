@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
   ArrowRight,
   BookOpen,
@@ -17,6 +18,7 @@ import type { AppliedMicConstraints } from "../audio/types";
 import { SPEED_PRESETS, TONE_PRESETS } from "../types/app";
 import type {
   AudioInputDevice,
+  DailyUsageStats,
   LanguageDirection,
   SpeedLevel,
   TtsEngine,
@@ -35,6 +37,7 @@ export interface SpeechControlsProps {
   engine: TtsEngine;
   onEngineChange: (engine: TtsEngine) => void;
   hasGeminiApiKey: boolean;
+  dailyUsage: DailyUsageStats | null;
   onOpenApiTutorial: () => void;
   hideTextDuringPractice: boolean;
   onHideTextChange: (hide: boolean) => void;
@@ -122,6 +125,7 @@ export function SpeechControls({
   engine,
   onEngineChange,
   hasGeminiApiKey,
+  dailyUsage,
   onOpenApiTutorial,
   hideTextDuringPractice,
   onHideTextChange,
@@ -459,6 +463,39 @@ export function SpeechControls({
                 </span>
                 <ArrowRight className="h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
               </button>
+            )}
+
+            {dailyUsage && (
+              <div className="space-y-1.5 rounded-lg border border-line-subtle bg-surface-input px-3 py-2 text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="inline-flex items-center gap-1.5 font-mono tabular-nums text-ink-secondary">
+                    <Activity className="h-3 w-3 shrink-0 text-accent-amber" aria-hidden="true" />
+                    <span>
+                      Bugünkü <span translate="no">Gemini</span>:{" "}
+                      <strong className="font-semibold text-ink-primary">
+                        {dailyUsage.geminiTtsCalls}
+                      </strong>{" "}
+                      seslendirme · Önbellek tasarrufu:{" "}
+                      <strong className="font-semibold text-studio-emerald">
+                        {dailyUsage.cacheHitsSaved}
+                      </strong>
+                    </span>
+                  </span>
+
+                  {dailyUsage.rateLimitedToday && (
+                    <span className="inline-flex items-center gap-1 rounded border border-accent-amber-border bg-accent-amber-soft px-1.5 py-0.5 text-[10px] font-semibold text-accent-amber">
+                      <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                      Sınır görüldü — Edge yedeği aktif (kalite farklı olabilir)
+                    </span>
+                  )}
+                </div>
+
+                {!isEdgeSelected && (
+                  <p className="text-[11px] text-ink-muted">
+                    Metin düzenleme ayrı metin kotasını kullanır, ses hakkından yemez.
+                  </p>
+                )}
+              </div>
             )}
           </div>
 

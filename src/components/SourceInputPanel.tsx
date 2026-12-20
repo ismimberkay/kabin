@@ -12,8 +12,10 @@ import {
   Play,
   Sparkles,
   Trash2,
+  Undo2,
   Upload,
   Volume2,
+  Wand2,
   Zap,
 } from "lucide-react";
 import { pickSourceFile, readSourceFile } from "../lib/tauriApi";
@@ -27,6 +29,11 @@ export interface PreparedSummary {
   fallbackNotice: string | null;
 }
 
+export interface PolishFeedback {
+  mode: "gemini" | "local";
+  notice: string | null;
+}
+
 export interface SourceInputPanelProps {
   title: string;
   text: string;
@@ -35,6 +42,12 @@ export interface SourceInputPanelProps {
   onTitleChange: (title: string) => void;
   onTextChange: (text: string) => void;
   onLoadSampleSpeech: () => void;
+  onPolishSpeech: () => void;
+  isPolishing: boolean;
+  canUndoPolish: boolean;
+  onUndoPolish: () => void;
+  polishFeedback: PolishFeedback | null;
+  polishError: string | null;
   onPrepareSpeech: () => void;
   onStartPractice: () => void;
   onOpenApiTutorial: () => void;
@@ -88,6 +101,12 @@ export function SourceInputPanel({
   onTitleChange,
   onTextChange,
   onLoadSampleSpeech,
+  onPolishSpeech,
+  isPolishing,
+  canUndoPolish,
+  onUndoPolish,
+  polishFeedback,
+  polishError,
   onPrepareSpeech,
   onStartPractice,
   onOpenApiTutorial,
@@ -108,7 +127,8 @@ export function SourceInputPanel({
   const preset = SPEED_PRESETS.find((item) => item.id === speed) ?? SPEED_PRESETS[1];
   const wordCount = countWords(text);
   const paragraphCount = countParagraphs(text);
-  const canPrepare = text.trim().length > 0 && !isPreparingTts && !disabled;
+  const canPrepare = text.trim().length > 0 && !isPreparingTts && !isPolishing && !disabled;
+  const canPolish = text.trim().length > 0 && !isPolishing && !isPreparingTts && !disabled;
 
   const handleLoadFile = useCallback(async () => {
     if (disabled || isLoadingFile) {
@@ -169,7 +189,7 @@ export function SourceInputPanel({
               setFileError(null);
               onLoadSampleSpeech();
             }}
-            disabled={disabled}
+            disabled={disabled || isPolishing}
             className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-subtle bg-surface-input px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:opacity-50"
           >
             <BookOpenText className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
@@ -178,8 +198,34 @@ export function SourceInputPanel({
 
           <button
             type="button"
+            onClick={onPolishSpeech}
+            disabled={!canPolish}
+            className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1.5 text-xs font-medium text-accent-amber hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            {isPolishing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>{isPolishing ? "Düzenleniyor…" : "Konuşmayı Düzenle"}</span>
+          </button>
+
+          {canUndoPolish && (
+            <button
+              type="button"
+              onClick={onUndoPolish}
+              disabled={disabled || isPolishing}
+              className="studio-btn inline-flex items-center gap-1 rounded-lg border border-line-default bg-surface-raised px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:border-line-strong disabled:opacity-50"
+            >
+              <Undo2 className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
+              <span>Geri Al</span>
+            </button>
+          )}
+
+          <button
+            type="button"
             onClick={() => void handleLoadFile()}
-            disabled={disabled || isLoadingFile}
+            disabled={disabled || isLoadingFile || isPolishing}
             className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-raised px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:border-line-strong disabled:opacity-50"
           >
             <Upload className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
@@ -195,7 +241,7 @@ export function SourceInputPanel({
                 onTitleChange("");
                 setFileError(null);
               }}
-              disabled={disabled}
+              disabled={disabled || isPolishing}
               aria-label="Metni temizle"
               className="studio-btn inline-flex items-center gap-1 rounded-lg border border-line-subtle px-2 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:opacity-50"
             >
@@ -214,6 +260,73 @@ export function SourceInputPanel({
           >
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-crimson" aria-hidden="true" />
             <span>{fileError}</span>
+          </div>
+        )}
+
+        {polishError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-crimson" aria-hidden="true" />
+            <span>{polishError}</span>
+          </div>
+        )}
+
+        {polishFeedback?.mode === "gemini" && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-studio-emerald-border bg-studio-emerald-soft px-3 py-2 text-xs text-ink-primary"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-studio-emerald" aria-hidden="true" />
+              <span>Konuşmacı profiline göre düzenlendi — beğenmezsen tek tıkla geri alabilirsin.</span>
+            </span>
+            {canUndoPolish && (
+              <button
+                type="button"
+                onClick={onUndoPolish}
+                className="studio-btn inline-flex items-center gap-1 rounded border border-studio-emerald-border bg-surface-card px-2 py-0.5 text-[11px] font-semibold text-studio-emerald hover:bg-surface-raised"
+              >
+                <Undo2 className="h-3 w-3" aria-hidden="true" />
+                Geri Al
+              </button>
+            )}
+          </div>
+        )}
+
+        {polishFeedback?.mode === "local" && (
+          <div
+            role="status"
+            className="space-y-1.5 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-3 py-2 text-xs text-ink-primary"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
+              <span className="leading-relaxed">
+                {polishFeedback.notice ||
+                  "Anahtarsız temizlik yalnızca temel paragraf ve biçim düzenlemesi yapar; konuşmacı profiline uygun en iyi sonuç için 1 dakikada ücretsiz Gemini anahtarınızı girin."}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pl-5">
+              <button
+                type="button"
+                onClick={onOpenApiTutorial}
+                className="studio-btn inline-flex items-center gap-1 text-[11px] font-semibold text-accent-amber underline-offset-2 hover:underline"
+              >
+                <span>1 dk&apos;da Gemini Anahtarı Ekle</span>
+                <ArrowRight className="h-3 w-3" aria-hidden="true" />
+              </button>
+              {canUndoPolish && (
+                <button
+                  type="button"
+                  onClick={onUndoPolish}
+                  className="studio-btn inline-flex items-center gap-1 rounded border border-accent-amber-border bg-surface-card px-2 py-0.5 text-[11px] font-semibold text-ink-primary hover:bg-surface-raised"
+                >
+                  <Undo2 className="h-3 w-3 text-accent-amber" aria-hidden="true" />
+                  Geri Al
+                </button>
+              )}
+            </div>
           </div>
         )}
 

@@ -24,6 +24,8 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::open_path_in_explorer,
+            commands::get_daily_usage,
+            commands::polish_speech_text,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Kabin application");

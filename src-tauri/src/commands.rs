@@ -4,10 +4,10 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::docx_reader;
 use crate::models::{
-    AppSettings, CacheStats, SaveSessionPayload, SessionMetadata, SourceDocument, TtsRequest,
-    TtsResult, UpdateMixPayload,
+    AppSettings, CacheStats, DailyUsageStats, PolishTextRequest, PolishTextResult,
+    SaveSessionPayload, SessionMetadata, SourceDocument, TtsRequest, TtsResult, UpdateMixPayload,
 };
-use crate::storage::{cache, sessions, settings};
+use crate::storage::{cache, sessions, settings, usage};
 use crate::tts::{self, TtsSynthError};
 
 fn resolve_app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -80,6 +80,7 @@ fn write_cached_timings(cache_dir: &Path, key: &str, timings: &[tts::ChunkTiming
 }
 
 async fn synthesize_with_edge_cached(
+    config_dir: &Path,
     cache_dir: &Path,
     request: &TtsRequest,
     mut chunks: Vec<crate::models::TextChunkMeta>,
@@ -99,6 +100,7 @@ async fn synthesize_with_edge_cached(
         if let Some(timings) = read_cached_timings(cache_dir, &key) {
             tts::apply_chunk_timings(&mut chunks, &timings);
         }
+        usage::record_cache_hit(config_dir);
         return Ok(TtsResult {
             cache_key: key,
             audio_path: path.to_string_lossy().to_string(),
@@ -117,6 +119,7 @@ async fn synthesize_with_edge_cached(
     let saved = cache::write_cache(cache_dir, &key, &audio.extension, &audio.bytes)?;
     tts::apply_chunk_timings(&mut chunks, &audio.chunk_timings);
     write_cached_timings(cache_dir, &key, &audio.chunk_timings);
+    usage::record_edge_tts_call(config_dir);
 
     Ok(TtsResult {
         cache_key: key,
@@ -156,7 +159,8 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
             &request.language,
             &app_settings,
         );
-        return synthesize_with_edge_cached(&cache_dir, &request, chunks, &voice, None).await;
+        return synthesize_with_edge_cached(&config_dir, &cache_dir, &request, chunks, &voice, None)
+            .await;
     }
 
     let model = match request.model.as_deref().map(str::trim) {
@@ -187,6 +191,7 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
         if let Some(timings) = read_cached_timings(&cache_dir, &cache_key) {
             tts::apply_chunk_timings(&mut chunks, &timings);
         }
+        usage::record_cache_hit(&config_dir);
         return Ok(TtsResult {
             cache_key,
             audio_path: path.to_string_lossy().to_string(),
@@ -202,6 +207,7 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
     if api_key.is_empty() {
         let edge_voice = edge_voice_for_language(None, &request.language, &app_settings);
         return synthesize_with_edge_cached(
+            &config_dir,
             &cache_dir,
             &request,
             chunks,
@@ -229,6 +235,7 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
             let saved = cache::write_cache(&cache_dir, &cache_key, &audio.extension, &audio.bytes)?;
             tts::apply_chunk_timings(&mut chunks, &audio.chunk_timings);
             write_cached_timings(&cache_dir, &cache_key, &audio.chunk_timings);
+            usage::record_gemini_tts_call(&config_dir);
             Ok(TtsResult {
                 cache_key,
                 audio_path: saved.to_string_lossy().to_string(),
@@ -240,14 +247,16 @@ pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResul
             })
         }
         Err(TtsSynthError::RateLimited(_)) => {
+            usage::record_gemini_rate_limited(&config_dir);
             let edge_voice = edge_voice_for_language(None, &request.language, &app_settings);
             synthesize_with_edge_cached(
+                &config_dir,
                 &cache_dir,
                 &request,
                 chunks,
                 &edge_voice,
                 Some(
-                    "Gemini Free Tier kota sınırına ulaşıldı (429); otomatik olarak Edge TTS'ye geçildi (özel karakter tonları uygulanmaz)."
+                    "Gemini ücretsiz kullanım sınırına ulaşıldı; ücretsiz Edge sesine geçildi. Ses kalitesi ve konuşmacı tonlarında farklılık olabilir."
                         .to_string(),
                 ),
             )
@@ -338,4 +347,61 @@ pub fn open_path_in_explorer(app: AppHandle, path: String) -> Result<(), String>
     app.opener()
         .open_path(path, None::<&str>)
         .map_err(|e| format!("Klasör açılamadı: {e}"))
+}
+
+#[tauri::command]
+pub fn get_daily_usage(app: AppHandle) -> Result<DailyUsageStats, String> {
+    let config_dir = resolve_app_data_dir(&app)?;
+    Ok(usage::load_usage(&config_dir))
+}
+
+#[tauri::command]
+pub async fn polish_speech_text(
+    app: AppHandle,
+    request: PolishTextRequest,
+) -> Result<PolishTextResult, String> {
+    let trimmed = request.text.trim();
+    if trimmed.is_empty() {
+        return Err("Düzenlenecek metin boş olamaz.".to_string());
+    }
+
+    let config_dir = resolve_app_data_dir(&app)?;
+    let app_settings = settings::load_settings(&config_dir);
+    let api_key = app_settings.gemini_api_key.trim();
+
+    if api_key.is_empty() {
+        let cleaned = tts::text_polish::polish_speech_local(trimmed);
+        return Ok(PolishTextResult {
+            text: cleaned,
+            mode: "local".to_string(),
+            notice: Some(
+                "Anahtarsız temizlik yalnızca temel paragraf ve biçim düzenlemesi yapar; konuşmacı profiline uygun en iyi sonuç için 1 dakikada ücretsiz Gemini anahtarınızı girin."
+                    .to_string(),
+            ),
+        });
+    }
+
+    match tts::text_polish::polish_speech_gemini(api_key, trimmed, &request.language, &request.tone)
+        .await
+    {
+        Ok(polished) => {
+            usage::record_gemini_text_polish_call(&config_dir);
+            Ok(PolishTextResult {
+                text: polished,
+                mode: "gemini".to_string(),
+                notice: None,
+            })
+        }
+        Err(_) => {
+            let cleaned = tts::text_polish::polish_speech_local(trimmed);
+            Ok(PolishTextResult {
+                text: cleaned,
+                mode: "local".to_string(),
+                notice: Some(
+                    "Gemini metin düzenleme servisine şu an ulaşılamadı; temel yerel paragraf ve biçim temizliği uygulandı."
+                        .to_string(),
+                ),
+            })
+        }
+    }
 }

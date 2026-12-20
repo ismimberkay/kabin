@@ -164,3 +164,48 @@ impl Default for AppSettings {
         }
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyUsageStats {
+    pub date: String,
+    #[serde(default)]
+    pub gemini_tts_calls: u32,
+    #[serde(default)]
+    pub cache_hits_saved: u32,
+    #[serde(default)]
+    pub gemini_text_polish_calls: u32,
+    #[serde(default)]
+    pub edge_tts_calls: u32,
+    #[serde(default)]
+    pub rate_limited_today: bool,
+}
+
+impl DailyUsageStats {
+    pub fn fresh_for_date(date: String) -> Self {
+        Self {
+            date,
+            gemini_tts_calls: 0,
+            cache_hits_saved: 0,
+            gemini_text_polish_calls: 0,
+            edge_tts_calls: 0,
+            rate_limited_today: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PolishTextRequest {
+    pub text: String,
+    pub language: String,
+    pub tone: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PolishTextResult {
+    pub text: String,
+    pub mode: String,
+    pub notice: Option<String>,
+}
