@@ -65,6 +65,14 @@ export async function updateSessionMix(payload: UpdateMixPayload): Promise<Sessi
   return invoke<SessionMetadata>("update_session_mix", { payload });
 }
 
+export async function saveSessionMp3(
+  sessionId: string,
+  fileName: "clean.mp3" | "mix.mp3",
+  mp3Base64: string
+): Promise<string> {
+  return invoke<string>("save_session_mp3", { sessionId, fileName, mp3Base64 });
+}
+
 export async function listSessions(): Promise<SessionMetadata[]> {
   return invoke<SessionMetadata[]>("list_sessions");
 }

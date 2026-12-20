@@ -11,6 +11,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { SourceInputPanel } from "./components/SourceInputPanel";
 import { SpeechControls } from "./components/SpeechControls";
+import { WelcomeOnboardingModal } from "./components/WelcomeOnboardingModal";
 import {
   clearTtsCache,
   getCacheStats,
@@ -20,7 +21,7 @@ import {
   readBinaryFile,
   saveSettings,
 } from "./lib/tauriApi";
-import { DEFAULT_APP_SETTINGS, TONE_PRESETS } from "./types/app";
+import { DEFAULT_APP_SETTINGS, SAMPLE_SPEECH, TONE_PRESETS } from "./types/app";
 import type {
   AppSettings,
   AudioInputDevice,
@@ -72,9 +73,11 @@ export function App() {
 
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
+  const [cacheStatsLoaded, setCacheStatsLoaded] = useState(false);
   const [sessions, setSessions] = useState<SessionMetadata[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
 
+  const [isWelcomeOpen, setIsWelcomeOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [expandSettingsApiGuide, setExpandSettingsApiGuide] = useState(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
@@ -92,6 +95,7 @@ export function App() {
   const [devices, setDevices] = useState<AudioInputDevice[]>([]);
   const [selectedMicId, setSelectedMicId] = useState("");
   const [isRefreshingDevices, setIsRefreshingDevices] = useState(false);
+  const [micRetryNonce, setMicRetryNonce] = useState(0);
   const [micError, setMicError] = useState<string | null>(null);
   const [vu, setVu] = useState<VuLevels>({ rms: 0, peak: 0, clipping: false });
   const [isMicMonitoring, setIsMicMonitoring] = useState(false);
@@ -138,6 +142,8 @@ export function App() {
       setCacheStats(loadedCache);
     } catch {
       return;
+    } finally {
+      setCacheStatsLoaded(true);
     }
   }, []);
 
@@ -149,13 +155,28 @@ export function App() {
           listSessions(),
           getCacheStats(),
         ]);
-        setSettings(loadedSettings);
-        setSelectedMicId(loadedSettings.preferredMicId);
-        setEchoCancellation(loadedSettings.echoCancellation);
-        setAutoGainControl(loadedSettings.autoGainControl);
-        setNoiseSuppression(loadedSettings.noiseSuppression);
-        if (loadedSettings.defaultGeminiModel === "gemini-3.8-flash-tts") {
+        const normalizedSettings: AppSettings = {
+          ...DEFAULT_APP_SETTINGS,
+          ...loadedSettings,
+        };
+        setSettings(normalizedSettings);
+        setSelectedMicId(normalizedSettings.preferredMicId);
+        setEchoCancellation(normalizedSettings.echoCancellation);
+        setAutoGainControl(normalizedSettings.autoGainControl);
+        setNoiseSuppression(normalizedSettings.noiseSuppression);
+        if (normalizedSettings.defaultGeminiModel === "gemini-3.8-flash-tts") {
           setEngine("gemini-flash");
+        } else if (
+          normalizedSettings.onboardingCompleted &&
+          normalizedSettings.geminiApiKey.trim().length === 0
+        ) {
+          setEngine("edge");
+        }
+        if (
+          !normalizedSettings.onboardingCompleted &&
+          normalizedSettings.geminiApiKey.trim().length === 0
+        ) {
+          setIsWelcomeOpen(true);
         }
         setSessions(loadedSessions);
         setCacheStats(loadedCache);
@@ -164,6 +185,9 @@ export function App() {
         }
       } catch {
         setSettings(DEFAULT_APP_SETTINGS);
+        setIsWelcomeOpen(true);
+      } finally {
+        setCacheStatsLoaded(true);
       }
       await refreshDevices();
     };
@@ -248,7 +272,7 @@ export function App() {
         micMonitorRef.current = null;
       }
     };
-  }, [activeView, studioStage, micOptions]);
+  }, [activeView, studioStage, micOptions, micRetryNonce]);
 
   const handleToggleLoopback = useCallback((enabled: boolean) => {
     loopbackRef.current = enabled;
@@ -260,6 +284,15 @@ export function App() {
     setPreparedAudio(null);
     setPrepareError(null);
   }, [sourceText, language, speed, tonePresetId, customTone, engine]);
+
+  const handleLoadSampleSpeech = useCallback(() => {
+    setSourceTitle(SAMPLE_SPEECH.title);
+    setSourceText(SAMPLE_SPEECH.text);
+    setLanguage(SAMPLE_SPEECH.language);
+    setSpeed(SAMPLE_SPEECH.speed);
+    setTonePresetId(SAMPLE_SPEECH.tonePresetId);
+    setCustomTone("");
+  }, []);
 
   const handlePrepareSpeech = useCallback(async () => {
     if (sourceText.trim().length === 0) {
@@ -350,6 +383,41 @@ export function App() {
     setStudioStage("booth");
   }, [isPreparingTts, preparedAudio]);
 
+  const completeOnboarding = useCallback((openGeminiGuide: boolean) => {
+    setIsWelcomeOpen(false);
+    if (!openGeminiGuide) {
+      setEngine("edge");
+    }
+    setSettings((prev) => {
+      const next: AppSettings = { ...prev, onboardingCompleted: true };
+      void saveSettings(next).catch(() => undefined);
+      return next;
+    });
+    if (openGeminiGuide) {
+      setExpandSettingsApiGuide(true);
+      setIsSettingsOpen(true);
+    }
+  }, []);
+
+  const handleChooseGeminiSetup = useCallback(() => {
+    completeOnboarding(true);
+  }, [completeOnboarding]);
+
+  const handleContinueWithEdge = useCallback(() => {
+    completeOnboarding(false);
+  }, [completeOnboarding]);
+
+  const handleCloseSettings = useCallback(() => {
+    setIsSettingsOpen(false);
+    setExpandSettingsApiGuide(false);
+  }, []);
+
+  const handleCloseShortcuts = useCallback(() => {
+    setIsShortcutsOpen(false);
+  }, []);
+
+  const anyModalOpen = isWelcomeOpen || isSettingsOpen || isShortcutsOpen;
+
   useEffect(() => {
     const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
 
@@ -358,7 +426,7 @@ export function App() {
 
       if (hasCommandMod && event.key === ",") {
         event.preventDefault();
-        if (!isRecording) {
+        if (!isRecording && !isWelcomeOpen) {
           setIsShortcutsOpen(false);
           setExpandSettingsApiGuide(false);
           setIsSettingsOpen((prev) => !prev);
@@ -367,10 +435,7 @@ export function App() {
       }
 
       const isSetupVisible =
-        activeView === "studio" &&
-        studioStage === "setup" &&
-        !isSettingsOpen &&
-        !isShortcutsOpen;
+        activeView === "studio" && studioStage === "setup" && !anyModalOpen;
 
       if (isSetupVisible && hasCommandMod && event.key === "Enter") {
         event.preventDefault();
@@ -404,7 +469,7 @@ export function App() {
         return;
       }
 
-      if (event.key === "?" && !isRecording) {
+      if (event.key === "?" && !isRecording && !isWelcomeOpen) {
         event.preventDefault();
         setIsSettingsOpen(false);
         setIsShortcutsOpen((prev) => !prev);
@@ -415,27 +480,32 @@ export function App() {
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, [
     activeView,
+    anyModalOpen,
     handlePrepareSpeech,
     handleStartPractice,
     isPreparingTts,
     isRecording,
-    isSettingsOpen,
-    isShortcutsOpen,
+    isWelcomeOpen,
     preparedAudio,
     sourceText,
     studioStage,
   ]);
 
   const handleSaveSettings = async (next: AppSettings) => {
-    const saved = await saveSettings(next);
+    const payload: AppSettings = { ...next, onboardingCompleted: true };
+    const saved = await saveSettings(payload);
     setSettings(saved);
     if (saved.preferredMicId) {
       setSelectedMicId(saved.preferredMicId);
     }
-    if (saved.defaultGeminiModel === "gemini-3.8-flash-tts") {
-      setEngine("gemini-flash");
-    } else if (engine === "gemini-flash" && saved.defaultGeminiModel !== "gemini-3.8-flash-tts") {
-      setEngine("gemini-lite");
+    if (saved.geminiApiKey.trim().length > 0) {
+      if (saved.defaultGeminiModel === "gemini-3.8-flash-tts") {
+        setEngine("gemini-flash");
+      } else if (engine === "edge") {
+        setEngine("gemini-lite");
+      } else if (engine === "gemini-flash" && saved.defaultGeminiModel !== "gemini-3.8-flash-tts") {
+        setEngine("gemini-lite");
+      }
     }
     await reloadSessionsAndCache();
   };
@@ -516,8 +586,11 @@ export function App() {
       }
     : null;
 
+  const activeStep: 1 | 2 | 3 =
+    activeView === "archive" ? 3 : studioStage === "booth" ? 2 : 1;
+
   return (
-    <div className="flex min-h-[100dvh] bg-surface-canvas text-ink-primary">
+    <div className="flex h-[100dvh] overflow-hidden bg-surface-canvas text-ink-primary">
       <SessionArchive
         activeView={activeView}
         onSelectView={handleSelectView}
@@ -539,44 +612,72 @@ export function App() {
         }}
       />
 
-      <main className="studio-scrollbar min-w-0 flex-1 overflow-y-auto px-5 py-5 lg:px-7">
-        {activeView === "studio" && studioStage === "setup" && (
-          <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
-            <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle pb-3.5">
-              <div className="flex items-baseline gap-3">
-                <h1 className="text-xl font-semibold tracking-tight text-ink-primary">
-                  Simultane Pratik Stüdyosu
-                </h1>
-                <span className="hidden font-mono text-[11px] uppercase tracking-[0.14em] text-accent-amber sm:inline">
-                  Hazırlık Masası
-                </span>
-              </div>
+      <main className="studio-scrollbar min-w-0 flex-1 overflow-y-auto px-4 py-4 lg:px-6 lg:py-5">
+        <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
+          <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line-subtle pb-3">
+            <div className="flex items-baseline gap-2.5">
+              <h1 className="text-lg font-semibold tracking-tight text-ink-primary">
+                Simultane Pratik Stüdyosu
+              </h1>
+              <span className="hidden font-mono text-[11px] uppercase tracking-[0.14em] text-accent-amber sm:inline">
+                {activeStep === 1
+                  ? "Hazırlık Masası"
+                  : activeStep === 2
+                    ? "Canlı Kabin"
+                    : "Miks Konsolu"}
+              </span>
+            </div>
 
-              <div className="flex items-center gap-2 font-mono text-[11px] text-ink-muted">
-                <span className="rounded border border-accent-amber-border bg-accent-amber-soft px-2 py-0.5 font-medium text-accent-amber">
-                  1 · Metin & Ses
-                </span>
-                <span>→</span>
-                <span className="rounded border border-line-subtle bg-surface-card px-2 py-0.5">
-                  2 · Canlı Kabin
-                </span>
-                <span>→</span>
-                <span className="rounded border border-line-subtle bg-surface-card px-2 py-0.5">
-                  3 · Miks
-                </span>
-              </div>
-            </header>
+            <nav aria-label="Çalışma akışı" className="flex items-center gap-1.5 font-mono text-[11px] text-ink-muted">
+              <span
+                className={`rounded border px-2 py-0.5 ${
+                  activeStep === 1
+                    ? "border-accent-amber-border bg-accent-amber-soft font-medium text-accent-amber"
+                    : "border-line-subtle bg-surface-card text-ink-muted"
+                }`}
+              >
+                1 · Metin & Ses
+              </span>
+              <span aria-hidden="true">→</span>
+              <span
+                className={`rounded border px-2 py-0.5 ${
+                  activeStep === 2
+                    ? "border-accent-amber-border bg-accent-amber-soft font-medium text-accent-amber"
+                    : "border-line-subtle bg-surface-card text-ink-muted"
+                }`}
+              >
+                2 · Canlı Kabin
+              </span>
+              <span aria-hidden="true">→</span>
+              <span
+                className={`rounded border px-2 py-0.5 ${
+                  activeStep === 3
+                    ? "border-accent-amber-border bg-accent-amber-soft font-medium text-accent-amber"
+                    : "border-line-subtle bg-surface-card text-ink-muted"
+                }`}
+              >
+                3 · Miks
+              </span>
+            </nav>
+          </header>
 
-            <div className="grid grid-cols-1 items-stretch gap-4 xl:grid-cols-12">
-              <div className="flex flex-col xl:col-span-6">
+          {activeView === "studio" && studioStage === "setup" && (
+            <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
+              <div className="lg:sticky lg:top-0 lg:col-span-6">
                 <SourceInputPanel
                   title={sourceTitle}
                   text={sourceText}
                   speed={speed}
+                  hasGeminiApiKey={settings.geminiApiKey.trim().length > 0}
                   onTitleChange={setSourceTitle}
                   onTextChange={setSourceText}
+                  onLoadSampleSpeech={handleLoadSampleSpeech}
                   onPrepareSpeech={() => void handlePrepareSpeech()}
                   onStartPractice={() => void handleStartPractice()}
+                  onOpenApiTutorial={() => {
+                    setExpandSettingsApiGuide(true);
+                    setIsSettingsOpen(true);
+                  }}
                   isPreparingTts={isPreparingTts}
                   prepareError={prepareError}
                   preparedSummary={preparedSummary}
@@ -585,7 +686,7 @@ export function App() {
                 />
               </div>
 
-              <div className="flex flex-col xl:col-span-6">
+              <div className="lg:col-span-6">
                 <SpeechControls
                   language={language}
                   onLanguageChange={setLanguage}
@@ -614,6 +715,7 @@ export function App() {
                     persistAudioPref({ preferredMicId: micId });
                   }}
                   onRefreshDevices={() => void refreshDevices()}
+                  onRetryMic={() => setMicRetryNonce((prev) => prev + 1)}
                   isRefreshingDevices={isRefreshingDevices}
                   micError={micError}
                   vuRms={vu.rms}
@@ -642,80 +744,84 @@ export function App() {
                 />
               </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {activeView === "studio" && studioStage === "booth" && preparedAudio && (
-          <PracticeBooth
-            sourceTitle={sourceTitle}
-            sourceText={sourceText}
-            language={language}
-            speed={speed}
-            toneLabel={toneDisplayLabel}
-            ttsResult={preparedAudio.result}
-            ttsAudioBytes={preparedAudio.bytes}
-            micOptions={micOptions}
-            initialHideText={hideTextDuringPractice}
-            defaultOriginalGain={settings.defaultOriginalGain}
-            defaultTranslationGain={settings.defaultTranslationGain}
-            isModalOpen={isSettingsOpen || isShortcutsOpen}
-            onBackToSetup={() => setStudioStage("setup")}
-            onRecordingStateChange={setIsRecording}
-            onSessionSaved={(saved) => void handleSessionSaved(saved)}
-          />
-        )}
+          {activeView === "studio" && studioStage === "booth" && preparedAudio && (
+            <PracticeBooth
+              sourceTitle={sourceTitle}
+              sourceText={sourceText}
+              language={language}
+              speed={speed}
+              toneLabel={toneDisplayLabel}
+              ttsResult={preparedAudio.result}
+              ttsAudioBytes={preparedAudio.bytes}
+              micOptions={micOptions}
+              initialHideText={hideTextDuringPractice}
+              defaultOriginalGain={settings.defaultOriginalGain}
+              defaultTranslationGain={settings.defaultTranslationGain}
+              isModalOpen={anyModalOpen}
+              onBackToSetup={() => setStudioStage("setup")}
+              onRecordingStateChange={setIsRecording}
+              onSessionSaved={(saved) => void handleSessionSaved(saved)}
+            />
+          )}
 
-        {activeView === "archive" && (
-          <>
-            {selectedSession ? (
-              <MixStudio
-                session={selectedSession}
-                isModalOpen={isSettingsOpen || isShortcutsOpen}
-                onSessionUpdated={handleSessionUpdated}
-                onRetryWithSameText={handleRetryWithSameText}
-              />
-            ) : (
-              <div className="mx-auto flex min-h-[70dvh] max-w-lg flex-col items-center justify-center gap-4 text-center">
-                <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-line-default bg-surface-card text-accent-amber">
-                  <Archive className="h-6 w-6" aria-hidden="true" />
-                </span>
-                <div className="space-y-1.5">
-                  <h1 className="text-lg font-semibold text-ink-primary">
-                    Miks Arşivin Henüz Boş
-                  </h1>
-                  <p className="text-sm leading-relaxed text-ink-secondary">
-                    Stüdyo görünümünde ilk simultane pratiğini tamamladığında temiz kaydın ve simülasyon miksin burada açılacak.
-                  </p>
+          {activeView === "archive" && (
+            <>
+              {selectedSession ? (
+                <MixStudio
+                  session={selectedSession}
+                  isModalOpen={anyModalOpen}
+                  onSessionUpdated={handleSessionUpdated}
+                  onRetryWithSameText={handleRetryWithSameText}
+                />
+              ) : (
+                <div className="mx-auto flex min-h-[65dvh] max-w-lg flex-col items-center justify-center gap-4 text-center">
+                  <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-line-default bg-surface-card text-accent-amber">
+                    <Archive className="h-6 w-6" aria-hidden="true" />
+                  </span>
+                  <div className="space-y-1.5">
+                    <h2 className="text-lg font-semibold text-ink-primary">
+                      Miks Arşivin Henüz Boş
+                    </h2>
+                    <p className="text-sm leading-relaxed text-ink-secondary">
+                      Stüdyo görünümünde ilk simultane pratiğini tamamladığında temiz kaydın ve simülasyon miksin burada açılacak.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectView("studio")}
+                    className="studio-btn mt-1 rounded-xl bg-accent-amber px-5 py-2.5 text-sm font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
+                  >
+                    Stüdyoya Geç
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleSelectView("studio")}
-                  className="studio-btn mt-1 rounded-xl bg-accent-amber px-5 py-2.5 text-sm font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
-                >
-                  Stüdyoya Geç
-                </button>
-              </div>
-            )}
-          </>
-        )}
+              )}
+            </>
+          )}
+        </div>
       </main>
+
+      <WelcomeOnboardingModal
+        isOpen={isWelcomeOpen}
+        onChooseGeminiSetup={handleChooseGeminiSetup}
+        onContinueWithEdge={handleContinueWithEdge}
+      />
 
       <SettingsModal
         isOpen={isSettingsOpen}
         initialExpandApiGuide={expandSettingsApiGuide}
         settings={settings}
         cacheStats={cacheStats}
-        onClose={() => {
-          setIsSettingsOpen(false);
-          setExpandSettingsApiGuide(false);
-        }}
+        cacheStatsLoaded={cacheStatsLoaded}
+        onClose={handleCloseSettings}
         onSave={handleSaveSettings}
         onClearCache={handleClearCache}
       />
 
       <ShortcutsModal
         isOpen={isShortcutsOpen}
-        onClose={() => setIsShortcutsOpen(false)}
+        onClose={handleCloseShortcuts}
       />
     </div>
   );

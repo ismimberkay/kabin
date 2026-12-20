@@ -54,11 +54,12 @@ export function SessionArchive({
   onOpenShortcuts,
 }: SessionArchiveProps) {
   const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
+  const lockedTitle = isRecording ? "Kayıt sırasında gezinme kilitlidir" : undefined;
 
   return (
     <aside
       aria-label="Ana gezinme ve oturum arşivi"
-      className="sticky top-0 flex h-dvh w-[264px] shrink-0 flex-col border-r border-line-subtle bg-surface-sidebar"
+      className="flex h-full w-[244px] shrink-0 flex-col border-r border-line-subtle bg-surface-sidebar"
     >
       <div className="flex items-center justify-between border-b border-line-subtle px-4 py-3.5">
         <div className="flex items-center gap-2.5">
@@ -67,7 +68,9 @@ export function SessionArchive({
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <span className="text-sm font-semibold tracking-tight text-ink-primary">Kabin</span>
+              <span translate="no" className="text-sm font-semibold tracking-tight text-ink-primary">
+                Kabin
+              </span>
               <span
                 className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
                   isRecording
@@ -91,8 +94,10 @@ export function SessionArchive({
       <nav aria-label="Görünüm seçimi" className="space-y-1 p-2.5">
         <button
           type="button"
+          disabled={isRecording}
+          title={lockedTitle}
           onClick={() => onSelectView("studio")}
-          className={`studio-btn flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium ${
+          className={`studio-btn flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
             activeView === "studio"
               ? "border border-accent-amber-border bg-accent-amber-soft text-ink-primary"
               : "border border-transparent text-ink-secondary hover:bg-surface-card hover:text-ink-primary"
@@ -105,13 +110,21 @@ export function SessionArchive({
             />
             Stüdyo
           </span>
-          <span className="font-mono text-[10px] text-ink-muted">Pratik</span>
+          <span
+            className={`font-mono text-[10px] ${
+              activeView === "studio" ? "text-ink-secondary" : "text-ink-muted"
+            }`}
+          >
+            Pratik
+          </span>
         </button>
 
         <button
           type="button"
+          disabled={isRecording}
+          title={lockedTitle}
           onClick={() => onSelectView("archive")}
-          className={`studio-btn flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium ${
+          className={`studio-btn flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
             activeView === "archive"
               ? "border border-accent-amber-border bg-accent-amber-soft text-ink-primary"
               : "border border-transparent text-ink-secondary hover:bg-surface-card hover:text-ink-primary"
@@ -155,8 +168,10 @@ export function SessionArchive({
                 <button
                   key={session.id}
                   type="button"
+                  disabled={isRecording}
+                  title={lockedTitle}
                   onClick={() => onSelectSession(session)}
-                  className={`studio-btn group w-full rounded-lg border px-3 py-2 text-left ${
+                  className={`studio-btn group w-full rounded-lg border px-3 py-2 text-left disabled:cursor-not-allowed disabled:opacity-45 ${
                     isSelected
                       ? "border-accent-amber-border bg-accent-amber-soft"
                       : "border-line-subtle bg-surface-card hover:border-line-default hover:bg-surface-raised"
@@ -166,12 +181,20 @@ export function SessionArchive({
                     <span className="line-clamp-1 text-xs font-medium text-ink-primary">
                       {session.sourceTitle}
                     </span>
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-muted">
+                    <span
+                      className={`shrink-0 font-mono text-[11px] tabular-nums ${
+                        isSelected ? "text-ink-secondary" : "text-ink-muted"
+                      }`}
+                    >
                       {formatDuration(session.durationSec)}
                     </span>
                   </div>
-                  <div className="mt-1 flex items-center gap-1.5 text-[11px] text-ink-muted">
-                    <span className="font-mono font-medium text-accent-amber">
+                  <div
+                    className={`mt-1 flex items-center gap-1.5 text-[11px] ${
+                      isSelected ? "text-ink-secondary" : "text-ink-muted"
+                    }`}
+                  >
+                    <span className="font-mono font-medium tabular-nums text-accent-amber">
                       #{session.attemptNumber}
                     </span>
                     <span>·</span>
@@ -199,29 +222,33 @@ export function SessionArchive({
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className="flex flex-col gap-1.5">
           <button
             type="button"
-            onClick={onOpenShortcuts}
-            className="studio-btn flex items-center justify-between rounded-lg border border-line-subtle bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary"
+            disabled={isRecording}
+            title={lockedTitle}
+            onClick={onOpenSettings}
+            className="studio-btn flex w-full items-center justify-between gap-2 rounded-lg border border-line-subtle bg-surface-card px-3 py-2 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
           >
-            <span className="flex items-center gap-1.5">
-              <Keyboard className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-              Kısayollar
+            <span className="flex items-center gap-2">
+              <Settings className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+              Ayarlar
             </span>
-            <kbd className="studio-kbd">?</kbd>
+            <kbd className="studio-kbd shrink-0">{isApple ? "⌘," : "Ctrl+,"}</kbd>
           </button>
 
           <button
             type="button"
-            onClick={onOpenSettings}
-            className="studio-btn flex items-center justify-between rounded-lg border border-line-subtle bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary"
+            disabled={isRecording}
+            title={lockedTitle}
+            onClick={onOpenShortcuts}
+            className="studio-btn flex w-full items-center justify-between gap-2 rounded-lg border border-line-subtle bg-surface-card px-3 py-2 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
           >
-            <span className="flex items-center gap-1.5">
-              <Settings className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-              Ayarlar
+            <span className="flex items-center gap-2">
+              <Keyboard className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+              Kısayollar
             </span>
-            <kbd className="studio-kbd">{isApple ? "⌘," : "Ctrl+,"}</kbd>
+            <kbd className="studio-kbd shrink-0">?</kbd>
           </button>
         </div>
       </div>

@@ -65,6 +65,26 @@ export const TONE_PRESETS: readonly TonePreset[] = [
   },
 ] as const;
 
+export interface SampleSpeech {
+  title: string;
+  language: LanguageDirection;
+  speed: SpeedLevel;
+  tonePresetId: string;
+  text: string;
+}
+
+export const SAMPLE_SPEECH: SampleSpeech = {
+  title: "Avrupa Parlamentosu — İklim ve İnsan Hakları (Örnek)",
+  language: "en-tr",
+  speed: "intermediate",
+  tonePresetId: "diplomatic",
+  text: [
+    "Madam President, honorable members, we gather today at a defining moment for both climate policy and fundamental human rights. Across every region of Europe and the wider world, extreme heat, prolonged drought, and rising seas are no longer distant projections—they are daily realities.",
+    "When communities lose access to clean water, stable housing, and reliable food supplies, climate change becomes an immediate human rights crisis. Those who contributed least to global emissions are too often paying the highest price, and our policies must reflect that moral responsibility with clarity.",
+    "Therefore, this Parliament must pair ambitious emissions reductions with concrete protections for vulnerable workers and displaced families. Transitioning to clean energy is not merely an environmental target; it is our shared commitment to human dignity, economic fairness, and a secure future for generations to come.",
+  ].join("\n\n"),
+};
+
 export interface SourceDocument {
   title: string;
   text: string;
@@ -163,6 +183,7 @@ export interface AppSettings {
   autoGainControl: boolean;
   noiseSuppression: boolean;
   outputDir: string | null;
+  onboardingCompleted: boolean;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -178,6 +199,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   autoGainControl: false,
   noiseSuppression: false,
   outputDir: null,
+  onboardingCompleted: false,
 };
 
 export interface AudioInputDevice {

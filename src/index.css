@@ -17,6 +17,12 @@
     min-height: 100dvh;
   }
 
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
   button,
   input,
   select,
@@ -105,8 +111,8 @@
   height: 1.25rem;
   padding: 0 0.35rem;
   border-radius: var(--radius-badge);
-  border: 1px solid oklch(94% 0.008 85 / 0.26);
-  background-color: oklch(8% 0.008 255 / 0.28);
+  border: 1px solid oklch(94% 0.008 85 / 0.28);
+  background-color: oklch(8% 0.008 255 / 0.32);
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 600;
@@ -117,6 +123,10 @@
 .studio-tooltip-panel {
   box-shadow: var(--shadow-popover);
   transition: opacity 120ms ease-out, transform 120ms ease-out;
+}
+
+.booth-progress-fill {
+  transition: width 120ms linear;
 }
 
 .studio-range {
@@ -196,13 +206,15 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .rec-dot-pulse {
+  .rec-dot-pulse,
+  .animate-spin {
     animation: none;
   }
 
   .studio-btn,
   .studio-input,
   .studio-tooltip-panel,
+  .booth-progress-fill,
   .studio-range::-webkit-slider-thumb,
   .studio-range::-moz-range-thumb {
     transition: none;

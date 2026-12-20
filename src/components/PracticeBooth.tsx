@@ -40,6 +40,7 @@ export interface PracticeBoothProps {
 }
 
 type BoothPhase = "decoding" | "countdown" | "recording" | "saving" | "error";
+type ErrorOrigin = "startup" | "saving";
 
 function formatClock(seconds: number): string {
   const safe = Math.max(0, Math.floor(seconds));
@@ -66,6 +67,7 @@ export function PracticeBooth({
   onSessionSaved,
 }: PracticeBoothProps) {
   const [phase, setPhase] = useState<BoothPhase>("decoding");
+  const [errorOrigin, setErrorOrigin] = useState<ErrorOrigin>("startup");
   const [countdown, setCountdown] = useState<number>(3);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
@@ -135,6 +137,7 @@ export function PracticeBooth({
         setCountdown(3);
       } catch (err) {
         if (!cancelled) {
+          setErrorOrigin("startup");
           setErrorMessage(
             err instanceof Error ? err.message : "Ses dosyası çözümlenemedi.",
           );
@@ -198,6 +201,7 @@ export function PracticeBooth({
       }
       onRecordingStateChange(false);
       if (mountedRef.current) {
+        setErrorOrigin("startup");
         setErrorMessage(
           err instanceof Error
             ? err.message
@@ -319,6 +323,7 @@ export function PracticeBooth({
       isStoppingRef.current = false;
       onRecordingStateChange(false);
       if (mountedRef.current) {
+        setErrorOrigin("saving");
         setErrorMessage(err instanceof Error ? err.message : "Oturum kaydedilemedi.");
         setPhase("error");
       }
@@ -356,10 +361,10 @@ export function PracticeBooth({
         return;
       }
 
-      if (event.key === "t" || event.key === "T") {
+      if ((event.key === "t" || event.key === "T") && phase === "recording") {
         event.preventDefault();
         setIsTextVisible((prev) => !prev);
-      } else if (event.code === "Space" && phase === "recording") {
+      } else if (event.code === "Space" && phase === "recording" && tagName !== "BUTTON") {
         event.preventDefault();
         void handleStopAndSave();
       } else if (event.key === "Escape" && (phase === "countdown" || phase === "error")) {
@@ -398,11 +403,11 @@ export function PracticeBooth({
             <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-xs text-ink-muted">
               <span>{language === "tr-en" ? "TR → EN" : "EN → TR"}</span>
               <span>·</span>
-              <span>
+              <span className="tabular-nums">
                 {speedPreset.label} ({speedPreset.wpmLabel})
               </span>
               <span>·</span>
-              <span>{ttsResult.engineUsed}</span>
+              <span translate="no">{ttsResult.engineUsed}</span>
             </div>
           </div>
         </div>
@@ -426,7 +431,7 @@ export function PracticeBooth({
       {phase === "decoding" && (
         <section className="studio-card flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
           <Loader2 className="h-8 w-8 animate-spin text-accent-amber" aria-hidden="true" />
-          <p className="text-sm font-medium text-ink-primary">Konuşma sesi kabine yükleniyor...</p>
+          <p className="text-sm font-medium text-ink-primary">Konuşma sesi kabine yükleniyor…</p>
         </section>
       )}
 
@@ -460,14 +465,17 @@ export function PracticeBooth({
           role="alert"
           className="studio-card space-y-4 border-studio-crimson-border p-6"
         >
-          <p className="text-sm font-semibold text-studio-crimson">Kabin oturumu başlatılamadı</p>
+          <p className="text-sm font-semibold text-studio-crimson">
+            {errorOrigin === "saving" ? "Kayıt kaydedilemedi" : "Kabin oturumu başlatılamadı"}
+          </p>
           <p className="text-sm text-ink-secondary">{errorMessage}</p>
           <button
             type="button"
             onClick={handleCancelBooth}
-            className="studio-btn rounded-lg border border-line-default bg-surface-raised px-4 py-2 text-sm font-medium text-ink-primary hover:border-line-strong"
+            className="studio-btn inline-flex items-center gap-2 rounded-lg border border-line-default bg-surface-raised px-4 py-2 text-sm font-medium text-ink-primary hover:border-line-strong"
           >
             Hazırlık Ekranına Dön
+            <kbd className="studio-kbd">Esc</kbd>
           </button>
         </section>
       )}
@@ -476,7 +484,7 @@ export function PracticeBooth({
         <section className="studio-card flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
           <Loader2 className="h-8 w-8 animate-spin text-studio-emerald" aria-hidden="true" />
           <p className="text-base font-semibold text-ink-primary">
-            Çeviri kaydı ve varsayılan miks hazırlanıyor...
+            Çeviri kaydı ve varsayılan miks hazırlanıyor…
           </p>
           <p className="text-xs text-ink-muted">
             Temiz ses kaydın ve simülasyon miksin oturum klasörüne yazılıyor.
@@ -490,31 +498,20 @@ export function PracticeBooth({
             <div
               role="status"
               aria-live="polite"
-              className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-accent-amber-border bg-accent-amber-soft px-5 py-4"
+              className="flex items-start gap-3 rounded-xl border border-studio-emerald-border bg-studio-emerald-soft px-5 py-3.5"
             >
-              <div className="flex items-start gap-3">
-                <CheckCircle2
-                  className="mt-0.5 h-5 w-5 shrink-0 text-studio-emerald"
-                  aria-hidden="true"
-                />
-                <div>
-                  <p className="text-sm font-semibold text-ink-primary">
-                    Konuşma bitti — çevirini tamamlayınca kaydı durdurmayı unutma
-                  </p>
-                  <p className="mt-0.5 text-xs text-ink-secondary">
-                    Mikrofon kaydı décalage süren için açık kalmaya devam ediyor.
-                  </p>
-                </div>
+              <CheckCircle2
+                className="mt-0.5 h-5 w-5 shrink-0 text-studio-emerald"
+                aria-hidden="true"
+              />
+              <div>
+                <p className="text-sm font-semibold text-ink-primary">
+                  Konuşma bitti — çevirini tamamlayınca aşağıdan kaydı durdurup kaydet
+                </p>
+                <p className="mt-0.5 text-xs text-ink-secondary">
+                  Mikrofon kaydı décalage süren için açık kalmaya devam ediyor.
+                </p>
               </div>
-              <button
-                type="button"
-                onClick={() => void handleStopAndSave()}
-                className="studio-btn inline-flex items-center gap-2 rounded-lg bg-accent-amber px-4 py-2 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
-              >
-                <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                Kaydı Bitir
-                <kbd className="studio-kbd-on-accent">Space</kbd>
-              </button>
             </div>
           )}
 
@@ -537,11 +534,17 @@ export function PracticeBooth({
               <button
                 type="button"
                 onClick={() => void handleStopAndSave()}
-                className="studio-btn inline-flex items-center gap-2.5 rounded-xl bg-studio-crimson px-5 py-3 text-sm font-semibold text-ink-primary hover:bg-studio-crimson-hover"
+                className={`studio-btn inline-flex items-center gap-2.5 rounded-xl px-5 py-3 text-sm font-semibold ${
+                  speechEnded
+                    ? "bg-accent-amber text-ink-on-accent hover:bg-accent-amber-hover"
+                    : "bg-studio-crimson-fill text-ink-primary hover:bg-studio-crimson-fill-hover"
+                }`}
               >
                 <Square className="h-4 w-4 fill-current" aria-hidden="true" />
                 Kaydı Durdur ve Kaydet
-                <kbd className="studio-kbd-on-crimson">Space</kbd>
+                <kbd className={speechEnded ? "studio-kbd-on-accent" : "studio-kbd-on-crimson"}>
+                  Space
+                </kbd>
               </button>
             </div>
 
@@ -559,13 +562,12 @@ export function PracticeBooth({
               </div>
               <div className="h-2.5 w-full overflow-hidden rounded-full bg-surface-input">
                 <div
-                  className="h-full rounded-full"
+                  className="booth-progress-fill h-full rounded-full"
                   style={{
                     width: `${Math.round((speechEnded ? 1 : progressRatio) * 100)}%`,
                     backgroundColor: speechEnded
                       ? "var(--color-studio-emerald)"
                       : "var(--color-accent-amber)",
-                    transition: "width 120ms linear",
                   }}
                 />
               </div>

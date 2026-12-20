@@ -24,7 +24,13 @@ export function HiddenTextPanel({
     }
     const target = paragraphRefs.current[activeParagraphIndex];
     if (target) {
-      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      const reducedMotion =
+        typeof window !== "undefined" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      target.scrollIntoView({
+        behavior: reducedMotion ? "auto" : "smooth",
+        block: "center",
+      });
     }
   }, [isVisible, activeParagraphIndex]);
 
@@ -80,31 +86,33 @@ export function HiddenTextPanel({
           </div>
         </div>
       ) : (
-        <div className="studio-scrollbar max-h-[340px] space-y-3 overflow-y-auto px-6 py-5">
-          {paragraphs.length === 0 ? (
-            <p className="text-sm text-ink-muted">Görüntülenecek metin bulunamadı.</p>
-          ) : (
-            paragraphs.map((paragraph, index) => {
-              const isActive = index === activeParagraphIndex;
-              return (
-                <p
-                  key={`${index}-${paragraph.slice(0, 16)}`}
-                  ref={(node) => {
-                    paragraphRefs.current[index] = node;
-                  }}
-                  className={`rounded-lg border-l-2 px-4 py-3 font-serif text-[18px] leading-[1.75] ${
-                    isActive
-                      ? "border-accent-amber bg-accent-amber-soft text-ink-primary"
-                      : isPlaying && index < activeParagraphIndex
-                        ? "border-transparent text-ink-muted"
-                        : "border-transparent text-ink-secondary"
-                  }`}
-                >
-                  {paragraph}
-                </p>
-              );
-            })
-          )}
+        <div className="studio-scrollbar max-h-[340px] overflow-y-auto px-6 py-5">
+          <div className="mx-auto max-w-[65ch] space-y-3">
+            {paragraphs.length === 0 ? (
+              <p className="text-sm text-ink-muted">Görüntülenecek metin bulunamadı.</p>
+            ) : (
+              paragraphs.map((paragraph, index) => {
+                const isActive = index === activeParagraphIndex;
+                return (
+                  <p
+                    key={`${index}-${paragraph.slice(0, 16)}`}
+                    ref={(node) => {
+                      paragraphRefs.current[index] = node;
+                    }}
+                    className={`rounded-lg border-l-2 px-4 py-3 font-serif text-[18px] leading-[1.75] ${
+                      isActive
+                        ? "border-accent-amber bg-accent-amber-soft text-ink-primary"
+                        : isPlaying && index < activeParagraphIndex
+                          ? "border-transparent text-ink-muted"
+                          : "border-transparent text-ink-secondary"
+                    }`}
+                  >
+                    {paragraph}
+                  </p>
+                );
+              })
+            )}
+          </div>
         </div>
       )}
     </section>

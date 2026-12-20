@@ -123,6 +123,8 @@ pub struct AppSettings {
     pub auto_gain_control: bool,
     pub noise_suppression: bool,
     pub output_dir: Option<String>,
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 impl Default for AppSettings {
@@ -140,6 +142,7 @@ impl Default for AppSettings {
             auto_gain_control: false,
             noise_suppression: false,
             output_dir: None,
+            onboarding_completed: false,
         }
     }
 }

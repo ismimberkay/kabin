@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import type { MutableRefObject } from "react";
 import {
   AlertTriangle,
+  ArrowRight,
+  BookOpenText,
   CheckCircle2,
   Clock,
   Database,
@@ -28,10 +30,13 @@ export interface SourceInputPanelProps {
   title: string;
   text: string;
   speed: SpeedLevel;
+  hasGeminiApiKey: boolean;
   onTitleChange: (title: string) => void;
   onTextChange: (text: string) => void;
+  onLoadSampleSpeech: () => void;
   onPrepareSpeech: () => void;
   onStartPractice: () => void;
+  onOpenApiTutorial: () => void;
   isPreparingTts: boolean;
   prepareError: string | null;
   preparedSummary: PreparedSummary | null;
@@ -78,10 +83,13 @@ export function SourceInputPanel({
   title,
   text,
   speed,
+  hasGeminiApiKey,
   onTitleChange,
   onTextChange,
+  onLoadSampleSpeech,
   onPrepareSpeech,
   onStartPractice,
+  onOpenApiTutorial,
   isPreparingTts,
   prepareError,
   preparedSummary,
@@ -137,10 +145,10 @@ export function SourceInputPanel({
   }, [filePickerTriggerRef, handleLoadFile]);
 
   return (
-    <section className="studio-card flex h-full flex-col overflow-hidden" aria-labelledby="source-panel-heading">
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line-subtle px-4 py-3.5">
+    <section className="studio-card flex flex-col overflow-hidden" aria-labelledby="source-panel-heading">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle px-4 py-3">
         <div className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-amber-soft text-accent-amber">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-amber-soft text-accent-amber">
             <FileText className="h-4 w-4" aria-hidden="true" />
           </span>
           <div>
@@ -148,12 +156,36 @@ export function SourceInputPanel({
               Konuşma Metni
             </h2>
             <p className="text-xs text-ink-muted">
-              .txt, .docx veya .pdf yükle ya da metni doğrudan yapıştır
+              .txt, .docx veya .pdf yükle ya da metni yapıştır
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setFileError(null);
+              onLoadSampleSpeech();
+            }}
+            disabled={disabled}
+            className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-subtle bg-surface-input px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:opacity-50"
+          >
+            <BookOpenText className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
+            <span>Örnek Konuşma (~1 dk)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleLoadFile()}
+            disabled={disabled || isLoadingFile}
+            className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-raised px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:border-line-strong disabled:opacity-50"
+          >
+            <Upload className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
+            <span>{isLoadingFile ? "Yükleniyor…" : "Dosya Yükle"}</span>
+            <kbd className="studio-kbd">{openShortcut}</kbd>
+          </button>
+
           {text.trim().length > 0 && (
             <button
               type="button"
@@ -163,26 +195,17 @@ export function SourceInputPanel({
                 setFileError(null);
               }}
               disabled={disabled}
-              className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-subtle px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:opacity-50"
+              aria-label="Metni temizle"
+              className="studio-btn inline-flex items-center gap-1 rounded-lg border border-line-subtle px-2 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:opacity-50"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              Temizle
+              <span>Temizle</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => void handleLoadFile()}
-            disabled={disabled || isLoadingFile}
-            className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-raised px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-line-strong disabled:opacity-50"
-          >
-            <Upload className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-            <span>{isLoadingFile ? "Yükleniyor..." : "Dosya Yükle (.txt / .docx / .pdf)"}</span>
-            <kbd className="studio-kbd ml-0.5">{openShortcut}</kbd>
-          </button>
         </div>
       </div>
 
-      <div className="flex flex-1 flex-col gap-3 p-4">
+      <div className="flex flex-col gap-2.5 p-4">
         {fileError && (
           <div
             role="alert"
@@ -208,7 +231,7 @@ export function SourceInputPanel({
           />
         </div>
 
-        <div className="flex flex-1 flex-col">
+        <div>
           <label htmlFor="source-text-input" className="sr-only">
             Seslendirilecek konuşma metni
           </label>
@@ -217,9 +240,9 @@ export function SourceInputPanel({
             value={text}
             onChange={(event) => onTextChange(event.target.value)}
             disabled={disabled}
-            rows={12}
-            placeholder="Konuşma metnini buraya yapıştır... Paragrafları boş satırla ayırman pratik sırasında aktif paragraf takibini kolaylaştırır."
-            className="studio-input studio-scrollbar min-h-[280px] w-full flex-1 resize-y px-3.5 py-3 font-serif text-[16px] leading-[1.7] text-ink-primary placeholder:font-sans placeholder:text-sm placeholder:text-ink-muted disabled:opacity-60"
+            rows={10}
+            placeholder="Konuşma metnini buraya yapıştır… Paragrafları boş satırla ayırman pratik sırasında aktif paragraf takibini kolaylaştırır."
+            className="studio-input studio-scrollbar h-[250px] min-h-[200px] w-full resize-y px-3.5 py-3 font-serif text-[16px] leading-[1.7] text-ink-primary placeholder:font-sans placeholder:text-sm placeholder:text-ink-muted disabled:opacity-60 xl:h-[320px]"
           />
         </div>
 
@@ -244,16 +267,30 @@ export function SourceInputPanel({
       </div>
 
       <div
-        className="space-y-3 border-t border-line-subtle bg-surface-input px-4 py-3.5"
+        className="space-y-2.5 border-t border-line-subtle bg-surface-input px-4 py-3"
         aria-label="Sesi hazırlama ve pratiği başlatma"
       >
         {prepareError && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
+            className="space-y-2 rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2.5 text-xs text-ink-primary"
           >
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-crimson" aria-hidden="true" />
-            <span>{prepareError}</span>
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-crimson" aria-hidden="true" />
+              <span>{prepareError}</span>
+            </div>
+            {!hasGeminiApiKey && (
+              <button
+                type="button"
+                onClick={onOpenApiTutorial}
+                className="studio-btn inline-flex items-center gap-1 text-[11px] font-medium text-accent-amber underline-offset-2 hover:underline"
+              >
+                <span>
+                  Ses kalitesinde sorun mu yaşıyorsun veya daha doğal konuşmacı tonları mı istiyorsun? 1 dakikanı ayırıp ücretsiz Gemini anahtarı ekleyebilirsin
+                </span>
+                <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+              </button>
+            )}
           </div>
         )}
 
@@ -284,7 +321,10 @@ export function SourceInputPanel({
               {preparedSummary.fromCache ? "Önbellekten yüklendi" : "Ses hazır"}
             </span>
 
-            <span className="inline-flex items-center gap-1 rounded-md border border-line-subtle bg-surface-card px-2 py-0.5 font-mono text-[11px] text-ink-secondary">
+            <span
+              translate="no"
+              className="inline-flex items-center gap-1 rounded-md border border-line-subtle bg-surface-card px-2 py-0.5 font-mono text-[11px] text-ink-secondary"
+            >
               <Volume2 className="h-3 w-3 text-ink-muted" aria-hidden="true" />
               {preparedSummary.engineUsed}
             </span>
@@ -295,12 +335,12 @@ export function SourceInputPanel({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
             onClick={onPrepareSpeech}
             disabled={!canPrepare}
-            className={`studio-btn inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-45 ${
+            className={`studio-btn inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-45 ${
               preparedSummary
                 ? "border border-accent-amber-border bg-accent-amber-soft text-accent-amber hover:bg-surface-raised"
                 : "bg-accent-amber text-ink-on-accent hover:bg-accent-amber-hover"
@@ -313,7 +353,7 @@ export function SourceInputPanel({
             )}
             <span>
               {isPreparingTts
-                ? "Ses Hazırlanıyor..."
+                ? "Ses Hazırlanıyor…"
                 : preparedSummary
                   ? "Yeniden Hazırla"
                   : "Sesi Hazırla"}
@@ -327,7 +367,7 @@ export function SourceInputPanel({
             type="button"
             onClick={onStartPractice}
             disabled={!preparedSummary || isPreparingTts}
-            className={`studio-btn inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`studio-btn inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${
               preparedSummary
                 ? "bg-accent-amber text-ink-on-accent hover:bg-accent-amber-hover"
                 : "border border-line-default bg-surface-raised text-ink-secondary"

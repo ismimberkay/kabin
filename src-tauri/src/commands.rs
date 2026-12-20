@@ -269,6 +269,19 @@ pub fn update_session_mix(
 }
 
 #[tauri::command]
+pub fn save_session_mp3(
+    app: AppHandle,
+    session_id: String,
+    file_name: String,
+    mp3_base64: String,
+) -> Result<String, String> {
+    let config_dir = resolve_app_data_dir(&app)?;
+    let app_settings = settings::load_settings(&config_dir);
+    let sessions_dir = resolve_sessions_dir(&app, &app_settings)?;
+    sessions::save_session_mp3(&sessions_dir, &session_id, &file_name, &mp3_base64)
+}
+
+#[tauri::command]
 pub fn list_sessions(app: AppHandle) -> Result<Vec<SessionMetadata>, String> {
     let config_dir = resolve_app_data_dir(&app)?;
     let app_settings = settings::load_settings(&config_dir);

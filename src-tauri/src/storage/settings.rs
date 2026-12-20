@@ -72,5 +72,40 @@ mod tests {
         assert_eq!(reloaded.default_translation_gain, 0.90);
         assert!(reloaded.noise_suppression);
         assert_eq!(reloaded.output_dir.as_deref(), Some("D:/KabinArchive"));
+        assert!(!reloaded.onboarding_completed);
+    }
+
+    #[test]
+    fn load_settings_deserializes_legacy_json_without_onboarding_completed() {
+        let dir = tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+
+        let legacy_json = r#"{
+  "geminiApiKey": "legacy-key-456",
+  "defaultGeminiModel": "gemini-3.8-flash-lite-tts",
+  "defaultGeminiVoice": "Kore",
+  "defaultEdgeVoiceEn": "en-US-AndrewMultilingualNeural",
+  "defaultEdgeVoiceTr": "tr-TR-AhmetNeural",
+  "preferredMicId": "mic-legacy",
+  "defaultOriginalGain": 0.35,
+  "defaultTranslationGain": 0.85,
+  "echoCancellation": false,
+  "autoGainControl": false,
+  "noiseSuppression": true,
+  "outputDir": "D:/OldKabin"
+}"#;
+
+        let parsed: AppSettings = serde_json::from_str(legacy_json).unwrap();
+        assert!(!parsed.onboarding_completed);
+        assert_eq!(parsed.gemini_api_key, "legacy-key-456");
+
+        fs::write(config_dir.join("settings.json"), legacy_json).unwrap();
+        let loaded = load_settings(&config_dir);
+        assert!(!loaded.onboarding_completed);
+        assert_eq!(loaded.gemini_api_key, "legacy-key-456");
+        assert_eq!(loaded.preferred_mic_id, "mic-legacy");
+        assert!(loaded.noise_suppression);
+        assert_eq!(loaded.output_dir.as_deref(), Some("D:/OldKabin"));
     }
 }

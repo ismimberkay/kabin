@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { Keyboard, X } from "lucide-react";
 
 export interface ShortcutsModalProps {
@@ -11,20 +11,69 @@ interface ShortcutRow {
   description: string;
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!isOpen) {
       return;
     }
+
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const rafId = window.requestAnimationFrame(() => {
+      closeButtonRef.current?.focus();
+    });
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      previouslyFocused?.focus();
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
+        return;
+      }
+
+      if (event.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        );
+        if (focusables.length === 0) {
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (event.shiftKey) {
+          if (document.activeElement === first || !dialogRef.current.contains(document.activeElement)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !dialogRef.current.contains(document.activeElement)) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
+
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isOpen]);
 
   if (!isOpen) {
     return null;
@@ -55,7 +104,8 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg border border-line-default bg-surface-card p-5"
+        ref={dialogRef}
+        className="flex max-h-[88dvh] w-full max-w-lg flex-col border border-line-default bg-surface-card p-5"
         style={{ borderRadius: "var(--radius-panel)", boxShadow: "var(--shadow-modal)" }}
         onClick={(event) => event.stopPropagation()}
       >
@@ -69,6 +119,7 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
             </h2>
           </div>
           <button
+            ref={closeButtonRef}
             type="button"
             onClick={onClose}
             aria-label="Kısayol penceresini kapat"
@@ -78,7 +129,7 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
           </button>
         </div>
 
-        <ul className="space-y-2">
+        <ul className="studio-scrollbar overscroll-contain flex-1 space-y-2 overflow-y-auto pr-1">
           {shortcuts.map((row) => (
             <li
               key={row.description}
@@ -87,10 +138,7 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
               <span className="text-xs text-ink-secondary">{row.description}</span>
               <span className="flex shrink-0 items-center gap-1">
                 {row.keys.map((keyLabel) => (
-                  <kbd
-                    key={keyLabel}
-                    className="studio-kbd"
-                  >
+                  <kbd key={keyLabel} className="studio-kbd">
                     {keyLabel}
                   </kbd>
                 ))}

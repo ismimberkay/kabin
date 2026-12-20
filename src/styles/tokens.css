@@ -7,13 +7,13 @@
   --color-surface-overlay: oklch(8% 0.008 255 / 0.78);
 
   --color-ink-primary: oklch(94% 0.008 85);
-  --color-ink-secondary: oklch(75% 0.012 255);
-  --color-ink-muted: oklch(61% 0.012 255);
+  --color-ink-secondary: oklch(78% 0.012 255);
+  --color-ink-muted: oklch(67% 0.012 255);
   --color-ink-on-accent: oklch(16% 0.02 72);
 
-  --color-line-subtle: oklch(25% 0.014 255);
-  --color-line-default: oklch(31% 0.016 255);
-  --color-line-strong: oklch(40% 0.018 255);
+  --color-line-subtle: oklch(26% 0.014 255);
+  --color-line-default: oklch(36% 0.016 255);
+  --color-line-strong: oklch(46% 0.018 255);
 
   --color-accent-amber: oklch(78% 0.155 72);
   --color-accent-amber-hover: oklch(83% 0.155 72);
@@ -24,8 +24,10 @@
   --color-studio-emerald-soft: oklch(72% 0.15 155 / 0.14);
   --color-studio-emerald-border: oklch(72% 0.15 155 / 0.38);
 
-  --color-studio-crimson: oklch(63% 0.21 25);
-  --color-studio-crimson-hover: oklch(68% 0.21 25);
+  --color-studio-crimson: oklch(66% 0.20 25);
+  --color-studio-crimson-hover: oklch(70% 0.20 25);
+  --color-studio-crimson-fill: oklch(50% 0.20 25);
+  --color-studio-crimson-fill-hover: oklch(44% 0.19 25);
   --color-studio-crimson-soft: oklch(63% 0.21 25 / 0.16);
   --color-studio-crimson-border: oklch(63% 0.21 25 / 0.42);
 

@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowRight,
   BookOpen,
   Headphones,
   Info,
   Mic,
   RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Volume2,
@@ -40,6 +42,7 @@ export interface SpeechControlsProps {
   selectedMicId: string;
   onSelectMic: (deviceId: string) => void;
   onRefreshDevices: () => void;
+  onRetryMic: () => void;
   isRefreshingDevices: boolean;
   micError: string | null;
   vuRms: number;
@@ -61,18 +64,18 @@ export interface SpeechControlsProps {
 const ENGINE_OPTIONS: ReadonlyArray<{ id: TtsEngine; title: string; subtitle: string }> = [
   {
     id: "gemini-lite",
-    title: "Gemini 3.8 Flash-Lite",
-    subtitle: "Hızlı · Ton duyarlı",
+    title: "Gemini Flash-Lite",
+    subtitle: "3.8 · Hızlı & tonlu",
   },
   {
     id: "gemini-flash",
-    title: "Gemini 3.8 Flash",
-    subtitle: "Yüksek ifade gücü",
+    title: "Gemini Flash",
+    subtitle: "3.8 · Yüksek ifade",
   },
   {
     id: "edge",
-    title: "Edge TTS (Anahtarsız)",
-    subtitle: "Ücretsiz · Sabit ton",
+    title: "Edge TTS",
+    subtitle: "Anahtarsız · Ücretsiz",
   },
 ];
 
@@ -81,7 +84,6 @@ interface FilterItemConfig {
   label: string;
   title: string;
   description: string;
-  align: "left" | "center" | "right";
 }
 
 const MIC_FILTERS: readonly FilterItemConfig[] = [
@@ -91,7 +93,6 @@ const MIC_FILTERS: readonly FilterItemConfig[] = [
     title: "Yankı Engelleme (AEC)",
     description:
       "Hoparlörden çıkan sesi analiz edip mikrofona geri sızmasını bastırır. Kulaklık kullanırken kapalı tutman çeviri sesinde kesilme ve boğulma olmasını önler.",
-    align: "left",
   },
   {
     key: "autoGainControl",
@@ -99,7 +100,6 @@ const MIC_FILTERS: readonly FilterItemConfig[] = [
     title: "Otomatik Kazanç (AGC)",
     description:
       "Mikrofon ses düzeyini anlık olarak yükseltip alçaltır. Simultane çeviride nefes aralarında oda gürültüsünü şişirebileceği için kulaklıkla kapalı kalması daha dengeli kayıt verir.",
-    align: "center",
   },
   {
     key: "noiseSuppression",
@@ -107,19 +107,8 @@ const MIC_FILTERS: readonly FilterItemConfig[] = [
     title: "Gürültü Bastırma (NS)",
     description:
       "Fan ve arka plan uğultusunu dijital filtreyle azaltır. Hızlı konuşmada sessiz harfleri yutabildiği için sessiz ortamda ve kulaklıkla kapalı tutman daha net diksiyon sağlar.",
-    align: "right",
   },
 ];
-
-function getTooltipPositionClass(align: FilterItemConfig["align"]): string {
-  if (align === "left") {
-    return "left-0";
-  }
-  if (align === "right") {
-    return "right-0";
-  }
-  return "left-1/2 -translate-x-1/2";
-}
 
 export function SpeechControls({
   language,
@@ -140,6 +129,7 @@ export function SpeechControls({
   selectedMicId,
   onSelectMic,
   onRefreshDevices,
+  onRetryMic,
   isRefreshingDevices,
   micError,
   vuRms,
@@ -157,7 +147,39 @@ export function SpeechControls({
   onToggleNoiseSuppression,
   disabled = false,
 }: SpeechControlsProps) {
-  const [openTooltipKey, setOpenTooltipKey] = useState<string | null>(null);
+  const [hoveredTooltipKey, setHoveredTooltipKey] = useState<string | null>(null);
+  const [pinnedTooltipKey, setPinnedTooltipKey] = useState<string | null>(null);
+  const filtersContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!hoveredTooltipKey && !pinnedTooltipKey) {
+      return;
+    }
+
+    const handleWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setHoveredTooltipKey(null);
+        setPinnedTooltipKey(null);
+      }
+    };
+
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        filtersContainerRef.current &&
+        !filtersContainerRef.current.contains(event.target as Node)
+      ) {
+        setPinnedTooltipKey(null);
+        setHoveredTooltipKey(null);
+      }
+    };
+
+    window.addEventListener("keydown", handleWindowKeyDown);
+    window.addEventListener("mousedown", handleOutsideClick);
+    return () => {
+      window.removeEventListener("keydown", handleWindowKeyDown);
+      window.removeEventListener("mousedown", handleOutsideClick);
+    };
+  }, [hoveredTooltipKey, pinnedTooltipKey]);
 
   const isEdgeSelected = engine === "edge";
   const isGeminiMissingKey = !isEdgeSelected && !hasGeminiApiKey;
@@ -175,16 +197,16 @@ export function SpeechControls({
   };
 
   return (
-    <div className="flex h-full flex-col gap-4">
+    <div className="flex flex-col gap-4">
       <section className="studio-card overflow-hidden" aria-labelledby="speech-controls-heading">
-        <div className="flex items-center justify-between gap-2.5 border-b border-line-subtle px-4 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle px-4 py-3">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-amber-soft text-accent-amber">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent-amber-soft text-accent-amber">
               <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
             </span>
             <div>
               <h2 id="speech-controls-heading" className="text-sm font-semibold text-ink-primary">
-                Konuşma ve Seslendirme Rack
+                Konuşma ve Seslendirme Paneli
               </h2>
               <p className="text-xs text-ink-muted">
                 Dil yönü, hedef hız, konuşmacı profili ve TTS motoru
@@ -204,106 +226,125 @@ export function SpeechControls({
           )}
         </div>
 
-        <div className="space-y-4 p-4">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
-            <div className="space-y-1.5 sm:col-span-5">
-              <span className="block text-xs font-medium text-ink-secondary">Dil Yönü</span>
-              <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="Dil yönü">
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={language === "en-tr"}
-                  disabled={disabled}
-                  onClick={() => onLanguageChange("en-tr")}
-                  className={`studio-btn rounded-lg border px-2.5 py-2 text-left ${
-                    language === "en-tr"
-                      ? "border-accent-amber-border bg-accent-amber-soft text-ink-primary"
-                      : "border-line-subtle bg-surface-input text-ink-secondary hover:border-line-default hover:text-ink-primary"
-                  } disabled:opacity-50`}
+        <div className="space-y-3.5 p-4">
+          <div className="space-y-1.5">
+            <span className="block text-xs font-medium text-ink-secondary">Dil Yönü</span>
+            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Dil yönü">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={language === "en-tr"}
+                disabled={disabled}
+                onClick={() => onLanguageChange("en-tr")}
+                className={`studio-btn rounded-lg border px-3 py-2 text-left ${
+                  language === "en-tr"
+                    ? "border-accent-amber-border bg-accent-amber-soft text-ink-primary"
+                    : "border-line-subtle bg-surface-input text-ink-secondary hover:border-line-default hover:text-ink-primary"
+                } disabled:opacity-50`}
+              >
+                <span className="block font-mono text-xs font-semibold">EN → TR</span>
+                <span
+                  className={`block text-[11px] ${
+                    language === "en-tr" ? "text-ink-secondary" : "text-ink-muted"
+                  }`}
                 >
-                  <span className="block font-mono text-xs font-semibold">EN → TR</span>
-                  <span className="block truncate text-[10px] text-ink-muted">İngilizce</span>
-                </button>
+                  İngilizce kaynak
+                </span>
+              </button>
 
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={language === "tr-en"}
-                  disabled={disabled}
-                  onClick={() => onLanguageChange("tr-en")}
-                  className={`studio-btn rounded-lg border px-2.5 py-2 text-left ${
-                    language === "tr-en"
-                      ? "border-accent-amber-border bg-accent-amber-soft text-ink-primary"
-                      : "border-line-subtle bg-surface-input text-ink-secondary hover:border-line-default hover:text-ink-primary"
-                  } disabled:opacity-50`}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={language === "tr-en"}
+                disabled={disabled}
+                onClick={() => onLanguageChange("tr-en")}
+                className={`studio-btn rounded-lg border px-3 py-2 text-left ${
+                  language === "tr-en"
+                    ? "border-accent-amber-border bg-accent-amber-soft text-ink-primary"
+                    : "border-line-subtle bg-surface-input text-ink-secondary hover:border-line-default hover:text-ink-primary"
+                } disabled:opacity-50`}
+              >
+                <span className="block font-mono text-xs font-semibold">TR → EN</span>
+                <span
+                  className={`block text-[11px] ${
+                    language === "tr-en" ? "text-ink-secondary" : "text-ink-muted"
+                  }`}
                 >
-                  <span className="block font-mono text-xs font-semibold">TR → EN</span>
-                  <span className="block truncate text-[10px] text-ink-muted">Türkçe</span>
-                </button>
-              </div>
+                  Türkçe kaynak
+                </span>
+              </button>
             </div>
+          </div>
 
-            <div className="space-y-1.5 sm:col-span-7">
-              <span className="block text-xs font-medium text-ink-secondary">Konuşma Hızı</span>
-              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4" role="radiogroup" aria-label="Konuşma hızı">
-                {SPEED_PRESETS.map((preset) => {
-                  const active = speed === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      disabled={disabled}
-                      onClick={() => onSpeedChange(preset.id)}
-                      className={`studio-btn rounded-lg border px-2 py-2 text-left ${
-                        active
-                          ? "border-accent-amber-border bg-accent-amber-soft text-ink-primary"
-                          : "border-line-subtle bg-surface-input text-ink-secondary hover:border-line-default hover:text-ink-primary"
-                      } disabled:opacity-50`}
+          <div className="space-y-1.5">
+            <span className="block text-xs font-medium text-ink-secondary">Konuşma Hızı</span>
+            <div className="grid grid-cols-2 gap-1.5 xl:grid-cols-4" role="radiogroup" aria-label="Konuşma hızı">
+              {SPEED_PRESETS.map((preset) => {
+                const active = speed === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    disabled={disabled}
+                    onClick={() => onSpeedChange(preset.id)}
+                    className={`studio-btn rounded-lg border px-2.5 py-2 text-left ${
+                      active
+                        ? "border-accent-amber-border bg-accent-amber-soft text-ink-primary"
+                        : "border-line-subtle bg-surface-input text-ink-secondary hover:border-line-default hover:text-ink-primary"
+                    } disabled:opacity-50`}
+                  >
+                    <span className="block text-xs font-semibold leading-snug">{preset.label}</span>
+                    <span
+                      className={`mt-0.5 block whitespace-nowrap font-mono text-[11px] tabular-nums ${
+                        active ? "text-ink-secondary" : "text-ink-muted"
+                      }`}
                     >
-                      <span className="block truncate text-[11px] font-semibold">{preset.label}</span>
-                      <span className="block font-mono text-[10px] tabular-nums text-ink-muted">
-                        {preset.wpmLabel}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+                      {preset.wpmLabel}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-medium text-ink-secondary">Konuşmacı Profili</span>
               <span className="text-[11px] text-ink-muted">
                 {isEdgeSelected ? "Yalnızca Gemini motorlarında aktif" : "Stüdyo ses yönlendirmesi"}
               </span>
             </div>
 
-            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            <div className={`grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 ${isEdgeSelected ? "opacity-60" : ""}`}>
               {TONE_PRESETS.map((preset) => {
                 const active = customTone.trim() === "" && tonePresetId === preset.id;
                 return (
                   <button
                     key={preset.id}
                     type="button"
-                    disabled={disabled}
+                    aria-pressed={active}
+                    disabled={disabled || isEdgeSelected}
                     onClick={() => onSelectTonePreset(preset.id)}
                     className={`studio-btn rounded-lg border px-3 py-2 text-left ${
                       active
                         ? "border-accent-amber-border bg-accent-amber-soft text-ink-primary"
                         : "border-line-subtle bg-surface-input text-ink-secondary hover:border-line-default hover:text-ink-primary"
-                    } disabled:opacity-50`}
+                    } disabled:cursor-not-allowed disabled:opacity-60`}
                   >
                     <span
-                      className={`block truncate text-xs font-semibold ${
+                      className={`block text-xs font-semibold ${
                         active ? "text-accent-amber" : "text-ink-primary"
                       }`}
                     >
                       {preset.label}
                     </span>
-                    <span className="mt-0.5 block truncate text-[11px] text-ink-muted">
+                    <span
+                      className={`mt-0.5 block text-[11px] leading-snug ${
+                        active ? "text-ink-secondary" : "text-ink-muted"
+                      }`}
+                    >
                       {preset.description}
                     </span>
                   </button>
@@ -320,9 +361,13 @@ export function SpeechControls({
                 type="text"
                 value={customTone}
                 onChange={(event) => onCustomToneChange(event.target.value)}
-                disabled={disabled}
-                placeholder="Özel Profil (isteğe bağlı — örn. tempolu moderatör, sakin büyükelçi, vurgulu ekonomist)..."
-                className="studio-input w-full px-3 py-2 text-xs text-ink-primary placeholder:text-ink-muted disabled:opacity-50"
+                disabled={disabled || isEdgeSelected}
+                placeholder={
+                  isEdgeSelected
+                    ? "Özel profil seçimi Gemini motorlarında etkinleşir…"
+                    : "Özel Profil (isteğe bağlı — örn. tempolu moderatör, sakin büyükelçi, vurgulu ekonomist)…"
+                }
+                className="studio-input w-full px-3 py-2 text-xs text-ink-primary placeholder:text-ink-muted disabled:cursor-not-allowed disabled:opacity-55"
               />
             </div>
           </div>
@@ -332,7 +377,7 @@ export function SpeechControls({
               <Sparkles className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
               Seslendirme Motoru
             </span>
-            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3" role="radiogroup" aria-label="Seslendirme motoru">
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3 lg:grid-cols-1 xl:grid-cols-3" role="radiogroup" aria-label="Seslendirme motoru">
               {ENGINE_OPTIONS.map((option) => {
                 const active = engine === option.id;
                 return (
@@ -349,8 +394,14 @@ export function SpeechControls({
                         : "border-line-subtle bg-surface-input text-ink-secondary hover:border-line-default hover:text-ink-primary"
                     } disabled:opacity-50`}
                   >
-                    <span className="block truncate text-xs font-semibold">{option.title}</span>
-                    <span className="mt-0.5 block truncate text-[11px] text-ink-muted">
+                    <span translate="no" className="block text-xs font-semibold">
+                      {option.title}
+                    </span>
+                    <span
+                      className={`mt-0.5 block text-[11px] ${
+                        active ? "text-ink-secondary" : "text-ink-muted"
+                      }`}
+                    >
                       {option.subtitle}
                     </span>
                   </button>
@@ -362,7 +413,8 @@ export function SpeechControls({
               <div className="flex items-start gap-2 rounded-lg border border-line-default bg-surface-input px-3 py-2 text-xs text-ink-secondary">
                 <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
                 <p className="leading-relaxed">
-                  Edge TTS anahtarsız sabit nöral sesler kullanır; konuşmacı profilleri için Gemini motorlarını seçebilirsin.
+                  <span translate="no">Edge TTS</span> anahtarsız sabit nöral sesler kullanır; konuşmacı profilleri için{" "}
+                  <span translate="no">Gemini</span> motorlarını seçebilirsin.
                 </p>
               </div>
             )}
@@ -372,7 +424,8 @@ export function SpeechControls({
                 <div className="flex items-start gap-2 text-ink-primary">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
                   <span>
-                    Gemini API anahtarı henüz kayıtlı değil. 1 dakikada ücretsiz anahtar alabilir veya anahtarsız Edge TTS ile devam edebilirsin.
+                    <span translate="no">Gemini</span> API anahtarı henüz kayıtlı değil. 1 dakikada ücretsiz anahtar alabilir veya anahtarsız{" "}
+                    <span translate="no">Edge TTS</span> ile devam edebilirsin.
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -394,34 +447,45 @@ export function SpeechControls({
                 </div>
               </div>
             )}
+
+            {(isEdgeSelected || !hasGeminiApiKey) && (
+              <button
+                type="button"
+                onClick={onOpenApiTutorial}
+                className="studio-btn flex w-full items-center justify-between gap-2 rounded-lg border border-line-subtle bg-surface-input px-3 py-2 text-left text-[11px] text-ink-secondary hover:border-accent-amber-border hover:bg-surface-raised hover:text-ink-primary"
+              >
+                <span className="leading-relaxed">
+                  Ses kalitesinde sorun mu yaşıyorsun veya daha doğal konuşmacı tonları mı istiyorsun? 1 dakikanı ayırıp ücretsiz Gemini anahtarı ekleyebilirsin
+                </span>
+                <ArrowRight className="h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
+              </button>
+            )}
           </div>
 
-          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-line-subtle bg-surface-input px-3 py-2.5">
-            <div className="flex items-start gap-2.5">
-              <input
-                type="checkbox"
-                checked={hideTextDuringPractice}
-                onChange={(event) => onHideTextChange(event.target.checked)}
-                disabled={disabled}
-                className="mt-0.5 h-4 w-4 accent-[var(--color-accent-amber)]"
-              />
-              <div>
-                <span className="block text-xs font-semibold text-ink-primary">
-                  Pratik sırasında metni gizle (Önerilen)
-                </span>
-                <span className="block text-[11px] text-ink-muted">
-                  Takıldığında tek tıkla veya <kbd className="studio-kbd mx-0.5">T</kbd> tuşuyla aktif paragrafı açabilirsin.
-                </span>
-              </div>
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line-subtle bg-surface-input px-3 py-2.5">
+            <input
+              type="checkbox"
+              checked={hideTextDuringPractice}
+              onChange={(event) => onHideTextChange(event.target.checked)}
+              disabled={disabled}
+              className="mt-0.5 h-4 w-4 accent-[var(--color-accent-amber)]"
+            />
+            <div>
+              <span className="block text-xs font-semibold text-ink-primary">
+                Pratik sırasında metni gizle (Önerilen)
+              </span>
+              <span className="block text-[11px] text-ink-muted">
+                Takıldığında tek tıkla veya <kbd className="studio-kbd mx-0.5">T</kbd> tuşuyla aktif paragrafı açabilirsin.
+              </span>
             </div>
           </label>
         </div>
       </section>
 
-      <section className="studio-card flex-1 overflow-visible" aria-labelledby="mic-controls-heading">
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line-subtle px-4 py-3.5">
+      <section className="studio-card overflow-visible" aria-labelledby="mic-controls-heading">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle px-4 py-3">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-studio-emerald-soft text-studio-emerald">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-studio-emerald-soft text-studio-emerald">
               <Mic className="h-4 w-4" aria-hidden="true" />
             </span>
             <div>
@@ -450,7 +514,7 @@ export function SpeechControls({
               value={selectedMicId}
               onChange={(event) => onSelectMic(event.target.value)}
               disabled={disabled}
-              className="studio-input min-w-0 flex-1 px-3 py-2 text-xs text-ink-primary disabled:opacity-50"
+              className="studio-input min-w-[160px] flex-1 px-3 py-2 text-xs text-ink-primary disabled:opacity-50"
             >
               {devices.length === 0 ? (
                 <option value="">Varsayılan sistem mikrofonu</option>
@@ -512,9 +576,20 @@ export function SpeechControls({
           {micError && (
             <div
               role="alert"
-              className="rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
             >
-              {micError}
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-crimson" aria-hidden="true" />
+                <span>{micError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={onRetryMic}
+                className="studio-btn inline-flex items-center gap-1 rounded-md border border-line-default bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-primary hover:bg-surface-raised"
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                Tekrar Dene
+              </button>
             </div>
           )}
 
@@ -526,108 +601,121 @@ export function SpeechControls({
             label="Canlı Mikrofon Seviyesi"
           />
 
-          <div className="grid grid-cols-1 gap-2 border-t border-line-subtle pt-3 sm:grid-cols-3">
+          <div ref={filtersContainerRef} className="space-y-1.5 border-t border-line-subtle pt-3">
             {MIC_FILTERS.map((filter) => {
               const checked = filterValues[filter.key];
               const appliedVal = appliedConstraints?.[filter.key];
               const hasApplied = isMicMonitoring && typeof appliedVal === "boolean";
               const matchesRequested = hasApplied && appliedVal === checked;
               const tooltipId = `mic-filter-tip-${filter.key}`;
-              const isTooltipOpen = openTooltipKey === filter.key;
+              const isTooltipOpen =
+                pinnedTooltipKey === filter.key || hoveredTooltipKey === filter.key;
 
               return (
                 <div
                   key={filter.key}
-                  className="relative flex flex-col gap-1.5 rounded-lg border border-line-subtle bg-surface-input px-2.5 py-2"
+                  className="relative flex items-center justify-between gap-2 rounded-lg border border-line-subtle bg-surface-input px-3 py-2"
                 >
-                  <div className="flex items-center justify-between gap-1">
-                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-xs text-ink-primary">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(event) => filterHandlers[filter.key](event.target.checked)}
-                        disabled={disabled}
-                        className="h-3.5 w-3.5 shrink-0 accent-[var(--color-accent-amber)]"
+                  <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-xs text-ink-primary">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(event) => filterHandlers[filter.key](event.target.checked)}
+                      disabled={disabled}
+                      className="h-3.5 w-3.5 shrink-0 accent-[var(--color-accent-amber)]"
+                    />
+                    <span className="font-medium">{filter.label}</span>
+                  </label>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-mono text-[10px]">
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          !hasApplied
+                            ? "bg-line-strong"
+                            : matchesRequested
+                              ? appliedVal
+                                ? "bg-studio-emerald"
+                                : "bg-ink-muted"
+                              : "bg-accent-amber"
+                        }`}
                       />
-                      <span className="truncate font-medium">{filter.label}</span>
-                    </label>
+                      <span
+                        className={
+                          !hasApplied
+                            ? "text-ink-muted"
+                            : matchesRequested
+                              ? "text-ink-secondary"
+                              : "text-accent-amber"
+                        }
+                      >
+                        {!hasApplied
+                          ? "Bekleniyor"
+                          : matchesRequested
+                            ? appliedVal
+                              ? "Aktif · Uygulandı"
+                              : "Kapalı · Ham ses"
+                            : appliedVal
+                              ? "Sürücü: Açık"
+                              : "Sürücü: Kapalı"}
+                      </span>
+                    </span>
 
                     <div
-                      className="group relative shrink-0"
-                      onMouseEnter={() => setOpenTooltipKey(filter.key)}
-                      onMouseLeave={() => setOpenTooltipKey((prev) => (prev === filter.key ? null : prev))}
+                      onMouseEnter={() => setHoveredTooltipKey(filter.key)}
+                      onMouseLeave={() =>
+                        setHoveredTooltipKey((prev) => (prev === filter.key ? null : prev))
+                      }
                     >
                       <button
                         type="button"
                         aria-label={`${filter.label} hakkında bilgi`}
-                        aria-describedby={tooltipId}
+                        aria-describedby={isTooltipOpen ? tooltipId : undefined}
                         aria-expanded={isTooltipOpen}
-                        onFocus={() => setOpenTooltipKey(filter.key)}
-                        onBlur={() => setOpenTooltipKey((prev) => (prev === filter.key ? null : prev))}
+                        onFocus={() => setHoveredTooltipKey(filter.key)}
+                        onBlur={() =>
+                          setHoveredTooltipKey((prev) => (prev === filter.key ? null : prev))
+                        }
                         onClick={() =>
-                          setOpenTooltipKey((prev) => (prev === filter.key ? null : filter.key))
+                          setPinnedTooltipKey((prev) => {
+                            const next = prev === filter.key ? null : filter.key;
+                            if (next === null) {
+                              setHoveredTooltipKey(null);
+                            }
+                            return next;
+                          })
                         }
                         onKeyDown={(event) => {
                           if (event.key === "Escape") {
                             event.stopPropagation();
-                            setOpenTooltipKey(null);
+                            setPinnedTooltipKey(null);
+                            setHoveredTooltipKey(null);
                           }
                         }}
-                        className="studio-btn flex h-6 w-6 items-center justify-center rounded-md text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
+                        className={`studio-btn flex h-6 w-6 items-center justify-center rounded-md ${
+                          isTooltipOpen
+                            ? "bg-surface-raised text-accent-amber"
+                            : "text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
+                        }`}
                       >
                         <Info className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
 
-                      <div
-                        id={tooltipId}
-                        role="tooltip"
-                        className={`studio-tooltip-panel pointer-events-none absolute bottom-full z-40 mb-2 w-60 rounded-lg border border-line-default bg-surface-card p-3 text-left ${getTooltipPositionClass(
-                          filter.align,
-                        )} ${
-                          isTooltipOpen
-                            ? "translate-y-0 opacity-100"
-                            : "translate-y-1 opacity-0"
-                        }`}
-                      >
-                        <p className="text-xs font-semibold text-ink-primary">{filter.title}</p>
-                        <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">
-                          {filter.description}
-                        </p>
-                      </div>
+                      {isTooltipOpen && (
+                        <div
+                          id={tooltipId}
+                          role="tooltip"
+                          className="absolute bottom-full right-0 z-40 pb-2"
+                        >
+                          <div className="studio-tooltip-panel w-64 max-w-[calc(100vw-3rem)] rounded-lg border border-line-default bg-surface-card p-3 text-left">
+                            <p className="text-xs font-semibold text-ink-primary">{filter.title}</p>
+                            <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">
+                              {filter.description}
+                            </p>
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 font-mono text-[10px]">
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        !hasApplied
-                          ? "bg-line-strong"
-                          : matchesRequested
-                            ? appliedVal
-                              ? "bg-studio-emerald"
-                              : "bg-ink-muted"
-                            : "bg-accent-amber"
-                      }`}
-                    />
-                    <span
-                      className={
-                        !hasApplied
-                          ? "text-ink-muted"
-                          : matchesRequested
-                            ? "text-ink-secondary"
-                            : "text-accent-amber"
-                      }
-                    >
-                      {!hasApplied
-                        ? "Bekleniyor"
-                        : matchesRequested
-                          ? appliedVal
-                            ? "Aktif · Uygulandı"
-                            : "Kapalı · Ham ses"
-                          : appliedVal
-                            ? "Sürücü: Açık"
-                            : "Sürücü: Kapalı"}
-                    </span>
                   </div>
                 </div>
               );

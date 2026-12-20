@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
+  Check,
   ChevronDown,
   ChevronUp,
   ExternalLink,
@@ -23,12 +24,16 @@ export interface SettingsModalProps {
   initialExpandApiGuide?: boolean;
   settings: AppSettings;
   cacheStats: CacheStats | null;
+  cacheStatsLoaded: boolean;
   onClose: () => void;
   onSave: (next: AppSettings) => Promise<void>;
   onClearCache: () => Promise<void>;
 }
 
 const GEMINI_API_STUDIO_URL = "https://aistudio.google.com/apikey";
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 const GEMINI_MODELS = [
   { id: "gemini-3.8-flash-lite-tts", label: "Gemini 3.8 Flash-Lite TTS (Hızlı ve ücretsiz kota dostu)" },
@@ -76,6 +81,7 @@ export function SettingsModal({
   initialExpandApiGuide = false,
   settings,
   cacheStats,
+  cacheStatsLoaded,
   onClose,
   onSave,
   onClearCache,
@@ -86,9 +92,18 @@ export function SettingsModal({
   const [isOpeningUrl, setIsOpeningUrl] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isClearingCache, setIsClearingCache] = useState(false);
+  const [cacheNotice, setCacheNotice] = useState<string | null>(null);
+  const [cacheError, setCacheError] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const initialExpandApiGuideRef = useRef(initialExpandApiGuide);
+  initialExpandApiGuideRef.current = initialExpandApiGuide;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
   const saveShortcut = isApple ? "⌘S" : "Ctrl+S";
 
@@ -96,13 +111,10 @@ export function SettingsModal({
     if (isOpen) {
       setDraft(settings);
       setErrorMsg(null);
+      setCacheNotice(null);
+      setCacheError(null);
       setShowKey(false);
       setIsGuideOpen(initialExpandApiGuide || settings.geminiApiKey.trim().length === 0);
-      if (initialExpandApiGuide) {
-        window.requestAnimationFrame(() => {
-          apiKeyInputRef.current?.focus();
-        });
-      }
     }
   }, [initialExpandApiGuide, isOpen, settings]);
 
@@ -114,33 +126,82 @@ export function SettingsModal({
     setErrorMsg(null);
     try {
       await onSave(draft);
-      onClose();
+      onCloseRef.current();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Ayarlar kaydedilemedi.");
     } finally {
       setIsSaving(false);
     }
-  }, [draft, isSaving, onClose, onSave]);
+  }, [draft, isSaving, onSave]);
+
+  const handleSaveRef = useRef(handleSave);
+  handleSaveRef.current = handleSave;
 
   useEffect(() => {
     if (!isOpen) {
       return;
     }
+
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const rafId = window.requestAnimationFrame(() => {
+      if (initialExpandApiGuideRef.current) {
+        apiKeyInputRef.current?.focus();
+      } else {
+        closeButtonRef.current?.focus();
+      }
+    });
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      previouslyFocused?.focus();
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
+
       const hasCommandMod = isApple ? event.metaKey : event.ctrlKey;
       if (hasCommandMod && (event.key === "s" || event.key === "S")) {
         event.preventDefault();
-        void handleSave();
+        void handleSaveRef.current();
+        return;
+      }
+
+      if (event.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+        );
+        if (focusables.length === 0) {
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (event.shiftKey) {
+          if (document.activeElement === first || !dialogRef.current.contains(document.activeElement)) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !dialogRef.current.contains(document.activeElement)) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
+
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleSave, isApple, isOpen, onClose]);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isApple, isOpen]);
 
   if (!isOpen) {
     return null;
@@ -175,11 +236,13 @@ export function SettingsModal({
 
   const handleClearCache = async () => {
     setIsClearingCache(true);
-    setErrorMsg(null);
+    setCacheNotice(null);
+    setCacheError(null);
     try {
       await onClearCache();
+      setCacheNotice("TTS önbelleği temizlendi.");
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Önbellek temizlenemedi.");
+      setCacheError(err instanceof Error ? err.message : "Önbellek temizlenemedi.");
     } finally {
       setIsClearingCache(false);
     }
@@ -195,6 +258,7 @@ export function SettingsModal({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         className="flex max-h-[88dvh] w-full max-w-2xl flex-col border border-line-default bg-surface-card"
         style={{ borderRadius: "var(--radius-panel)", boxShadow: "var(--shadow-modal)" }}
         onClick={(event) => event.stopPropagation()}
@@ -214,6 +278,7 @@ export function SettingsModal({
             </div>
           </div>
           <button
+            ref={closeButtonRef}
             type="button"
             onClick={onClose}
             aria-label="Ayarları kapat"
@@ -223,373 +288,422 @@ export function SettingsModal({
           </button>
         </div>
 
-        <div className="studio-scrollbar flex-1 space-y-5 overflow-y-auto px-5 py-4">
-          {errorMsg && (
-            <div
-              role="alert"
-              className="rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3.5 py-2.5 text-sm text-ink-primary"
-            >
-              {errorMsg}
-            </div>
-          )}
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleSave();
+          }}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          <div className="studio-scrollbar overscroll-contain flex-1 space-y-5 overflow-y-auto px-5 py-4">
+            {errorMsg && (
+              <div
+                role="alert"
+                className="rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3.5 py-2.5 text-sm text-ink-primary"
+              >
+                {errorMsg}
+              </div>
+            )}
 
-          <section className="space-y-3.5">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-              Gemini TTS
-            </h3>
+            <section className="space-y-3.5">
+              <h3
+                lang="en"
+                translate="no"
+                className="text-xs font-semibold tracking-wider text-ink-muted"
+              >
+                Gemini TTS
+              </h3>
 
-            <div className="space-y-1.5">
-              <label htmlFor="gemini-api-key" className="block text-sm font-medium text-ink-secondary">
-                Google AI Studio API Anahtarı
-              </label>
-              <div className="relative flex items-center">
-                <input
-                  ref={apiKeyInputRef}
-                  id="gemini-api-key"
-                  type={showKey ? "text" : "password"}
-                  value={draft.geminiApiKey}
-                  onChange={(event) =>
-                    setDraft((prev) => ({ ...prev, geminiApiKey: event.target.value }))
-                  }
-                  placeholder="AIza..."
-                  autoComplete="off"
-                  className="studio-input w-full py-2 pl-3 pr-10 font-mono text-sm text-ink-primary placeholder:text-ink-muted"
-                />
+              <div className="space-y-1.5">
+                <label htmlFor="gemini-api-key" className="block text-sm font-medium text-ink-secondary">
+                  Google AI Studio API Anahtarı
+                </label>
+                <div className="relative flex items-center">
+                  <input
+                    ref={apiKeyInputRef}
+                    id="gemini-api-key"
+                    type={showKey ? "text" : "password"}
+                    value={draft.geminiApiKey}
+                    onChange={(event) =>
+                      setDraft((prev) => ({ ...prev, geminiApiKey: event.target.value }))
+                    }
+                    placeholder="AIza…"
+                    autoComplete="off"
+                    className="studio-input w-full py-2 pl-3 pr-10 font-mono text-sm text-ink-primary placeholder:text-ink-muted"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowKey((prev) => !prev)}
+                    aria-label={showKey ? "API anahtarını gizle" : "API anahtarını göster"}
+                    className="studio-btn absolute right-2 flex h-7 w-7 items-center justify-center rounded-md text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+                  >
+                    {showKey ? (
+                      <EyeOff className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+                <p className="text-xs text-ink-muted">
+                  Anahtar yalnızca bu bilgisayardaki yerel ayar dosyasında saklanır ve üçüncü taraflarla paylaşılmaz.
+                </p>
+              </div>
+
+              <div className="overflow-hidden rounded-lg border border-accent-amber-border bg-surface-input">
                 <button
                   type="button"
-                  onClick={() => setShowKey((prev) => !prev)}
-                  aria-label={showKey ? "API anahtarını gizle" : "API anahtarını göster"}
-                  className="studio-btn absolute right-2 flex h-7 w-7 items-center justify-center rounded-md text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+                  aria-expanded={isGuideOpen}
+                  aria-controls="gemini-api-eli5-guide"
+                  onClick={() => setIsGuideOpen((prev) => !prev)}
+                  className="studio-btn flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-surface-raised"
                 >
-                  {showKey ? (
-                    <EyeOff className="h-4 w-4" aria-hidden="true" />
+                  <span className="flex items-center gap-2 text-xs font-semibold text-ink-primary">
+                    <BookOpen className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
+                    API Anahtarı Nasıl Alınır? — 1 Dakikada Kurulum
+                  </span>
+                  {isGuideOpen ? (
+                    <ChevronUp className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
                   ) : (
-                    <Eye className="h-4 w-4" aria-hidden="true" />
+                    <ChevronDown className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
                   )}
                 </button>
-              </div>
-              <p className="text-xs text-ink-muted">
-                Anahtar yalnızca bu bilgisayardaki yerel ayar dosyasında saklanır ve üçüncü taraflarla paylaşılmaz.
-              </p>
-            </div>
 
-            <div className="overflow-hidden rounded-lg border border-accent-amber-border bg-surface-input">
-              <button
-                type="button"
-                aria-expanded={isGuideOpen}
-                aria-controls="gemini-api-eli5-guide"
-                onClick={() => setIsGuideOpen((prev) => !prev)}
-                className="studio-btn flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-surface-raised"
-              >
-                <span className="flex items-center gap-2 text-xs font-semibold text-ink-primary">
-                  <BookOpen className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-                  API Anahtarı Nasıl Alınır? — 1 Dakikada Kurulum
-                </span>
-                {isGuideOpen ? (
-                  <ChevronUp className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
-                ) : (
-                  <ChevronDown className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
-                )}
-              </button>
+                {isGuideOpen && (
+                  <div
+                    id="gemini-api-eli5-guide"
+                    className="space-y-3 border-t border-line-subtle px-3.5 py-3 text-xs leading-relaxed text-ink-secondary"
+                  >
+                    <p className="text-ink-primary">
+                      Hiç teknik bilgi gerekmez — bir şifre oluşturur gibi 3 kısa adımda ücretsiz anahtarını alabilirsin:
+                    </p>
 
-              {isGuideOpen && (
-                <div
-                  id="gemini-api-eli5-guide"
-                  className="space-y-3 border-t border-line-subtle px-3.5 py-3 text-xs leading-relaxed text-ink-secondary"
-                >
-                  <p className="text-ink-primary">
-                    Hiç teknik bilgi gerekmez — bir şifre oluşturur gibi 3 kısa adımda ücretsiz anahtarını alabilirsin:
-                  </p>
+                    <ol className="space-y-2.5">
+                      <li className="flex items-start gap-2.5">
+                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-amber-soft font-mono text-[11px] font-semibold text-accent-amber">
+                          1
+                        </span>
+                        <div className="space-y-1.5">
+                          <p>
+                            <strong className="font-semibold text-ink-primary">
+                              Google AI Studio&apos;ya Google hesabınla gir:
+                            </strong>{" "}
+                            Normal Gmail hesabınla oturum açman yeterli.
+                          </p>
+                          <button
+                            type="button"
+                            disabled={isOpeningUrl}
+                            onClick={() => void handleOpenAiStudio()}
+                            className="studio-btn inline-flex items-center gap-1.5 rounded-md border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-xs font-semibold text-accent-amber hover:bg-surface-raised disabled:opacity-50"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {isOpeningUrl ? "Tarayıcı açılıyor…" : "aistudio.google.com/apikey Sayfasını Aç"}
+                            </span>
+                          </button>
+                        </div>
+                      </li>
 
-                  <ol className="space-y-2.5">
-                    <li className="flex items-start gap-2.5">
-                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-amber-soft font-mono text-[11px] font-semibold text-accent-amber">
-                        1
-                      </span>
-                      <div className="space-y-1.5">
+                      <li className="flex items-start gap-2.5">
+                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-amber-soft font-mono text-[11px] font-semibold text-accent-amber">
+                          2
+                        </span>
                         <p>
-                          <strong className="font-semibold text-ink-primary">Google AI Studio&apos;ya Google hesabınla gir:</strong>{" "}
-                          Normal Gmail hesabınla oturum açman yeterli.
+                          <strong className="font-semibold text-ink-primary">
+                            &quot;Create API Key&quot; butonuna bas:
+                          </strong>{" "}
+                          Açılan pencerede yeni bir proje oluştur veya hazır projeyi seçerek anahtar üret.
                         </p>
-                        <button
-                          type="button"
-                          disabled={isOpeningUrl}
-                          onClick={() => void handleOpenAiStudio()}
-                          className="studio-btn inline-flex items-center gap-1.5 rounded-md border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-xs font-semibold text-accent-amber hover:bg-surface-raised disabled:opacity-50"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                          {isOpeningUrl ? "Tarayıcı açılıyor..." : "aistudio.google.com/apikey Sayfasını Aç"}
-                        </button>
-                      </div>
-                    </li>
+                      </li>
 
-                    <li className="flex items-start gap-2.5">
-                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-amber-soft font-mono text-[11px] font-semibold text-accent-amber">
-                        2
-                      </span>
+                      <li className="flex items-start gap-2.5">
+                        <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-amber-soft font-mono text-[11px] font-semibold text-accent-amber">
+                          3
+                        </span>
+                        <p>
+                          <strong className="font-semibold text-ink-primary">
+                            Çıkan{" "}
+                            <code translate="no" className="rounded bg-surface-raised px-1 py-0.5 font-mono text-[11px] text-ink-primary">
+                              AIza…
+                            </code>{" "}
+                            kodunu kopyala ve yapıştır:
+                          </strong>{" "}
+                          Kodu yukarıdaki <em>Google AI Studio API Anahtarı</em> kutusuna yapıştırıp aşağıdan{" "}
+                          <strong className="text-ink-primary">Ayarları Kaydet</strong>&apos;e bas.
+                        </p>
+                      </li>
+                    </ol>
+
+                    <div className="flex items-start gap-2 rounded-md border border-studio-emerald-border bg-studio-emerald-soft px-3 py-2 text-[11px] text-ink-primary">
+                      <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-emerald" aria-hidden="true" />
                       <p>
-                        <strong className="font-semibold text-ink-primary">&quot;Create API Key&quot; butonuna bas:</strong>{" "}
-                        Açılan pencerede yeni bir proje oluştur veya hazır projeyi seçerek anahtar üret.
+                        <strong className="font-semibold">Ücretsiz Kota (Free Tier) + Anahtarsız Seçenek:</strong>{" "}
+                        Google AI Studio kredi kartı istemeden günlük ücretsiz kullanım kotası sunar. Anahtar almak istemezsen de stüdyoda{" "}
+                        <strong translate="no" className="font-semibold">
+                          Edge TTS
+                        </strong>{" "}
+                        motorunu seçerek anında ve tamamen ücretsiz çalışabilirsin.
                       </p>
-                    </li>
+                    </div>
+                  </div>
+                )}
+              </div>
 
-                    <li className="flex items-start gap-2.5">
-                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-amber-soft font-mono text-[11px] font-semibold text-accent-amber">
-                        3
-                      </span>
-                      <p>
-                        <strong className="font-semibold text-ink-primary">Çıkan <code className="rounded bg-surface-raised px-1 py-0.5 font-mono text-[11px] text-ink-primary">AIza...</code> kodunu kopyala ve yapıştır:</strong>{" "}
-                        Kodu yukarıdaki <em>Google AI Studio API Anahtarı</em> kutusuna yapıştırıp aşağıdan <strong className="text-ink-primary">Ayarları Kaydet</strong>&apos;e bas.
-                      </p>
-                    </li>
-                  </ol>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label htmlFor="default-gemini-model" className="block text-sm font-medium text-ink-secondary">
+                    Varsayılan Gemini Modeli
+                  </label>
+                  <select
+                    id="default-gemini-model"
+                    value={draft.defaultGeminiModel}
+                    onChange={(event) =>
+                      setDraft((prev) => ({ ...prev, defaultGeminiModel: event.target.value }))
+                    }
+                    className="studio-input w-full px-3 py-2 text-sm text-ink-primary"
+                  >
+                    {GEMINI_MODELS.map((model) => (
+                      <option key={model.id} value={model.id}>
+                        {model.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-                  <div className="flex items-start gap-2 rounded-md border border-studio-emerald-border bg-studio-emerald-soft px-3 py-2 text-[11px] text-ink-primary">
-                    <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-emerald" aria-hidden="true" />
-                    <p>
-                      <strong className="font-semibold">Ücretsiz Kota (Free Tier) + Anahtarsız Seçenek:</strong>{" "}
-                      Google AI Studio kredi kartı istemeden günlük ücretsiz kullanım kotası sunar. Anahtar almak istemezsen de stüdyoda <strong className="font-semibold">Edge TTS</strong> motorunu seçerek anında ve tamamen ücretsiz çalışabilirsin.
+                <div className="space-y-1.5">
+                  <label htmlFor="default-gemini-voice" className="block text-sm font-medium text-ink-secondary">
+                    Varsayılan Gemini Sesi
+                  </label>
+                  <select
+                    id="default-gemini-voice"
+                    value={draft.defaultGeminiVoice}
+                    onChange={(event) =>
+                      setDraft((prev) => ({ ...prev, defaultGeminiVoice: event.target.value }))
+                    }
+                    className="studio-input w-full px-3 py-2 text-sm text-ink-primary"
+                  >
+                    {GEMINI_VOICES.map((voice) => (
+                      <option key={voice} value={voice}>
+                        {voice}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </section>
+
+            <section className="space-y-3.5 border-t border-line-subtle pt-4">
+              <h3 className="text-xs font-semibold tracking-wider text-ink-muted">
+                <span translate="no">Edge TTS</span> (Anahtarsız Yedek Sesler)
+              </h3>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label htmlFor="edge-voice-en" className="block text-sm font-medium text-ink-secondary">
+                    İngilizce Ses (EN → TR)
+                  </label>
+                  <select
+                    id="edge-voice-en"
+                    value={draft.defaultEdgeVoiceEn}
+                    onChange={(event) =>
+                      setDraft((prev) => ({ ...prev, defaultEdgeVoiceEn: event.target.value }))
+                    }
+                    className="studio-input w-full px-3 py-2 text-sm text-ink-primary"
+                  >
+                    {EDGE_EN_VOICES.map((voice) => (
+                      <option key={voice.id} value={voice.id}>
+                        {voice.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="edge-voice-tr" className="block text-sm font-medium text-ink-secondary">
+                    Türkçe Ses (TR → EN)
+                  </label>
+                  <select
+                    id="edge-voice-tr"
+                    value={draft.defaultEdgeVoiceTr}
+                    onChange={(event) =>
+                      setDraft((prev) => ({ ...prev, defaultEdgeVoiceTr: event.target.value }))
+                    }
+                    className="studio-input w-full px-3 py-2 text-sm text-ink-primary"
+                  >
+                    {EDGE_TR_VOICES.map((voice) => (
+                      <option key={voice.id} value={voice.id}>
+                        {voice.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </section>
+
+            <section className="space-y-3.5 border-t border-line-subtle pt-4">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                Varsayılan Miks Dengesi
+              </h3>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-2 rounded-lg border border-line-subtle bg-surface-input p-3.5">
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="default-orig-gain" className="text-sm font-medium text-ink-secondary">
+                      Orijinal Konuşma
+                    </label>
+                    <span className="font-mono text-sm font-semibold tabular-nums text-accent-amber">
+                      %{Math.round(draft.defaultOriginalGain * 100)}
+                    </span>
+                  </div>
+                  <input
+                    id="default-orig-gain"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={Math.round(draft.defaultOriginalGain * 100)}
+                    onChange={(event) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        defaultOriginalGain: Number(event.target.value) / 100,
+                      }))
+                    }
+                    className="studio-range"
+                  />
+                </div>
+
+                <div className="space-y-2 rounded-lg border border-line-subtle bg-surface-input p-3.5">
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="default-trans-gain" className="text-sm font-medium text-ink-secondary">
+                      Çeviri Sesim
+                    </label>
+                    <span className="font-mono text-sm font-semibold tabular-nums text-studio-emerald">
+                      %{Math.round(draft.defaultTranslationGain * 100)}
+                    </span>
+                  </div>
+                  <input
+                    id="default-trans-gain"
+                    type="range"
+                    min={0}
+                    max={150}
+                    step={5}
+                    value={Math.round(draft.defaultTranslationGain * 100)}
+                    onChange={(event) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        defaultTranslationGain: Number(event.target.value) / 100,
+                      }))
+                    }
+                    className="studio-range"
+                  />
+                </div>
+              </div>
+            </section>
+
+            <section className="space-y-3 border-t border-line-subtle pt-4">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+                Oturum Kayıt Klasörü
+              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  className="min-w-0 flex-1 truncate rounded-lg border border-line-subtle bg-surface-input px-3 py-2 font-mono text-xs text-ink-secondary"
+                  title={draft.outputDir ?? "Varsayılan uygulama kayıt klasörü"}
+                >
+                  {draft.outputDir ?? "Varsayılan uygulama kayıt klasörü"}
+                </div>
+                <button
+                  type="button"
+                  onClick={handlePickOutputDir}
+                  className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-raised px-3 py-2 text-xs font-medium text-ink-primary hover:border-line-strong"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                  Klasör Seç
+                </button>
+                {draft.outputDir && (
+                  <button
+                    type="button"
+                    onClick={() => setDraft((prev) => ({ ...prev, outputDir: null }))}
+                    className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-subtle px-3 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    Varsayılan
+                  </button>
+                )}
+              </div>
+            </section>
+
+            <section className="space-y-3 border-t border-line-subtle pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <HardDrive className="h-4 w-4 text-ink-muted" aria-hidden="true" />
+                  <div>
+                    <h3 className="text-sm font-medium text-ink-primary">Yerel TTS Önbelleği</h3>
+                    <p className="text-xs text-ink-muted tabular-nums">
+                      {cacheStats
+                        ? `${cacheStats.entryCount} ses dosyası · ${formatBytes(cacheStats.totalBytes)}`
+                        : cacheStatsLoaded
+                          ? "Önbellek bilgisi alınamadı (masaüstü uygulaması dışında)"
+                          : "Önbellek bilgisi yükleniyor…"}
                     </p>
                   </div>
                 </div>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <label htmlFor="default-gemini-model" className="block text-sm font-medium text-ink-secondary">
-                  Varsayılan Gemini Modeli
-                </label>
-                <select
-                  id="default-gemini-model"
-                  value={draft.defaultGeminiModel}
-                  onChange={(event) =>
-                    setDraft((prev) => ({ ...prev, defaultGeminiModel: event.target.value }))
-                  }
-                  className="studio-input w-full px-3 py-2 text-sm text-ink-primary"
-                >
-                  {GEMINI_MODELS.map((model) => (
-                    <option key={model.id} value={model.id}>
-                      {model.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="default-gemini-voice" className="block text-sm font-medium text-ink-secondary">
-                  Varsayılan Gemini Sesi
-                </label>
-                <select
-                  id="default-gemini-voice"
-                  value={draft.defaultGeminiVoice}
-                  onChange={(event) =>
-                    setDraft((prev) => ({ ...prev, defaultGeminiVoice: event.target.value }))
-                  }
-                  className="studio-input w-full px-3 py-2 text-sm text-ink-primary"
-                >
-                  {GEMINI_VOICES.map((voice) => (
-                    <option key={voice} value={voice}>
-                      {voice}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          </section>
-
-          <section className="space-y-3.5 border-t border-line-subtle pt-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-              Edge TTS (Anahtarsız Yedek Sesler)
-            </h3>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <label htmlFor="edge-voice-en" className="block text-sm font-medium text-ink-secondary">
-                  İngilizce Ses (EN → TR)
-                </label>
-                <select
-                  id="edge-voice-en"
-                  value={draft.defaultEdgeVoiceEn}
-                  onChange={(event) =>
-                    setDraft((prev) => ({ ...prev, defaultEdgeVoiceEn: event.target.value }))
-                  }
-                  className="studio-input w-full px-3 py-2 text-sm text-ink-primary"
-                >
-                  {EDGE_EN_VOICES.map((voice) => (
-                    <option key={voice.id} value={voice.id}>
-                      {voice.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="edge-voice-tr" className="block text-sm font-medium text-ink-secondary">
-                  Türkçe Ses (TR → EN)
-                </label>
-                <select
-                  id="edge-voice-tr"
-                  value={draft.defaultEdgeVoiceTr}
-                  onChange={(event) =>
-                    setDraft((prev) => ({ ...prev, defaultEdgeVoiceTr: event.target.value }))
-                  }
-                  className="studio-input w-full px-3 py-2 text-sm text-ink-primary"
-                >
-                  {EDGE_TR_VOICES.map((voice) => (
-                    <option key={voice.id} value={voice.id}>
-                      {voice.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          </section>
-
-          <section className="space-y-3.5 border-t border-line-subtle pt-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-              Varsayılan Miks Dengesi
-            </h3>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-2 rounded-lg border border-line-subtle bg-surface-input p-3.5">
-                <div className="flex items-center justify-between">
-                  <label htmlFor="default-orig-gain" className="text-sm font-medium text-ink-secondary">
-                    Orijinal Konuşma
-                  </label>
-                  <span className="font-mono text-sm font-semibold tabular-nums text-accent-amber">
-                    %{Math.round(draft.defaultOriginalGain * 100)}
-                  </span>
-                </div>
-                <input
-                  id="default-orig-gain"
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={5}
-                  value={Math.round(draft.defaultOriginalGain * 100)}
-                  onChange={(event) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      defaultOriginalGain: Number(event.target.value) / 100,
-                    }))
-                  }
-                  className="studio-range"
-                />
-              </div>
-
-              <div className="space-y-2 rounded-lg border border-line-subtle bg-surface-input p-3.5">
-                <div className="flex items-center justify-between">
-                  <label htmlFor="default-trans-gain" className="text-sm font-medium text-ink-secondary">
-                    Çeviri Sesim
-                  </label>
-                  <span className="font-mono text-sm font-semibold tabular-nums text-studio-emerald">
-                    %{Math.round(draft.defaultTranslationGain * 100)}
-                  </span>
-                </div>
-                <input
-                  id="default-trans-gain"
-                  type="range"
-                  min={0}
-                  max={150}
-                  step={5}
-                  value={Math.round(draft.defaultTranslationGain * 100)}
-                  onChange={(event) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      defaultTranslationGain: Number(event.target.value) / 100,
-                    }))
-                  }
-                  className="studio-range"
-                />
-              </div>
-            </div>
-          </section>
-
-          <section className="space-y-3 border-t border-line-subtle pt-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
-              Oturum Kayıt Klasörü
-            </h3>
-            <div className="flex flex-wrap items-center gap-2">
-              <div
-                className="min-w-0 flex-1 truncate rounded-lg border border-line-subtle bg-surface-input px-3 py-2 font-mono text-xs text-ink-secondary"
-                title={draft.outputDir ?? "Varsayılan uygulama kayıt klasörü"}
-              >
-                {draft.outputDir ?? "Varsayılan uygulama kayıt klasörü"}
-              </div>
-              <button
-                type="button"
-                onClick={handlePickOutputDir}
-                className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-raised px-3 py-2 text-xs font-medium text-ink-primary hover:border-line-strong"
-              >
-                <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                Klasör Seç
-              </button>
-              {draft.outputDir && (
                 <button
                   type="button"
-                  onClick={() => setDraft((prev) => ({ ...prev, outputDir: null }))}
-                  className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-subtle px-3 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+                  onClick={() => void handleClearCache()}
+                  disabled={isClearingCache || !cacheStats || cacheStats.entryCount === 0}
+                  className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-studio-crimson-border bg-studio-crimson-fill px-3 py-1.5 text-xs font-medium text-ink-primary hover:bg-studio-crimson-fill-hover disabled:cursor-not-allowed disabled:opacity-45"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  Varsayılan
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  {isClearingCache ? "Temizleniyor…" : "Önbelleği Temizle"}
                 </button>
-              )}
-            </div>
-          </section>
-
-          <section className="space-y-3 border-t border-line-subtle pt-4">
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2.5">
-                <HardDrive className="h-4 w-4 text-ink-muted" aria-hidden="true" />
-                <div>
-                  <h3 className="text-sm font-medium text-ink-primary">Yerel TTS Önbelleği</h3>
-                  <p className="text-xs text-ink-muted tabular-nums">
-                    {cacheStats
-                      ? `${cacheStats.entryCount} ses dosyası · ${formatBytes(cacheStats.totalBytes)}`
-                      : "Önbellek bilgisi yükleniyor..."}
-                  </p>
-                </div>
               </div>
-              <button
-                type="button"
-                onClick={handleClearCache}
-                disabled={isClearingCache || !cacheStats || cacheStats.entryCount === 0}
-                className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-1.5 text-xs font-medium text-ink-primary hover:bg-studio-crimson disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                {isClearingCache ? "Temizleniyor..." : "Önbelleği Temizle"}
-              </button>
-            </div>
-            {cacheStats?.cacheDir && (
-              <p
-                className="truncate font-mono text-[11px] text-ink-muted"
-                title={cacheStats.cacheDir}
-              >
-                {cacheStats.cacheDir}
-              </p>
-            )}
-          </section>
-        </div>
+              {cacheNotice && (
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-studio-emerald"
+                >
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  {cacheNotice}
+                </p>
+              )}
+              {cacheError && (
+                <p
+                  role="alert"
+                  className="rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
+                >
+                  {cacheError}
+                </p>
+              )}
+              {cacheStats?.cacheDir && (
+                <p
+                  translate="no"
+                  className="truncate font-mono text-[11px] text-ink-muted"
+                  title={cacheStats.cacheDir}
+                >
+                  {cacheStats.cacheDir}
+                </p>
+              )}
+            </section>
+          </div>
 
-        <div className="flex items-center justify-end gap-2.5 border-t border-line-subtle px-5 py-3.5">
-          <button
-            type="button"
-            onClick={onClose}
-            className="studio-btn inline-flex items-center gap-2 rounded-lg border border-line-default px-3.5 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
-          >
-            İptal
-            <kbd className="studio-kbd">Esc</kbd>
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleSave()}
-            disabled={isSaving}
-            className="studio-btn inline-flex items-center gap-2 rounded-lg bg-accent-amber px-4 py-2 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover disabled:opacity-60"
-          >
-            <Save className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{isSaving ? "Kaydediliyor..." : "Ayarları Kaydet"}</span>
-            <kbd className="studio-kbd-on-accent">{saveShortcut}</kbd>
-          </button>
-        </div>
+          <div className="flex items-center justify-end gap-2.5 border-t border-line-subtle px-5 py-3.5">
+            <button
+              type="button"
+              onClick={onClose}
+              className="studio-btn inline-flex items-center gap-2 rounded-lg border border-line-default px-3.5 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+            >
+              İptal
+              <kbd className="studio-kbd">Esc</kbd>
+            </button>
+            <button
+              type="submit"
+              disabled={isSaving}
+              className="studio-btn inline-flex items-center gap-2 rounded-lg bg-accent-amber px-4 py-2 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover disabled:opacity-60"
+            >
+              <Save className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{isSaving ? "Kaydediliyor…" : "Ayarları Kaydet"}</span>
+              <kbd className="studio-kbd-on-accent">{saveShortcut}</kbd>
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   );

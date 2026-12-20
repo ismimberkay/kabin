@@ -19,6 +19,7 @@ pub fn run() {
             commands::clear_tts_cache,
             commands::save_session,
             commands::update_session_mix,
+            commands::save_session_mp3,
             commands::list_sessions,
             commands::get_settings,
             commands::save_settings,

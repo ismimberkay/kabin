@@ -238,6 +238,57 @@ pub fn update_session_mix(
     Err(format!("Session not found: {}", payload.session_id))
 }
 
+pub fn save_session_mp3(
+    sessions_dir: &Path,
+    session_id: &str,
+    file_name: &str,
+    mp3_base64: &str,
+) -> Result<String, String> {
+    match file_name {
+        "clean.mp3" | "mix.mp3" => {}
+        _ => return Err(format!("Unsupported MP3 file name: {file_name}")),
+    }
+
+    if !sessions_dir.exists() {
+        return Err(format!("Session not found: {session_id}"));
+    }
+
+    let mp3_bytes = decode_base64_audio(mp3_base64)?;
+    if mp3_bytes.is_empty() {
+        return Err("MP3 audio data is empty".to_string());
+    }
+
+    let entries = fs::read_dir(sessions_dir).map_err(|e| {
+        format!(
+            "Failed to read sessions directory {}: {e}",
+            sessions_dir.display()
+        )
+    })?;
+
+    for entry in entries.flatten() {
+        let folder_path = entry.path();
+        if !folder_path.is_dir() {
+            continue;
+        }
+        let meta_path = folder_path.join("session.json");
+        let Ok(content) = fs::read_to_string(&meta_path) else {
+            continue;
+        };
+        let Ok(metadata) = serde_json::from_str::<SessionMetadata>(&content) else {
+            continue;
+        };
+        if metadata.id != session_id {
+            continue;
+        }
+
+        let target_path = folder_path.join(file_name);
+        atomic_write(&target_path, &mp3_bytes)?;
+        return Ok(target_path.to_string_lossy().to_string());
+    }
+
+    Err(format!("Session not found: {session_id}"))
+}
+
 pub fn list_sessions(sessions_dir: &Path) -> Result<Vec<SessionMetadata>, String> {
     if !sessions_dir.exists() {
         return Ok(Vec::new());
@@ -394,5 +445,37 @@ mod tests {
         let missing = dir.path().join("does-not-exist");
         let sessions = list_sessions(&missing).unwrap();
         assert!(sessions.is_empty());
+    }
+
+    #[test]
+    fn save_session_mp3_saves_allowlisted_files_and_rejects_invalid_names() {
+        let dir = tempdir().unwrap();
+        let cache_dir = dir.path().join("cache");
+        let sessions_dir = dir.path().join("sessions");
+
+        let cached_tts = write_cache(&cache_dir, "mp3test", "mp3", b"ORIG_MP3").unwrap();
+        let session = save_session(&sessions_dir, sample_payload("AB Zirvesi", &cached_tts)).unwrap();
+
+        let mix_b64 = BASE64_STANDARD.encode(b"\xff\xfb\x90\x00MIX_MP3_PAYLOAD");
+        let saved_mix = save_session_mp3(&sessions_dir, &session.id, "mix.mp3", &mix_b64).unwrap();
+        assert!(Path::new(&saved_mix).is_absolute());
+        assert!(Path::new(&saved_mix).ends_with("mix.mp3"));
+        assert_eq!(fs::read(&saved_mix).unwrap(), b"\xff\xfb\x90\x00MIX_MP3_PAYLOAD");
+
+        let clean_b64 = BASE64_STANDARD.encode(b"\xff\xfb\x90\x00CLEAN_MP3_PAYLOAD");
+        let saved_clean =
+            save_session_mp3(&sessions_dir, &session.id, "clean.mp3", &clean_b64).unwrap();
+        assert!(Path::new(&saved_clean).is_absolute());
+        assert!(Path::new(&saved_clean).ends_with("clean.mp3"));
+        assert_eq!(fs::read(&saved_clean).unwrap(), b"\xff\xfb\x90\x00CLEAN_MP3_PAYLOAD");
+
+        for bad_name in ["../escape.mp3", "original.mp3", "mix.wav", "", "sub/mix.mp3"] {
+            let err = save_session_mp3(&sessions_dir, &session.id, bad_name, &mix_b64).unwrap_err();
+            assert!(err.contains("Unsupported MP3 file name"));
+        }
+
+        let missing_err =
+            save_session_mp3(&sessions_dir, "nonexistent-id", "mix.mp3", &mix_b64).unwrap_err();
+        assert!(missing_err.contains("Session not found"));
     }
 }

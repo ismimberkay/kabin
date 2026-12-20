@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Check,
   Download,
+  FileAudio,
   FolderOpen,
   Loader2,
   Pause,
@@ -11,8 +13,15 @@ import {
   Square,
 } from "lucide-react";
 import { mixTracksOffline } from "../audio/mixer";
+import { encodeMixToMp3, encodeMonoMp3 } from "../audio/mp3Encoder";
 import { DualTrackPreview } from "../audio/syncPlayer";
-import { openPathInExplorer, readBinaryFile, updateSessionMix } from "../lib/tauriApi";
+import { uint8ToBase64 } from "../audio/wavEncoder";
+import {
+  openPathInExplorer,
+  readBinaryFile,
+  saveSessionMp3,
+  updateSessionMix,
+} from "../lib/tauriApi";
 import { SPEED_PRESETS } from "../types/app";
 import type { MixSettings, SessionMetadata } from "../types/app";
 
@@ -58,6 +67,7 @@ export function MixStudio({
     stereoSplit: session.stereoSplit,
   });
 
+  const [loadNonce, setLoadNonce] = useState(0);
   const [isLoadingAudio, setIsLoadingAudio] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [originalPeaks, setOriginalPeaks] = useState<number[]>([]);
@@ -66,8 +76,9 @@ export function MixStudio({
   const [currentSec, setCurrentSec] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
 
-  const [isExporting, setIsExporting] = useState(false);
-  const [exportSuccess, setExportSuccess] = useState(false);
+  const [isExportingWav, setIsExportingWav] = useState(false);
+  const [exportingMp3Target, setExportingMp3Target] = useState<"mix.mp3" | "clean.mp3" | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const previewRef = useRef<DualTrackPreview | null>(null);
@@ -83,7 +94,7 @@ export function MixStudio({
     });
     setCurrentSec(0);
     setIsPlaying(false);
-    setExportSuccess(false);
+    setExportNotice(null);
     setActionError(null);
   }, [session.id]);
 
@@ -141,7 +152,17 @@ export function MixStudio({
       void preview.dispose();
       previewRef.current = null;
     };
-  }, [session.id, session.originalAudioPath, session.cleanAudioPath]);
+  }, [session.id, session.originalAudioPath, session.cleanAudioPath, loadNonce]);
+
+  const showToast = useCallback((message: string) => {
+    setExportNotice(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setExportNotice(null);
+    }, 4500);
+  }, []);
 
   const updateMixField = useCallback((patch: Partial<MixSettings>) => {
     setMixSettings((prev) => {
@@ -179,7 +200,7 @@ export function MixStudio({
 
   const handleTogglePlay = useCallback(() => {
     const preview = previewRef.current;
-    if (!preview || isLoadingAudio) {
+    if (!preview || isLoadingAudio || Boolean(loadError)) {
       return;
     }
     if (isPlaying) {
@@ -188,7 +209,7 @@ export function MixStudio({
     } else {
       void startPlaybackFrom(currentSec >= durationSec ? 0 : currentSec);
     }
-  }, [currentSec, durationSec, isLoadingAudio, isPlaying, startPlaybackFrom]);
+  }, [currentSec, durationSec, isLoadingAudio, isPlaying, loadError, startPlaybackFrom]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -225,7 +246,7 @@ export function MixStudio({
   };
 
   const handleScrub = (event: React.MouseEvent<HTMLDivElement>) => {
-    if (isLoadingAudio || durationSec <= 0) {
+    if (isLoadingAudio || Boolean(loadError) || durationSec <= 0) {
       return;
     }
     const rect = event.currentTarget.getBoundingClientRect();
@@ -243,9 +264,8 @@ export function MixStudio({
       return;
     }
 
-    setIsExporting(true);
+    setIsExportingWav(true);
     setActionError(null);
-    setExportSuccess(false);
 
     try {
       const rendered = mixTracksOffline(
@@ -267,17 +287,49 @@ export function MixStudio({
       });
 
       onSessionUpdated(updated);
-      setExportSuccess(true);
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
-      toastTimerRef.current = window.setTimeout(() => {
-        setExportSuccess(false);
-      }, 3200);
+      showToast("mix.wav güncellendi ve oturum klasörüne kaydedildi.");
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Miks yeniden dışa aktarılamadı.");
     } finally {
-      setIsExporting(false);
+      setIsExportingWav(false);
+    }
+  };
+
+  const handleExportMp3 = async (target: "mix.mp3" | "clean.mp3") => {
+    const preview = previewRef.current;
+    if (!preview) {
+      return;
+    }
+
+    setExportingMp3Target(target);
+    setActionError(null);
+
+    try {
+      await new Promise((resolve) => window.setTimeout(resolve, 20));
+      let mp3Base64: string;
+      if (target === "mix.mp3") {
+        const rendered = encodeMixToMp3(
+          preview.getOriginalMono(),
+          preview.getOriginalSampleRate(),
+          preview.getTranslationMono(),
+          preview.getTranslationSampleRate(),
+          mixSettings,
+        );
+        mp3Base64 = rendered.mp3Base64;
+      } else {
+        const cleanMp3Bytes = encodeMonoMp3(
+          preview.getTranslationMono(),
+          preview.getTranslationSampleRate(),
+        );
+        mp3Base64 = uint8ToBase64(cleanMp3Bytes);
+      }
+
+      await saveSessionMp3(session.id, target, mp3Base64);
+      showToast(`${target} oturum klasörüne kaydedildi (paylaşmaya hazır).`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : `${target} dışa aktarılamadı.`);
+    } finally {
+      setExportingMp3Target(null);
     }
   };
 
@@ -292,30 +344,38 @@ export function MixStudio({
 
   const speedPreset = SPEED_PRESETS.find((item) => item.id === session.speed);
   const playheadPercent = durationSec > 0 ? Math.min(100, (currentSec / durationSec) * 100) : 0;
+  const hasUnsavedMix =
+    Math.round(mixSettings.originalGain * 100) !== Math.round(session.originalGain * 100) ||
+    Math.round(mixSettings.translationGain * 100) !== Math.round(session.translationGain * 100) ||
+    mixSettings.syncOffsetMs !== session.syncOffsetMs ||
+    mixSettings.normalize !== session.normalize ||
+    mixSettings.stereoSplit !== session.stereoSplit;
+  const isBusyExport = isExportingWav || exportingMp3Target !== null;
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-md border border-accent-amber-border bg-accent-amber-soft px-2 py-0.5 font-mono text-xs font-semibold text-accent-amber">
+            <span className="rounded-md border border-accent-amber-border bg-accent-amber-soft px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-accent-amber">
               Deneme #{session.attemptNumber}
             </span>
             <span className="font-mono text-xs text-ink-muted">
               {session.language === "tr-en" ? "TR → EN" : "EN → TR"}
             </span>
             <span className="text-xs text-ink-muted">·</span>
-            <span className="text-xs text-ink-muted">
+            <span className="text-xs tabular-nums text-ink-muted">
               {speedPreset ? `${speedPreset.label} (${speedPreset.wpmLabel})` : session.speed}
             </span>
             <span className="text-xs text-ink-muted">·</span>
-            <span className="text-xs text-ink-muted">{formatDateTr(session.createdAt)}</span>
+            <span className="text-xs tabular-nums text-ink-muted">{formatDateTr(session.createdAt)}</span>
           </div>
           <h1 className="mt-1.5 text-xl font-semibold tracking-tight text-ink-primary">
             {session.sourceTitle}
           </h1>
           <p className="mt-0.5 font-mono text-xs text-ink-muted">
-            Motor: {session.engineUsed} · Ton: {session.tone || "Standart"}
+            Motor: <span translate="no">{session.engineUsed}</span> · Profil:{" "}
+            {session.tone || "Standart"}
           </p>
         </div>
 
@@ -340,21 +400,13 @@ export function MixStudio({
         </div>
       </div>
 
-      {loadError && (
-        <div
-          role="alert"
-          className="rounded-xl border border-studio-crimson-border bg-studio-crimson-soft px-4 py-3 text-sm text-ink-primary"
-        >
-          {loadError}
-        </div>
-      )}
-
       {actionError && (
         <div
           role="alert"
-          className="rounded-xl border border-studio-crimson-border bg-studio-crimson-soft px-4 py-3 text-sm text-ink-primary"
+          className="flex items-start gap-2 rounded-xl border border-studio-crimson-border bg-studio-crimson-soft px-4 py-3 text-sm text-ink-primary"
         >
-          {actionError}
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-studio-crimson" aria-hidden="true" />
+          <span>{actionError}</span>
         </div>
       )}
 
@@ -385,7 +437,7 @@ export function MixStudio({
             <button
               type="button"
               onClick={handleStop}
-              disabled={isLoadingAudio || (!isPlaying && currentSec === 0)}
+              disabled={isLoadingAudio || Boolean(loadError) || (!isPlaying && currentSec === 0)}
               aria-label="Başa sar"
               className="studio-btn flex h-10 w-10 items-center justify-center rounded-lg border border-line-default bg-surface-raised text-ink-secondary hover:text-ink-primary disabled:opacity-45"
             >
@@ -417,7 +469,23 @@ export function MixStudio({
         {isLoadingAudio ? (
           <div className="flex h-40 items-center justify-center gap-2.5 rounded-xl border border-line-subtle bg-surface-input text-xs text-ink-muted">
             <Loader2 className="h-4 w-4 animate-spin text-accent-amber" aria-hidden="true" />
-            Dalga formları hazırlanıyor...
+            Dalga formları hazırlanıyor…
+          </div>
+        ) : loadError ? (
+          <div
+            role="alert"
+            className="flex flex-col items-center justify-center gap-3 rounded-xl border border-studio-crimson-border bg-studio-crimson-soft px-5 py-8 text-center"
+          >
+            <AlertTriangle className="h-5 w-5 text-studio-crimson" aria-hidden="true" />
+            <p className="max-w-md text-xs leading-relaxed text-ink-primary">{loadError}</p>
+            <button
+              type="button"
+              onClick={() => setLoadNonce((prev) => prev + 1)}
+              className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-card px-3.5 py-2 text-xs font-medium text-ink-primary hover:bg-surface-raised"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              Tekrar Dene
+            </button>
           </div>
         ) : (
           <div
@@ -428,18 +496,33 @@ export function MixStudio({
             aria-valuemin={0}
             aria-valuemax={Math.round(durationSec)}
             aria-valuenow={Math.round(currentSec)}
+            aria-valuetext={`${formatTime(currentSec)} / ${formatTime(durationSec)}`}
             onKeyDown={(event) => {
               if (event.key === "ArrowRight") {
+                event.preventDefault();
                 const next = Math.min(durationSec, currentSec + 5);
                 setCurrentSec(next);
                 if (isPlaying) {
                   void startPlaybackFrom(next);
                 }
               } else if (event.key === "ArrowLeft") {
+                event.preventDefault();
                 const next = Math.max(0, currentSec - 5);
                 setCurrentSec(next);
                 if (isPlaying) {
                   void startPlaybackFrom(next);
+                }
+              } else if (event.key === "Home") {
+                event.preventDefault();
+                setCurrentSec(0);
+                if (isPlaying) {
+                  void startPlaybackFrom(0);
+                }
+              } else if (event.key === "End") {
+                event.preventDefault();
+                setCurrentSec(durationSec);
+                if (isPlaying) {
+                  void startPlaybackFrom(durationSec);
                 }
               }
             }}
@@ -509,18 +592,26 @@ export function MixStudio({
       </section>
 
       <section className="studio-card space-y-5 p-5" aria-labelledby="mix-controls-heading">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-amber-soft text-accent-amber">
-            <Sliders className="h-4 w-4" aria-hidden="true" />
-          </span>
-          <div>
-            <h2 id="mix-controls-heading" className="text-sm font-semibold text-ink-primary">
-              Miks ve Senkron Konsolu
-            </h2>
-            <p className="text-xs text-ink-muted">
-              Değişiklikler anlık olarak önizlemeye yansır; beğendiğinde miksi yeniden dışa aktarabilirsin
-            </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-amber-soft text-accent-amber">
+              <Sliders className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 id="mix-controls-heading" className="text-sm font-semibold text-ink-primary">
+                Miks ve Senkron Konsolu
+              </h2>
+              <p className="text-xs text-ink-muted">
+                Değişiklikler anlık olarak önizlemeye yansır; beğendiğinde WAV veya MP3 olarak dışa aktarabilirsin
+              </p>
+            </div>
           </div>
+
+          {hasUnsavedMix && (
+            <span className="rounded-md border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-[11px] font-medium text-accent-amber">
+              Kaydedilmemiş miks değişikliği
+            </span>
+          )}
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -545,7 +636,7 @@ export function MixStudio({
               }
               className="studio-range"
             />
-            <div className="flex justify-between font-mono text-[10px] text-ink-muted">
+            <div className="flex justify-between font-mono text-[10px] tabular-nums text-ink-muted">
               <span>%0</span>
               <span>Varsayılan %30</span>
               <span>%100</span>
@@ -573,7 +664,7 @@ export function MixStudio({
               }
               className="studio-range"
             />
-            <div className="flex justify-between font-mono text-[10px] text-ink-muted">
+            <div className="flex justify-between font-mono text-[10px] tabular-nums text-ink-muted">
               <span>%0</span>
               <span>Varsayılan %80</span>
               <span>%150</span>
@@ -581,16 +672,16 @@ export function MixStudio({
           </div>
 
           <div className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-input p-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <label htmlFor="mix-sync-slider" className="text-xs font-medium text-ink-secondary">
                 Senkron İnce Ayarı
               </label>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 {mixSettings.syncOffsetMs !== 0 && (
                   <button
                     type="button"
                     onClick={() => updateMixField({ syncOffsetMs: 0 })}
-                    className="font-mono text-[10px] text-ink-muted underline hover:text-ink-primary"
+                    className="studio-btn inline-flex min-h-[24px] items-center rounded border border-line-subtle bg-surface-card px-2 py-0.5 font-mono text-[11px] text-ink-secondary hover:border-line-default hover:text-ink-primary"
                   >
                     Sıfırla
                   </button>
@@ -614,7 +705,7 @@ export function MixStudio({
               }
               className="studio-range"
             />
-            <div className="flex justify-between font-mono text-[10px] text-ink-muted">
+            <div className="flex justify-between font-mono text-[10px] tabular-nums text-ink-muted">
               <span>-500 ms</span>
               <span>0 ms</span>
               <span>+500 ms</span>
@@ -658,33 +749,84 @@ export function MixStudio({
           </label>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-4">
-          <div className="min-h-[20px]">
-            {exportSuccess && (
-              <span
-                role="status"
-                aria-live="polite"
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-studio-emerald"
+        <div className="space-y-3 border-t border-line-subtle pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleExportMp3("mix.mp3")}
+                disabled={isBusyExport || isLoadingAudio || Boolean(loadError)}
+                className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-studio-emerald-border bg-studio-emerald-soft px-3.5 py-2 text-xs font-semibold text-studio-emerald hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-45"
               >
-                <Check className="h-4 w-4" aria-hidden="true" />
-                mix.wav güncellendi ve oturum klasörüne kaydedildi
-              </span>
-            )}
+                {exportingMp3Target === "mix.mp3" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <FileAudio className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>
+                  {exportingMp3Target === "mix.mp3" ? "MP3 Hazırlanıyor…" : "Miks MP3 Kaydet"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleExportMp3("clean.mp3")}
+                disabled={isBusyExport || isLoadingAudio || Boolean(loadError)}
+                className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-raised px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {exportingMp3Target === "clean.mp3" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <FileAudio className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
+                )}
+                <span>
+                  {exportingMp3Target === "clean.mp3" ? "MP3 Hazırlanıyor…" : "Temiz Ses MP3 Kaydet"}
+                </span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleReExportMix()}
+              disabled={isBusyExport || isLoadingAudio || Boolean(loadError)}
+              className="studio-btn inline-flex items-center gap-2 rounded-xl bg-accent-amber px-4 py-2 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              {isExportingWav ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{isExportingWav ? "Dışa Aktarılıyor…" : "Miksi WAV Güncelle"}</span>
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void handleReExportMix()}
-            disabled={isExporting || isLoadingAudio || Boolean(loadError)}
-            className="studio-btn inline-flex items-center gap-2 rounded-xl bg-accent-amber px-5 py-2.5 text-sm font-semibold text-ink-on-accent hover:bg-accent-amber-hover disabled:opacity-45"
-          >
-            {isExporting ? (
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <Download className="h-4 w-4" aria-hidden="true" />
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+            <span>
+              MP3 dosyaları <span translate="no">Google Classroom</span> ve{" "}
+              <span translate="no">WhatsApp</span> paylaşımı için küçük boyutlu (<span translate="no">128 kbps</span>) kaydedilir.
+            </span>
+
+            {exportNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex flex-wrap items-center gap-2 text-xs font-medium text-studio-emerald"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  {exportNotice}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenFolder()}
+                  className="studio-btn inline-flex items-center gap-1 rounded border border-studio-emerald-border bg-studio-emerald-soft px-2 py-0.5 text-[11px] font-semibold text-studio-emerald hover:bg-surface-raised"
+                >
+                  <FolderOpen className="h-3 w-3" aria-hidden="true" />
+                  Klasörü Aç
+                </button>
+              </div>
             )}
-            {isExporting ? "Dışa Aktarılıyor..." : "Miksi Yeniden Dışa Aktar"}
-          </button>
+          </div>
         </div>
       </section>
 
@@ -693,8 +835,10 @@ export function MixStudio({
           <h2 id="archive-source-text-heading" className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
             Oturum Kaynak Metni
           </h2>
-          <div className="studio-scrollbar max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg border border-line-subtle bg-surface-input p-4 font-serif text-[15px] leading-relaxed text-ink-secondary">
-            {session.sourceText}
+          <div className="studio-scrollbar max-h-56 overflow-y-auto rounded-lg border border-line-subtle bg-surface-input p-4">
+            <p className="mx-auto max-w-[65ch] whitespace-pre-wrap font-serif text-[15px] leading-relaxed text-ink-secondary">
+              {session.sourceText}
+            </p>
           </div>
         </section>
       )}
