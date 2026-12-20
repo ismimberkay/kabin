@@ -1,0 +1,145 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceDocument {
+    pub title: String,
+    pub text: String,
+    pub paragraphs: Vec<String>,
+    pub word_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextChunkMeta {
+    pub index: usize,
+    pub text: String,
+    pub start_char: usize,
+    pub end_char: usize,
+    pub weight: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsRequest {
+    pub text: String,
+    pub language: String,
+    pub speed: String,
+    pub tone: String,
+    pub engine: String,
+    pub model: Option<String>,
+    pub voice: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsResult {
+    pub cache_key: String,
+    pub audio_path: String,
+    pub mime_type: String,
+    pub from_cache: bool,
+    pub engine_used: String,
+    pub fallback_notice: Option<String>,
+    pub chunks: Vec<TextChunkMeta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheStats {
+    pub entry_count: usize,
+    pub total_bytes: u64,
+    pub cache_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveSessionPayload {
+    pub source_title: String,
+    pub source_text: String,
+    pub language: String,
+    pub speed: String,
+    pub tone: String,
+    pub engine_used: String,
+    pub tts_audio_path: String,
+    pub clean_wav_base64: String,
+    pub mix_wav_base64: String,
+    pub original_gain: f32,
+    pub translation_gain: f32,
+    pub sync_offset_ms: i32,
+    pub normalize: bool,
+    pub stereo_split: bool,
+    pub duration_sec: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateMixPayload {
+    pub session_id: String,
+    pub mix_wav_base64: String,
+    pub original_gain: f32,
+    pub translation_gain: f32,
+    pub sync_offset_ms: i32,
+    pub normalize: bool,
+    pub stereo_split: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMetadata {
+    pub id: String,
+    pub folder_name: String,
+    pub folder_path: String,
+    pub source_title: String,
+    pub attempt_number: u32,
+    pub created_at: String,
+    pub language: String,
+    pub speed: String,
+    pub tone: String,
+    pub engine_used: String,
+    pub source_text: String,
+    pub original_audio_path: String,
+    pub clean_audio_path: String,
+    pub mix_audio_path: String,
+    pub original_gain: f32,
+    pub translation_gain: f32,
+    pub sync_offset_ms: i32,
+    pub normalize: bool,
+    pub stereo_split: bool,
+    pub duration_sec: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub gemini_api_key: String,
+    pub default_gemini_model: String,
+    pub default_gemini_voice: String,
+    pub default_edge_voice_en: String,
+    pub default_edge_voice_tr: String,
+    pub preferred_mic_id: String,
+    pub default_original_gain: f32,
+    pub default_translation_gain: f32,
+    pub echo_cancellation: bool,
+    pub auto_gain_control: bool,
+    pub noise_suppression: bool,
+    pub output_dir: Option<String>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            gemini_api_key: String::new(),
+            default_gemini_model: "gemini-3.8-flash-lite-tts".to_string(),
+            default_gemini_voice: "Kore".to_string(),
+            default_edge_voice_en: "en-US-AndrewMultilingualNeural".to_string(),
+            default_edge_voice_tr: "tr-TR-AhmetNeural".to_string(),
+            preferred_mic_id: String::new(),
+            default_original_gain: 0.30,
+            default_translation_gain: 0.80,
+            echo_cancellation: false,
+            auto_gain_control: false,
+            noise_suppression: false,
+            output_dir: None,
+        }
+    }
+}
