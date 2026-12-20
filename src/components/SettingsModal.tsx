@@ -42,28 +42,28 @@ const GEMINI_MODELS = [
 ] as const;
 
 const GEMINI_VOICES = [
-  "Kore",
-  "Puck",
-  "Charon",
-  "Fenrir",
-  "Aoede",
-  "Zephyr",
-  "Orus",
-  "Leda",
+  { id: "Kore", label: "Kore (Kadın — Dengeli)" },
+  { id: "Aoede", label: "Aoede (Kadın — Akıcı)" },
+  { id: "Zephyr", label: "Zephyr (Kadın — Parlak)" },
+  { id: "Leda", label: "Leda (Kadın — Genç)" },
+  { id: "Puck", label: "Puck (Erkek — Dinamik)" },
+  { id: "Charon", label: "Charon (Erkek — Bilgilendirici)" },
+  { id: "Fenrir", label: "Fenrir (Erkek — Güçlü)" },
+  { id: "Orus", label: "Orus (Erkek — Otoriter)" },
 ] as const;
 
 const EDGE_EN_VOICES = [
-  { id: "en-US-AndrewMultilingualNeural", label: "Andrew (ABD · Çok Dilli)" },
-  { id: "en-US-AvaMultilingualNeural", label: "Ava (ABD · Çok Dilli)" },
-  { id: "en-US-BrianMultilingualNeural", label: "Brian (ABD · Çok Dilli)" },
-  { id: "en-US-EmmaMultilingualNeural", label: "Emma (ABD · Çok Dilli)" },
-  { id: "en-US-GuyNeural", label: "Guy (ABD · Haber Tonu)" },
-  { id: "en-US-JennyNeural", label: "Jenny (ABD · Doğal)" },
+  { id: "en-US-AndrewMultilingualNeural", label: "Andrew (Erkek · ABD · Çok Dilli)" },
+  { id: "en-US-AvaMultilingualNeural", label: "Ava (Kadın · ABD · Çok Dilli)" },
+  { id: "en-US-BrianMultilingualNeural", label: "Brian (Erkek · ABD · Çok Dilli)" },
+  { id: "en-US-EmmaMultilingualNeural", label: "Emma (Kadın · ABD · Çok Dilli)" },
+  { id: "en-US-GuyNeural", label: "Guy (Erkek · ABD · Haber Tonu)" },
+  { id: "en-US-JennyNeural", label: "Jenny (Kadın · ABD · Doğal)" },
 ] as const;
 
 const EDGE_TR_VOICES = [
-  { id: "tr-TR-AhmetNeural", label: "Ahmet (Türkçe · Erkek)" },
-  { id: "tr-TR-EmelNeural", label: "Emel (Türkçe · Kadın)" },
+  { id: "tr-TR-AhmetNeural", label: "Ahmet (Erkek · Türkçe)" },
+  { id: "tr-TR-EmelNeural", label: "Emel (Kadın · Türkçe)" },
 ] as const;
 
 function formatBytes(bytes: number): string {
@@ -482,8 +482,8 @@ export function SettingsModal({
                     className="studio-input w-full px-3 py-2 text-sm text-ink-primary"
                   >
                     {GEMINI_VOICES.map((voice) => (
-                      <option key={voice} value={voice}>
-                        {voice}
+                      <option key={voice.id} value={voice.id}>
+                        {voice.label}
                       </option>
                     ))}
                   </select>

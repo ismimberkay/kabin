@@ -126,6 +126,10 @@ pub struct SessionMetadata {
     pub duration_sec: f64,
 }
 
+fn default_hide_text() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -143,6 +147,8 @@ pub struct AppSettings {
     pub output_dir: Option<String>,
     #[serde(default)]
     pub onboarding_completed: bool,
+    #[serde(default = "default_hide_text")]
+    pub hide_text_during_practice: bool,
 }
 
 impl Default for AppSettings {
@@ -161,6 +167,7 @@ impl Default for AppSettings {
             noise_suppression: false,
             output_dir: None,
             onboarding_completed: false,
+            hide_text_during_practice: true,
         }
     }
 }
@@ -208,4 +215,11 @@ pub struct PolishTextResult {
     pub text: String,
     pub mode: String,
     pub notice: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerateTitleRequest {
+    pub text: String,
+    pub language: String,
 }

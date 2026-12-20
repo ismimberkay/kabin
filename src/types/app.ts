@@ -220,6 +220,7 @@ export interface AppSettings {
   echoCancellation: boolean;
   autoGainControl: boolean;
   noiseSuppression: boolean;
+  hideTextDuringPractice: boolean;
   outputDir: string | null;
   onboardingCompleted: boolean;
 }
@@ -236,6 +237,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   echoCancellation: false,
   autoGainControl: false,
   noiseSuppression: false,
+  hideTextDuringPractice: true,
   outputDir: null,
   onboardingCompleted: false,
 };

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Check, Disc3, Sparkles, Volume2 } from "lucide-react";
 
 export interface WelcomeOnboardingModalProps {
@@ -6,6 +6,8 @@ export interface WelcomeOnboardingModalProps {
   onChooseGeminiSetup: () => void;
   onContinueWithEdge: () => void;
 }
+
+type OnboardingChoice = "gemini" | "edge";
 
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -15,8 +17,11 @@ export function WelcomeOnboardingModal({
   onChooseGeminiSetup,
   onContinueWithEdge,
 }: WelcomeOnboardingModalProps) {
+  const [selectedChoice, setSelectedChoice] = useState<OnboardingChoice>("gemini");
+
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  const primaryButtonRef = useRef<HTMLButtonElement | null>(null);
+  const geminiCardRef = useRef<HTMLButtonElement | null>(null);
+  const edgeCardRef = useRef<HTMLButtonElement | null>(null);
   const onContinueWithEdgeRef = useRef(onContinueWithEdge);
   onContinueWithEdgeRef.current = onContinueWithEdge;
 
@@ -25,9 +30,10 @@ export function WelcomeOnboardingModal({
       return;
     }
 
+    setSelectedChoice("gemini");
     const previouslyFocused = document.activeElement as HTMLElement | null;
     const rafId = window.requestAnimationFrame(() => {
-      primaryButtonRef.current?.focus();
+      geminiCardRef.current?.focus();
     });
 
     return () => {
@@ -79,6 +85,32 @@ export function WelcomeOnboardingModal({
     return null;
   }
 
+  const handleRadioKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (
+      event.key === "ArrowRight" ||
+      event.key === "ArrowDown" ||
+      event.key === "ArrowLeft" ||
+      event.key === "ArrowUp"
+    ) {
+      event.preventDefault();
+      const next: OnboardingChoice = selectedChoice === "gemini" ? "edge" : "gemini";
+      setSelectedChoice(next);
+      if (next === "gemini") {
+        geminiCardRef.current?.focus();
+      } else {
+        edgeCardRef.current?.focus();
+      }
+    }
+  };
+
+  const handleConfirm = () => {
+    if (selectedChoice === "gemini") {
+      onChooseGeminiSetup();
+    } else {
+      onContinueWithEdge();
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -110,24 +142,49 @@ export function WelcomeOnboardingModal({
 
         <div className="studio-scrollbar overscroll-contain flex-1 space-y-4 overflow-y-auto px-5 py-4">
           <p className="text-sm leading-relaxed text-ink-secondary">
-            Kabin, yüklediğin metni gerçek bir konuşmacı gibi seslendirir ve sen çevirirken sesini kaydedip simülasyon miksi hazırlar. Ücretsiz bir{" "}
-            <span translate="no" className="font-medium text-ink-primary">
-              Gemini
-            </span>{" "}
-            anahtarı eklediğinde konuşma kalitesi belirgin biçimde doğal ve akıcı olur.
+            Kabin, yüklediğin metni gerçek bir konuşmacı gibi seslendirir ve sen çevirirken sesini kaydedip simülasyon miksi hazırlar. Aşağıdan kullanmak istediğin ses motorunu seçip onayla.
           </p>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-2.5 rounded-xl border border-accent-amber-border bg-accent-amber-soft p-3.5">
-              <div className="flex items-center justify-between gap-2">
+          <div
+            role="radiogroup"
+            aria-label="Seslendirme motoru seçimi"
+            className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+          >
+            <button
+              ref={geminiCardRef}
+              type="button"
+              role="radio"
+              aria-checked={selectedChoice === "gemini"}
+              onClick={() => setSelectedChoice("gemini")}
+              onKeyDown={handleRadioKeyDown}
+              className={`studio-btn flex flex-col gap-2.5 rounded-xl border p-3.5 text-left ${
+                selectedChoice === "gemini"
+                  ? "border-accent-amber bg-accent-amber-soft"
+                  : "border-line-subtle bg-surface-input hover:border-line-default hover:bg-surface-raised"
+              }`}
+            >
+              <div className="flex w-full items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
                   <Sparkles className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
                   <span translate="no">Gemini TTS</span>
                 </span>
-                <span className="rounded bg-surface-card px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-amber">
-                  ÖNERİLEN
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="rounded bg-surface-card px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-amber">
+                    ÖNERİLEN
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={`flex h-4 w-4 items-center justify-center rounded-full border ${
+                      selectedChoice === "gemini"
+                        ? "border-accent-amber bg-accent-amber text-ink-on-accent"
+                        : "border-line-strong bg-surface-card"
+                    }`}
+                  >
+                    {selectedChoice === "gemini" && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                  </span>
+                </div>
               </div>
+
               <ul className="space-y-1.5 text-xs leading-relaxed text-ink-secondary">
                 <li className="flex items-start gap-1.5">
                   <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
@@ -142,18 +199,43 @@ export function WelcomeOnboardingModal({
                   <span>Google hesabınla 1 dakikada ücretsiz alınır, kart gerekmez</span>
                 </li>
               </ul>
-            </div>
+            </button>
 
-            <div className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-input p-3.5">
-              <div className="flex items-center justify-between gap-2">
+            <button
+              ref={edgeCardRef}
+              type="button"
+              role="radio"
+              aria-checked={selectedChoice === "edge"}
+              onClick={() => setSelectedChoice("edge")}
+              onKeyDown={handleRadioKeyDown}
+              className={`studio-btn flex flex-col gap-2.5 rounded-xl border p-3.5 text-left ${
+                selectedChoice === "edge"
+                  ? "border-accent-amber bg-accent-amber-soft"
+                  : "border-line-subtle bg-surface-input hover:border-line-default hover:bg-surface-raised"
+              }`}
+            >
+              <div className="flex w-full items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
                   <Volume2 className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
                   <span translate="no">Edge TTS</span>
                 </span>
-                <span className="rounded bg-surface-raised px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-secondary">
-                  ANAHTARSIZ
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="rounded bg-surface-raised px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-secondary">
+                    ANAHTARSIZ
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={`flex h-4 w-4 items-center justify-center rounded-full border ${
+                      selectedChoice === "edge"
+                        ? "border-accent-amber bg-accent-amber text-ink-on-accent"
+                        : "border-line-strong bg-surface-card"
+                    }`}
+                  >
+                    {selectedChoice === "edge" && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                  </span>
+                </div>
               </div>
+
               <ul className="space-y-1.5 text-xs leading-relaxed text-ink-secondary">
                 <li className="flex items-start gap-1.5">
                   <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-emerald" aria-hidden="true" />
@@ -168,28 +250,23 @@ export function WelcomeOnboardingModal({
                   <span>İstediğin zaman Ayarlar&apos;dan Gemini&apos;ye geçebilirsin</span>
                 </li>
               </ul>
-            </div>
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-col-reverse gap-2 border-t border-line-subtle px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <button
-            type="button"
-            onClick={onContinueWithEdge}
-            className="studio-btn inline-flex items-center justify-center gap-2 rounded-lg border border-line-default bg-surface-input px-3.5 py-2.5 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
-          >
-            <span>Şimdilik Ücretsiz Sesle Devam Et (Edge)</span>
-            <kbd className="studio-kbd">Esc</kbd>
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle px-5 py-4">
+          <span className="text-[11px] text-ink-muted">
+            {selectedChoice === "gemini"
+              ? "Seçili: Gemini TTS (1 dk kurulum rehberi açılır)"
+              : "Seçili: Edge TTS (hemen stüdyoya geçilir)"}
+          </span>
 
           <button
-            ref={primaryButtonRef}
             type="button"
-            onClick={onChooseGeminiSetup}
+            onClick={handleConfirm}
             className="studio-btn inline-flex items-center justify-center gap-2 rounded-lg bg-accent-amber px-4 py-2.5 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
           >
-            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>1 Dakikada Ücretsiz Gemini Anahtarı Ekle</span>
+            <span>Onayla ve Devam Et</span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>

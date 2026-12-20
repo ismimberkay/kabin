@@ -28,6 +28,8 @@ import type { MixSettings, SessionMetadata } from "../types/app";
 
 export interface MixStudioProps {
   session: SessionMetadata;
+  defaultOriginalGain?: number;
+  defaultTranslationGain?: number;
   isModalOpen?: boolean;
   onSessionUpdated: (updated: SessionMetadata) => void;
   onRetryWithSameText: (session: SessionMetadata) => void;
@@ -56,6 +58,8 @@ function formatDateTr(isoString: string): string {
 
 export function MixStudio({
   session,
+  defaultOriginalGain = 0.3,
+  defaultTranslationGain = 0.8,
   isModalOpen = false,
   onSessionUpdated,
   onRetryWithSameText,
@@ -376,7 +380,23 @@ export function MixStudio({
     mixSettings.syncOffsetMs !== session.syncOffsetMs ||
     mixSettings.normalize !== session.normalize ||
     mixSettings.stereoSplit !== session.stereoSplit;
+  const isAtDefaultMix =
+    Math.round(mixSettings.originalGain * 100) === Math.round(defaultOriginalGain * 100) &&
+    Math.round(mixSettings.translationGain * 100) === Math.round(defaultTranslationGain * 100) &&
+    mixSettings.syncOffsetMs === 0 &&
+    mixSettings.normalize === true &&
+    mixSettings.stereoSplit === false;
   const isBusyExport = isExportingWav || exportingMp3Target !== null;
+
+  const handleResetToDefaults = () => {
+    updateMixField({
+      originalGain: defaultOriginalGain,
+      translationGain: defaultTranslationGain,
+      syncOffsetMs: 0,
+      normalize: true,
+      stereoSplit: false,
+    });
+  };
 
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
@@ -725,11 +745,22 @@ export function MixStudio({
             </div>
           </div>
 
-          {hasUnsavedMix && (
-            <span className="rounded-md border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-[11px] font-medium text-accent-amber">
-              Kaydedilmemiş miks değişikliği
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {hasUnsavedMix && (
+              <span className="rounded-md border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-[11px] font-medium text-accent-amber">
+                Kaydedilmemiş miks değişikliği
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={handleResetToDefaults}
+              disabled={isAtDefaultMix || isLoadingAudio || Boolean(loadError)}
+              className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-raised px-3 py-1.5 text-xs font-medium text-ink-secondary hover:border-line-strong hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              Varsayılana Sıfırla
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">

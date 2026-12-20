@@ -103,9 +103,26 @@ mod tests {
         fs::write(config_dir.join("settings.json"), legacy_json).unwrap();
         let loaded = load_settings(&config_dir);
         assert!(!loaded.onboarding_completed);
+        assert!(loaded.hide_text_during_practice);
         assert_eq!(loaded.gemini_api_key, "legacy-key-456");
         assert_eq!(loaded.preferred_mic_id, "mic-legacy");
         assert!(loaded.noise_suppression);
         assert_eq!(loaded.output_dir.as_deref(), Some("D:/OldKabin"));
+    }
+
+    #[test]
+    fn hide_text_during_practice_defaults_true_and_persists_false() {
+        let dir = tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+
+        let defaults = load_settings(&config_dir);
+        assert!(defaults.hide_text_during_practice);
+
+        let mut custom = defaults;
+        custom.hide_text_during_practice = false;
+        save_settings(&config_dir, &custom).unwrap();
+
+        let reloaded = load_settings(&config_dir);
+        assert!(!reloaded.hide_text_during_practice);
     }
 }

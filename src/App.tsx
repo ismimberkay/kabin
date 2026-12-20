@@ -16,6 +16,7 @@ import { SpeechControls } from "./components/SpeechControls";
 import { WelcomeOnboardingModal } from "./components/WelcomeOnboardingModal";
 import {
   clearTtsCache,
+  generateSpeechTitle,
   getCacheStats,
   getDailyUsage,
   getSettings,
@@ -195,6 +196,8 @@ export function App() {
   const micMonitorRef = useRef<MicMonitor | null>(null);
   const loopbackRef = useRef<boolean>(false);
   const filePickerTriggerRef = useRef<(() => void) | null>(null);
+  const sourceTitleRef = useRef<string>(sourceTitle);
+  sourceTitleRef.current = sourceTitle;
 
   const refreshDailyUsage = useCallback(async () => {
     if (!isTauriRuntime()) {
@@ -260,6 +263,7 @@ export function App() {
         setEchoCancellation(normalizedSettings.echoCancellation);
         setAutoGainControl(normalizedSettings.autoGainControl);
         setNoiseSuppression(normalizedSettings.noiseSuppression);
+        setHideTextDuringPractice(normalizedSettings.hideTextDuringPractice);
         if (normalizedSettings.defaultGeminiModel === "gemini-3.8-flash-tts") {
           setEngine("gemini-flash");
         } else if (
@@ -510,6 +514,26 @@ export function App() {
             : settings.defaultEdgeVoiceEn
           : settings.defaultGeminiVoice;
 
+      const shouldAutoTitle =
+        sourceTitleRef.current.trim().length === 0 &&
+        settings.geminiApiKey.trim().length > 0 &&
+        isTauriRuntime();
+
+      if (shouldAutoTitle) {
+        void generateSpeechTitle(sourceText.trim(), language)
+          .then((generated) => {
+            if (
+              generated &&
+              generated.trim().length > 0 &&
+              sourceTitleRef.current.trim().length === 0
+            ) {
+              setSourceTitle(generated.trim());
+            }
+            void refreshDailyUsage();
+          })
+          .catch(() => null);
+      }
+
       const result = await prepareTts({
         text: sourceText.trim(),
         language,
@@ -558,6 +582,7 @@ export function App() {
     settings.defaultEdgeVoiceTr,
     settings.defaultGeminiModel,
     settings.defaultGeminiVoice,
+    settings.geminiApiKey,
     sourceText,
     speed,
     tonePresetId,
@@ -731,7 +756,18 @@ export function App() {
   };
 
   const persistAudioPref = useCallback(
-    (patch: Partial<Pick<AppSettings, "preferredMicId" | "echoCancellation" | "autoGainControl" | "noiseSuppression">>) => {
+    (
+      patch: Partial<
+        Pick<
+          AppSettings,
+          | "preferredMicId"
+          | "echoCancellation"
+          | "autoGainControl"
+          | "noiseSuppression"
+          | "hideTextDuringPractice"
+        >
+      >,
+    ) => {
       setSettings((prev) => {
         const next = { ...prev, ...patch };
         void saveSettings(next).catch(() => undefined);
@@ -937,7 +973,10 @@ export function App() {
                     setIsSettingsOpen(true);
                   }}
                   hideTextDuringPractice={hideTextDuringPractice}
-                  onHideTextChange={setHideTextDuringPractice}
+                  onHideTextChange={(val) => {
+                    setHideTextDuringPractice(val);
+                    persistAudioPref({ hideTextDuringPractice: val });
+                  }}
                   devices={devices}
                   selectedMicId={selectedMicId}
                   onSelectMic={(micId) => {
@@ -1002,6 +1041,8 @@ export function App() {
               {selectedSession ? (
                 <MixStudio
                   session={selectedSession}
+                  defaultOriginalGain={settings.defaultOriginalGain}
+                  defaultTranslationGain={settings.defaultTranslationGain}
                   isModalOpen={anyModalOpen}
                   onSessionUpdated={handleSessionUpdated}
                   onRetryWithSameText={handleRetryWithSameText}

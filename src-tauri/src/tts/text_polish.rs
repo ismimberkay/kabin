@@ -3,11 +3,17 @@ use serde::Deserialize;
 use serde_json::json;
 use std::time::Duration;
 
-const POLISH_PRIMARY_MODEL: &str = "gemini-2.5-flash-lite";
-const POLISH_FALLBACK_MODEL: &str = "gemini-2.5-flash";
+const POLISH_TEXT_MODELS: &[&str] = &[
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-2.5-flash",
+];
 const MEGA_PARAGRAPH_THRESHOLD_CHARS: usize = 650;
 const SPLIT_TARGET_CHARS: usize = 420;
 const SPLIT_MIN_CHARS: usize = 200;
+const TITLE_INPUT_MAX_CHARS: usize = 2500;
+const TITLE_MAX_CHARS: usize = 60;
 
 #[derive(Deserialize)]
 struct GeminiTextResponse {
@@ -27,6 +33,31 @@ struct GeminiTextContent {
 #[derive(Deserialize)]
 struct GeminiTextPart {
     text: Option<String>,
+    #[serde(default)]
+    thought: bool,
+}
+
+#[derive(Deserialize)]
+struct GeminiErrorEnvelope {
+    error: Option<GeminiErrorBody>,
+}
+
+#[derive(Deserialize)]
+struct GeminiErrorBody {
+    message: Option<String>,
+    status: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GeminiModelListResponse {
+    models: Option<Vec<GeminiModelEntry>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GeminiModelEntry {
+    name: Option<String>,
+    supported_generation_methods: Option<Vec<String>>,
 }
 
 fn normalize_inline_chars(input: &str) -> String {
@@ -424,6 +455,9 @@ fn extract_polished_text(body_text: &str) -> Result<String, String> {
 
     let mut combined = String::new();
     for part in parts {
+        if part.thought {
+            continue;
+        }
         if let Some(text) = part.text {
             combined.push_str(&text);
         }
@@ -437,13 +471,135 @@ fn extract_polished_text(body_text: &str) -> Result<String, String> {
     Ok(cleaned)
 }
 
-async fn request_gemini_polish_for_model(
+fn summarize_gemini_error(status: StatusCode, body_text: &str) -> String {
+    let (message, api_status) = serde_json::from_str::<GeminiErrorEnvelope>(body_text)
+        .ok()
+        .and_then(|env| env.error)
+        .map(|err| {
+            (
+                err.message.unwrap_or_default(),
+                err.status.unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default();
+
+    if status == StatusCode::TOO_MANY_REQUESTS || api_status == "RESOURCE_EXHAUSTED" {
+        return "429 kota sınırı".to_string();
+    }
+    if status == StatusCode::UNAUTHORIZED
+        || status == StatusCode::FORBIDDEN
+        || message.contains("API_KEY_INVALID")
+        || message.contains("API key not valid")
+    {
+        return format!("{} geçersiz veya yetkisiz API anahtarı", status.as_u16());
+    }
+    if status == StatusCode::NOT_FOUND {
+        return "404 model bulunamadı".to_string();
+    }
+
+    let compact_msg: String = message
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(90)
+        .collect();
+
+    if compact_msg.is_empty() {
+        format!("HTTP {}", status.as_u16())
+    } else {
+        format!("HTTP {} — {compact_msg}", status.as_u16())
+    }
+}
+
+fn is_auth_failure(status: StatusCode, body_text: &str) -> bool {
+    status == StatusCode::UNAUTHORIZED
+        || status == StatusCode::FORBIDDEN
+        || body_text.contains("API_KEY_INVALID")
+        || body_text.contains("API key not valid")
+}
+
+fn select_discovered_flash_text_models(body_text: &str, already_tried: &[&str]) -> Vec<String> {
+    let Ok(parsed) = serde_json::from_str::<GeminiModelListResponse>(body_text) else {
+        return Vec::new();
+    };
+    let Some(models) = parsed.models else {
+        return Vec::new();
+    };
+
+    let mut flash_lite = Vec::new();
+    let mut flash = Vec::new();
+
+    for entry in models {
+        let Some(raw_name) = entry.name else {
+            continue;
+        };
+        let methods = entry.supported_generation_methods.unwrap_or_default();
+        if !methods.iter().any(|m| m == "generateContent") {
+            continue;
+        }
+        let id = raw_name.strip_prefix("models/").unwrap_or(&raw_name).trim();
+        let lower = id.to_ascii_lowercase();
+        if !lower.starts_with("gemini-") || !lower.contains("flash") {
+            continue;
+        }
+        let is_excluded = lower.contains("-tts")
+            || lower.contains("-image")
+            || lower.contains("-embedding")
+            || lower.contains("-audio")
+            || lower.contains("-aqa")
+            || lower.contains("-robotics")
+            || lower.contains("-computer-use")
+            || lower.contains("-live");
+        if is_excluded || already_tried.iter().any(|tried| tried.eq_ignore_ascii_case(id)) {
+            continue;
+        }
+        if lower.contains("flash-lite") {
+            flash_lite.push(id.to_string());
+        } else {
+            flash.push(id.to_string());
+        }
+    }
+
+    flash_lite.sort_by(|a, b| b.cmp(a));
+    flash.sort_by(|a, b| b.cmp(a));
+    flash_lite.extend(flash);
+    flash_lite.truncate(2);
+    flash_lite
+}
+
+async fn discover_flash_text_models(
+    client: &reqwest::Client,
+    api_key: &str,
+    already_tried: &[&str],
+) -> Vec<String> {
+    let Ok(response) = client
+        .get("https://generativelanguage.googleapis.com/v1beta/models")
+        .header("x-goog-api-key", api_key)
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+
+    if !response.status().is_success() {
+        return Vec::new();
+    }
+
+    let Ok(body_text) = response.text().await else {
+        return Vec::new();
+    };
+
+    select_discovered_flash_text_models(&body_text, already_tried)
+}
+
+async fn request_gemini_text_for_model(
     client: &reqwest::Client,
     api_key: &str,
     model: &str,
     system_instruction: &str,
-    raw: &str,
-) -> Result<String, (StatusCode, String)> {
+    user_text: &str,
+) -> Result<String, (StatusCode, String, bool)> {
     let endpoint = format!(
         "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     );
@@ -458,13 +614,10 @@ async fn request_gemini_polish_for_model(
             {
                 "role": "user",
                 "parts": [
-                    { "text": raw }
+                    { "text": user_text }
                 ]
             }
-        ],
-        "generationConfig": {
-            "temperature": 0.3
-        }
+        ]
     });
 
     let response = client
@@ -473,19 +626,77 @@ async fn request_gemini_polish_for_model(
         .json(&payload)
         .send()
         .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, format!("Ağ hatası: {e}")))?;
+        .map_err(|_| (StatusCode::BAD_GATEWAY, "bağlantı hatası".to_string(), false))?;
 
     let status = response.status();
     let body_text = response
         .text()
         .await
-        .map_err(|e| (status, format!("Yanıt okunamadı: {e}")))?;
+        .map_err(|_| (status, "yanıt okunamadı".to_string(), false))?;
 
     if !status.is_success() {
-        return Err((status, format!("HTTP {} ({body_text})", status.as_u16())));
+        let auth_err = is_auth_failure(status, &body_text);
+        let summary = summarize_gemini_error(status, &body_text);
+        return Err((status, summary, auth_err));
     }
 
-    extract_polished_text(&body_text).map_err(|msg| (status, msg))
+    extract_polished_text(&body_text).map_err(|msg| (status, msg, false))
+}
+
+async fn run_gemini_text_request(
+    api_key: &str,
+    system_instruction: &str,
+    user_text: &str,
+) -> Result<String, String> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Err("API anahtarı eksik".to_string());
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|_| "HTTP istemcisi hatası".to_string())?;
+
+    let mut last_error = "bilinmeyen hata".to_string();
+
+    for model in POLISH_TEXT_MODELS {
+        match request_gemini_text_for_model(&client, key, model, system_instruction, user_text)
+            .await
+        {
+            Ok(text) => return Ok(text),
+            Err((_, summary, true)) => return Err(summary),
+            Err((status, summary, false)) => {
+                last_error = summary;
+                let should_try_next = matches!(
+                    status,
+                    StatusCode::BAD_REQUEST
+                        | StatusCode::NOT_FOUND
+                        | StatusCode::TOO_MANY_REQUESTS
+                        | StatusCode::SERVICE_UNAVAILABLE
+                        | StatusCode::INTERNAL_SERVER_ERROR
+                );
+                if !should_try_next {
+                    return Err(last_error);
+                }
+            }
+        }
+    }
+
+    let discovered = discover_flash_text_models(&client, key, POLISH_TEXT_MODELS).await;
+    for model in discovered {
+        match request_gemini_text_for_model(&client, key, &model, system_instruction, user_text)
+            .await
+        {
+            Ok(text) => return Ok(text),
+            Err((_, summary, true)) => return Err(summary),
+            Err((_, summary, false)) => {
+                last_error = summary;
+            }
+        }
+    }
+
+    Err(last_error)
 }
 
 pub async fn polish_speech_gemini(
@@ -494,48 +705,92 @@ pub async fn polish_speech_gemini(
     language: &str,
     tone: &str,
 ) -> Result<String, String> {
-    let key = api_key.trim();
-    if key.is_empty() {
-        return Err("Gemini API anahtarı yapılandırılmamış.".to_string());
-    }
-
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("Düzenlenecek metin boş olamaz.".to_string());
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|e| format!("HTTP istemcisi oluşturulamadı: {e}"))?;
-
     let system_instruction = build_polish_system_instruction(language, tone);
+    run_gemini_text_request(api_key, &system_instruction, trimmed).await
+}
 
-    match request_gemini_polish_for_model(
-        &client,
-        key,
-        POLISH_PRIMARY_MODEL,
-        &system_instruction,
-        trimmed,
+pub fn build_title_system_instruction(language: &str) -> String {
+    let language_rule = match language.trim().to_ascii_lowercase().as_str() {
+        "tr-en" => "Write the title in natural Turkish.",
+        _ => "Write the title in concise English matching the speech.",
+    };
+
+    format!(
+        "Generate a crisp 3 to 6 word title summarizing the provided speech.\n\
+         {language_rule}\n\
+         Return ONLY the title text: maximum 60 characters, no quotes, no markdown, no numbering, and no trailing period."
     )
-    .await
-    {
-        Ok(text) => Ok(text),
-        Err((status, primary_err))
-            if status == StatusCode::NOT_FOUND || status == StatusCode::TOO_MANY_REQUESTS =>
-        {
-            request_gemini_polish_for_model(
-                &client,
-                key,
-                POLISH_FALLBACK_MODEL,
-                &system_instruction,
-                trimmed,
-            )
-            .await
-            .map_err(|(_, fallback_err)| format!("{primary_err}; yedek model hatası: {fallback_err}"))
-        }
-        Err((_, err)) => Err(err),
+}
+
+pub fn sanitize_generated_title(raw: &str) -> Option<String> {
+    let first_line = raw
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?
+        .to_string();
+
+    let stripped = first_line
+        .trim_start_matches(|c: char| matches!(c, '#' | '-' | '*' | '>' | '•'))
+        .trim()
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | '*' | '“' | '”' | '‘' | '’' | '«' | '»'))
+        .trim_end_matches(|c: char| matches!(c, '.' | ':' | ';' | '!' | '?'))
+        .trim();
+
+    let collapsed = collapse_spaces(stripped);
+    if collapsed.is_empty() {
+        return None;
     }
+
+    if collapsed.chars().count() <= TITLE_MAX_CHARS {
+        return Some(collapsed);
+    }
+
+    let mut truncated = String::new();
+    for word in collapsed.split_whitespace() {
+        let candidate_len = if truncated.is_empty() {
+            word.chars().count()
+        } else {
+            truncated.chars().count() + 1 + word.chars().count()
+        };
+        if candidate_len > TITLE_MAX_CHARS {
+            break;
+        }
+        if !truncated.is_empty() {
+            truncated.push(' ');
+        }
+        truncated.push_str(word);
+    }
+
+    if truncated.is_empty() {
+        Some(collapsed.chars().take(TITLE_MAX_CHARS).collect())
+    } else {
+        Some(truncated)
+    }
+}
+
+pub async fn generate_speech_title_gemini(
+    api_key: &str,
+    raw: &str,
+    language: &str,
+) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Başlık üretilecek metin boş.".to_string());
+    }
+
+    let snippet: String = trimmed.chars().take(TITLE_INPUT_MAX_CHARS).collect();
+    let system_instruction = build_title_system_instruction(language);
+    let raw_title = run_gemini_text_request(api_key, &system_instruction, &snippet).await?;
+
+    sanitize_generated_title(&raw_title)
+        .ok_or_else(|| "Geçerli bir başlık üretilemedi.".to_string())
 }
 
 #[cfg(test)]
@@ -627,5 +882,103 @@ Sayfa 3
         let en = build_polish_system_instruction("en-tr", "diplomatic");
         assert!(en.contains("American English"));
         assert!(en.contains("European Parliament"));
+    }
+
+    #[test]
+    fn filters_thought_parts_when_extracting_text() {
+        let body = json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        { "text": "Let me think about paragraph breaks first.", "thought": true },
+                        { "text": "Honorable delegates, " },
+                        { "text": "we convene at a decisive moment." }
+                    ]
+                }
+            }]
+        })
+        .to_string();
+
+        let extracted = extract_polished_text(&body).unwrap();
+        assert_eq!(
+            extracted,
+            "Honorable delegates, we convene at a decisive moment."
+        );
+        assert!(!extracted.contains("Let me think"));
+    }
+
+    #[test]
+    fn sanitizes_generated_titles_and_enforces_max_length() {
+        assert_eq!(
+            sanitize_generated_title("  # \"Avrupa Parlamentosu İklim Zirvesi.\" \nExtra line"),
+            Some("Avrupa Parlamentosu İklim Zirvesi".to_string())
+        );
+
+        let long = "International Conference on Sustainable Maritime Logistics and Cross-Border Trade Modernization";
+        let sanitized = sanitize_generated_title(long).unwrap();
+        assert!(sanitized.chars().count() <= TITLE_MAX_CHARS);
+        assert!(!sanitized.ends_with('.'));
+    }
+
+    #[test]
+    fn selects_discovered_flash_text_models_excluding_tts_and_embeddings() {
+        let body = json!({
+            "models": [
+                {
+                    "name": "models/gemini-3.8-flash-lite-tts",
+                    "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                    "name": "models/gemini-3.5-flash-lite",
+                    "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                    "name": "models/gemini-3.9-flash-lite",
+                    "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                    "name": "models/gemini-3.9-flash",
+                    "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                    "name": "models/gemini-3.9-flash-image",
+                    "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                    "name": "models/text-embedding-004",
+                    "supportedGenerationMethods": ["embedContent"]
+                }
+            ]
+        })
+        .to_string();
+
+        let picked = select_discovered_flash_text_models(&body, POLISH_TEXT_MODELS);
+        assert_eq!(
+            picked,
+            vec!["gemini-3.9-flash-lite".to_string(), "gemini-3.9-flash".to_string()]
+        );
+    }
+
+    #[test]
+    fn summarizes_gemini_http_errors_concisely() {
+        assert_eq!(
+            summarize_gemini_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                r#"{"error":{"message":"Quota exceeded","status":"RESOURCE_EXHAUSTED"}}"#
+            ),
+            "429 kota sınırı"
+        );
+        assert_eq!(
+            summarize_gemini_error(
+                StatusCode::NOT_FOUND,
+                r#"{"error":{"message":"models/foo is not found","status":"NOT_FOUND"}}"#
+            ),
+            "404 model bulunamadı"
+        );
+        assert!(summarize_gemini_error(
+            StatusCode::BAD_REQUEST,
+            r#"{"error":{"message":"temperature is not supported","status":"INVALID_ARGUMENT"}}"#
+        )
+        .contains("temperature is not supported"));
     }
 }

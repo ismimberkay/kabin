@@ -4,8 +4,9 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::docx_reader;
 use crate::models::{
-    AppSettings, CacheStats, DailyUsageStats, PolishTextRequest, PolishTextResult,
-    SaveSessionPayload, SessionMetadata, SourceDocument, TtsRequest, TtsResult, UpdateMixPayload,
+    AppSettings, CacheStats, DailyUsageStats, GenerateTitleRequest, PolishTextRequest,
+    PolishTextResult, SaveSessionPayload, SessionMetadata, SourceDocument, TtsRequest, TtsResult,
+    UpdateMixPayload,
 };
 use crate::storage::{cache, sessions, settings, usage};
 use crate::tts::{self, TtsSynthError};
@@ -392,16 +393,38 @@ pub async fn polish_speech_text(
                 notice: None,
             })
         }
-        Err(_) => {
+        Err(reason) => {
             let cleaned = tts::text_polish::polish_speech_local(trimmed);
             Ok(PolishTextResult {
                 text: cleaned,
                 mode: "local".to_string(),
-                notice: Some(
-                    "Gemini metin düzenleme servisine şu an ulaşılamadı; temel yerel paragraf ve biçim temizliği uygulandı."
-                        .to_string(),
-                ),
+                notice: Some(format!(
+                    "Gemini metin servisi yanıt vermedi ({reason}); temel yerel paragraf ve biçim temizliği uygulandı."
+                )),
             })
         }
     }
+}
+
+#[tauri::command]
+pub async fn generate_speech_title(
+    app: AppHandle,
+    request: GenerateTitleRequest,
+) -> Result<Option<String>, String> {
+    let trimmed = request.text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+
+    let config_dir = resolve_app_data_dir(&app)?;
+    let app_settings = settings::load_settings(&config_dir);
+    let api_key = app_settings.gemini_api_key.trim();
+    if api_key.is_empty() {
+        return Ok(None);
+    }
+
+    let title =
+        tts::text_polish::generate_speech_title_gemini(api_key, trimmed, &request.language).await?;
+    usage::record_gemini_text_polish_call(&config_dir);
+    Ok(Some(title))
 }

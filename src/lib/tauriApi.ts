@@ -103,3 +103,12 @@ export async function getDailyUsage(): Promise<DailyUsageStats> {
 export async function polishSpeechText(request: PolishTextRequest): Promise<PolishTextResult> {
   return invoke<PolishTextResult>("polish_speech_text", { request });
 }
+
+export async function generateSpeechTitle(
+  text: string,
+  language: string
+): Promise<string | null> {
+  return invoke<string | null>("generate_speech_title", {
+    request: { text, language },
+  });
+}
