@@ -1,0 +1,455 @@
+import { useEffect, useState } from "react";
+import { Eye, EyeOff, FolderOpen, HardDrive, RotateCcw, Save, Settings, Trash2, X } from "lucide-react";
+import { pickDirectory } from "../lib/tauriApi";
+import type { AppSettings, CacheStats } from "../types/app";
+
+export interface SettingsModalProps {
+  isOpen: boolean;
+  settings: AppSettings;
+  cacheStats: CacheStats | null;
+  onClose: () => void;
+  onSave: (next: AppSettings) => Promise<void>;
+  onClearCache: () => Promise<void>;
+}
+
+const GEMINI_MODELS = [
+  { id: "gemini-3.8-flash-lite-tts", label: "Gemini 3.8 Flash-Lite TTS (Hızlı ve ücretsiz kota dostu)" },
+  { id: "gemini-3.8-flash-tts", label: "Gemini 3.8 Flash TTS (Yüksek ifade gücü)" },
+  { id: "gemini-2.5-flash-preview-tts", label: "Gemini 2.5 Flash Preview TTS" },
+] as const;
+
+const GEMINI_VOICES = [
+  "Kore",
+  "Puck",
+  "Charon",
+  "Fenrir",
+  "Aoede",
+  "Zephyr",
+  "Orus",
+  "Leda",
+] as const;
+
+const EDGE_EN_VOICES = [
+  { id: "en-US-AndrewMultilingualNeural", label: "Andrew (ABD · Çok Dilli)" },
+  { id: "en-US-AvaMultilingualNeural", label: "Ava (ABD · Çok Dilli)" },
+  { id: "en-US-BrianMultilingualNeural", label: "Brian (ABD · Çok Dilli)" },
+  { id: "en-US-EmmaMultilingualNeural", label: "Emma (ABD · Çok Dilli)" },
+  { id: "en-US-GuyNeural", label: "Guy (ABD · Haber Tonu)" },
+  { id: "en-US-JennyNeural", label: "Jenny (ABD · Doğal)" },
+] as const;
+
+const EDGE_TR_VOICES = [
+  { id: "tr-TR-AhmetNeural", label: "Ahmet (Türkçe · Erkek)" },
+  { id: "tr-TR-EmelNeural", label: "Emel (Türkçe · Kadın)" },
+] as const;
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function SettingsModal({
+  isOpen,
+  settings,
+  cacheStats,
+  onClose,
+  onSave,
+  onClearCache,
+}: SettingsModalProps) {
+  const [draft, setDraft] = useState<AppSettings>(settings);
+  const [showKey, setShowKey] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isClearingCache, setIsClearingCache] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setDraft(settings);
+      setErrorMsg(null);
+      setShowKey(false);
+    }
+  }, [isOpen, settings]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) {
+    return null;
+  }
+
+  const handlePickOutputDir = async () => {
+    try {
+      const selected = await pickDirectory();
+      if (selected) {
+        setDraft((prev) => ({ ...prev, outputDir: selected }));
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Klasör seçilemedi.");
+    }
+  };
+
+  const handleSave = async () => {
+    setIsSaving(true);
+    setErrorMsg(null);
+    try {
+      await onSave(draft);
+      onClose();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Ayarlar kaydedilemedi.");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleClearCache = async () => {
+    setIsClearingCache(true);
+    setErrorMsg(null);
+    try {
+      await onClearCache();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Önbellek temizlenemedi.");
+    } finally {
+      setIsClearingCache(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ backgroundColor: "var(--color-surface-overlay)" }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settings-modal-title"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[88dvh] w-full max-w-2xl flex-col border border-line-default bg-surface-card"
+        style={{ borderRadius: "var(--radius-panel)", boxShadow: "var(--shadow-modal)" }}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-line-subtle px-6 py-4">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-amber-soft text-accent-amber">
+              <Settings className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 id="settings-modal-title" className="text-base font-semibold text-ink-primary">
+                Stüdyo Ayarları
+              </h2>
+              <p className="text-xs text-ink-muted">
+                Seslendirme motorları, varsayılan miks dengesi ve yerel depolama
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Ayarları kapat"
+            className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="studio-scrollbar flex-1 space-y-6 overflow-y-auto px-6 py-5">
+          {errorMsg && (
+            <div
+              role="alert"
+              className="rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3.5 py-2.5 text-sm text-ink-primary"
+            >
+              {errorMsg}
+            </div>
+          )}
+
+          <section className="space-y-3.5">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+              Gemini TTS
+            </h3>
+
+            <div className="space-y-1.5">
+              <label htmlFor="gemini-api-key" className="block text-sm font-medium text-ink-secondary">
+                Google AI Studio API Anahtarı
+              </label>
+              <div className="relative flex items-center">
+                <input
+                  id="gemini-api-key"
+                  type={showKey ? "text" : "password"}
+                  value={draft.geminiApiKey}
+                  onChange={(event) =>
+                    setDraft((prev) => ({ ...prev, geminiApiKey: event.target.value }))
+                  }
+                  placeholder="AIza..."
+                  autoComplete="off"
+                  className="studio-input w-full py-2 pl-3 pr-10 font-mono text-sm text-ink-primary placeholder:text-ink-muted"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowKey((prev) => !prev)}
+                  aria-label={showKey ? "API anahtarını gizle" : "API anahtarını göster"}
+                  className="studio-btn absolute right-2 flex h-7 w-7 items-center justify-center rounded-md text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+                >
+                  {showKey ? (
+                    <EyeOff className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+              <p className="text-xs text-ink-muted">
+                Anahtar yalnızca bu bilgisayardaki yerel ayar dosyasında saklanır.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label htmlFor="default-gemini-model" className="block text-sm font-medium text-ink-secondary">
+                  Varsayılan Gemini Modeli
+                </label>
+                <select
+                  id="default-gemini-model"
+                  value={draft.defaultGeminiModel}
+                  onChange={(event) =>
+                    setDraft((prev) => ({ ...prev, defaultGeminiModel: event.target.value }))
+                  }
+                  className="studio-input w-full px-3 py-2 text-sm text-ink-primary"
+                >
+                  {GEMINI_MODELS.map((model) => (
+                    <option key={model.id} value={model.id}>
+                      {model.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="default-gemini-voice" className="block text-sm font-medium text-ink-secondary">
+                  Varsayılan Gemini Sesi
+                </label>
+                <select
+                  id="default-gemini-voice"
+                  value={draft.defaultGeminiVoice}
+                  onChange={(event) =>
+                    setDraft((prev) => ({ ...prev, defaultGeminiVoice: event.target.value }))
+                  }
+                  className="studio-input w-full px-3 py-2 text-sm text-ink-primary"
+                >
+                  {GEMINI_VOICES.map((voice) => (
+                    <option key={voice} value={voice}>
+                      {voice}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </section>
+
+          <section className="space-y-3.5 border-t border-line-subtle pt-5">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+              Edge TTS (Anahtarsız Yedek Sesler)
+            </h3>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <label htmlFor="edge-voice-en" className="block text-sm font-medium text-ink-secondary">
+                  İngilizce Ses (EN → TR)
+                </label>
+                <select
+                  id="edge-voice-en"
+                  value={draft.defaultEdgeVoiceEn}
+                  onChange={(event) =>
+                    setDraft((prev) => ({ ...prev, defaultEdgeVoiceEn: event.target.value }))
+                  }
+                  className="studio-input w-full px-3 py-2 text-sm text-ink-primary"
+                >
+                  {EDGE_EN_VOICES.map((voice) => (
+                    <option key={voice.id} value={voice.id}>
+                      {voice.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="edge-voice-tr" className="block text-sm font-medium text-ink-secondary">
+                  Türkçe Ses (TR → EN)
+                </label>
+                <select
+                  id="edge-voice-tr"
+                  value={draft.defaultEdgeVoiceTr}
+                  onChange={(event) =>
+                    setDraft((prev) => ({ ...prev, defaultEdgeVoiceTr: event.target.value }))
+                  }
+                  className="studio-input w-full px-3 py-2 text-sm text-ink-primary"
+                >
+                  {EDGE_TR_VOICES.map((voice) => (
+                    <option key={voice.id} value={voice.id}>
+                      {voice.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </section>
+
+          <section className="space-y-3.5 border-t border-line-subtle pt-5">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+              Varsayılan Miks Dengesi
+            </h3>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-2 rounded-lg border border-line-subtle bg-surface-input p-3.5">
+                <div className="flex items-center justify-between">
+                  <label htmlFor="default-orig-gain" className="text-sm font-medium text-ink-secondary">
+                    Orijinal Konuşma
+                  </label>
+                  <span className="font-mono text-sm font-semibold tabular-nums text-accent-amber">
+                    %{Math.round(draft.defaultOriginalGain * 100)}
+                  </span>
+                </div>
+                <input
+                  id="default-orig-gain"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(draft.defaultOriginalGain * 100)}
+                  onChange={(event) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      defaultOriginalGain: Number(event.target.value) / 100,
+                    }))
+                  }
+                  className="studio-range"
+                />
+              </div>
+
+              <div className="space-y-2 rounded-lg border border-line-subtle bg-surface-input p-3.5">
+                <div className="flex items-center justify-between">
+                  <label htmlFor="default-trans-gain" className="text-sm font-medium text-ink-secondary">
+                    Çeviri Sesim
+                  </label>
+                  <span className="font-mono text-sm font-semibold tabular-nums text-studio-emerald">
+                    %{Math.round(draft.defaultTranslationGain * 100)}
+                  </span>
+                </div>
+                <input
+                  id="default-trans-gain"
+                  type="range"
+                  min={0}
+                  max={150}
+                  step={5}
+                  value={Math.round(draft.defaultTranslationGain * 100)}
+                  onChange={(event) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      defaultTranslationGain: Number(event.target.value) / 100,
+                    }))
+                  }
+                  className="studio-range"
+                />
+              </div>
+            </div>
+          </section>
+
+          <section className="space-y-3 border-t border-line-subtle pt-5">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+              Oturum Kayıt Klasörü
+            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="min-w-0 flex-1 truncate rounded-lg border border-line-subtle bg-surface-input px-3 py-2 font-mono text-xs text-ink-secondary"
+                title={draft.outputDir ?? "Varsayılan uygulama kayıt klasörü"}
+              >
+                {draft.outputDir ?? "Varsayılan uygulama kayıt klasörü"}
+              </div>
+              <button
+                type="button"
+                onClick={handlePickOutputDir}
+                className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-raised px-3 py-2 text-xs font-medium text-ink-primary hover:border-line-strong"
+              >
+                <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                Klasör Seç
+              </button>
+              {draft.outputDir && (
+                <button
+                  type="button"
+                  onClick={() => setDraft((prev) => ({ ...prev, outputDir: null }))}
+                  className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-subtle px-3 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Varsayılan
+                </button>
+              )}
+            </div>
+          </section>
+
+          <section className="space-y-3 border-t border-line-subtle pt-5">
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2.5">
+                <HardDrive className="h-4 w-4 text-ink-muted" aria-hidden="true" />
+                <div>
+                  <h3 className="text-sm font-medium text-ink-primary">Yerel TTS Önbelleği</h3>
+                  <p className="text-xs text-ink-muted tabular-nums">
+                    {cacheStats
+                      ? `${cacheStats.entryCount} ses dosyası · ${formatBytes(cacheStats.totalBytes)}`
+                      : "Önbellek bilgisi yükleniyor..."}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleClearCache}
+                disabled={isClearingCache || !cacheStats || cacheStats.entryCount === 0}
+                className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-1.5 text-xs font-medium text-ink-primary hover:bg-studio-crimson disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                {isClearingCache ? "Temizleniyor..." : "Önbelleği Temizle"}
+              </button>
+            </div>
+            {cacheStats?.cacheDir && (
+              <p
+                className="truncate font-mono text-[11px] text-ink-muted"
+                title={cacheStats.cacheDir}
+              >
+                {cacheStats.cacheDir}
+              </p>
+            )}
+          </section>
+        </div>
+
+        <div className="flex items-center justify-end gap-2.5 border-t border-line-subtle px-6 py-4">
+          <button
+            type="button"
+            onClick={onClose}
+            className="studio-btn rounded-lg border border-line-default px-4 py-2 text-sm font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+          >
+            İptal
+          </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            disabled={isSaving}
+            className="studio-btn inline-flex items-center gap-2 rounded-lg bg-accent-amber px-4 py-2 text-sm font-semibold text-ink-on-accent hover:bg-accent-amber-hover disabled:opacity-60"
+          >
+            <Save className="h-4 w-4" aria-hidden="true" />
+            {isSaving ? "Kaydediliyor..." : "Ayarları Kaydet"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

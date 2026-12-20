@@ -1,3 +1,29 @@
+pub mod commands;
+pub mod docx_reader;
 pub mod models;
+pub mod storage;
+pub mod tts;
 
-pub fn run() {}
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tts::init_tls();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![
+            commands::read_source_file,
+            commands::prepare_tts,
+            commands::read_binary_file,
+            commands::get_cache_stats,
+            commands::clear_tts_cache,
+            commands::save_session,
+            commands::update_session_mix,
+            commands::list_sessions,
+            commands::get_settings,
+            commands::save_settings,
+            commands::open_path_in_explorer,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Kabin application");
+}

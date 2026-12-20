@@ -1,0 +1,666 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Check,
+  Download,
+  FolderOpen,
+  Loader2,
+  Pause,
+  Play,
+  RotateCcw,
+  Sliders,
+  Square,
+} from "lucide-react";
+import { mixTracksOffline } from "../audio/mixer";
+import { DualTrackPreview } from "../audio/syncPlayer";
+import { openPathInExplorer, readBinaryFile, updateSessionMix } from "../lib/tauriApi";
+import { SPEED_PRESETS } from "../types/app";
+import type { MixSettings, SessionMetadata } from "../types/app";
+
+export interface MixStudioProps {
+  session: SessionMetadata;
+  onSessionUpdated: (updated: SessionMetadata) => void;
+  onRetryWithSameText: (session: SessionMetadata) => void;
+}
+
+function formatTime(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function formatDateTr(isoString: string): string {
+  const parsed = new Date(isoString);
+  if (Number.isNaN(parsed.getTime())) {
+    return isoString;
+  }
+  return parsed.toLocaleString("tr-TR", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function MixStudio({
+  session,
+  onSessionUpdated,
+  onRetryWithSameText,
+}: MixStudioProps) {
+  const [mixSettings, setMixSettings] = useState<MixSettings>({
+    originalGain: session.originalGain,
+    translationGain: session.translationGain,
+    syncOffsetMs: session.syncOffsetMs,
+    normalize: session.normalize,
+    stereoSplit: session.stereoSplit,
+  });
+
+  const [isLoadingAudio, setIsLoadingAudio] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [originalPeaks, setOriginalPeaks] = useState<number[]>([]);
+  const [translationPeaks, setTranslationPeaks] = useState<number[]>([]);
+  const [durationSec, setDurationSec] = useState(session.durationSec);
+  const [currentSec, setCurrentSec] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportSuccess, setExportSuccess] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const previewRef = useRef<DualTrackPreview | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setMixSettings({
+      originalGain: session.originalGain,
+      translationGain: session.translationGain,
+      syncOffsetMs: session.syncOffsetMs,
+      normalize: session.normalize,
+      stereoSplit: session.stereoSplit,
+    });
+    setCurrentSec(0);
+    setIsPlaying(false);
+    setExportSuccess(false);
+    setActionError(null);
+  }, [session.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const preview = new DualTrackPreview();
+    previewRef.current = preview;
+
+    const loadSessionTracks = async () => {
+      setIsLoadingAudio(true);
+      setLoadError(null);
+      try {
+        const [origBytes, cleanBytes] = await Promise.all([
+          readBinaryFile(session.originalAudioPath),
+          readBinaryFile(session.cleanAudioPath),
+        ]);
+        if (cancelled) {
+          await preview.dispose();
+          return;
+        }
+        const loaded = await preview.load(origBytes, cleanBytes, 110, {
+          originalGain: session.originalGain,
+          translationGain: session.translationGain,
+          syncOffsetMs: session.syncOffsetMs,
+          normalize: session.normalize,
+          stereoSplit: session.stereoSplit,
+        });
+        if (cancelled) {
+          await preview.dispose();
+          return;
+        }
+        setOriginalPeaks(loaded.originalPeaks);
+        setTranslationPeaks(loaded.translationPeaks);
+        setDurationSec(loaded.durationSec);
+      } catch (err) {
+        if (!cancelled) {
+          setLoadError(
+            err instanceof Error ? err.message : "Oturum ses dosyaları yüklenemedi.",
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingAudio(false);
+        }
+      }
+    };
+
+    void loadSessionTracks();
+
+    return () => {
+      cancelled = true;
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      void preview.dispose();
+      previewRef.current = null;
+    };
+  }, [session.id, session.originalAudioPath, session.cleanAudioPath]);
+
+  const updateMixField = useCallback((patch: Partial<MixSettings>) => {
+    setMixSettings((prev) => {
+      const next = { ...prev, ...patch };
+      previewRef.current?.updateSettings(next);
+      return next;
+    });
+  }, []);
+
+  const startPlaybackFrom = useCallback(
+    async (fromSec: number) => {
+      const preview = previewRef.current;
+      if (!preview) {
+        return;
+      }
+      try {
+        setIsPlaying(true);
+        await preview.play(fromSec, mixSettings, {
+          onProgress: (sec, total) => {
+            setCurrentSec(sec);
+            setDurationSec(total);
+          },
+          onEnded: () => {
+            setIsPlaying(false);
+            setCurrentSec(0);
+          },
+        });
+      } catch (err) {
+        setIsPlaying(false);
+        setActionError(err instanceof Error ? err.message : "Önizleme oynatılamadı.");
+      }
+    },
+    [mixSettings],
+  );
+
+  const handleTogglePlay = () => {
+    const preview = previewRef.current;
+    if (!preview || isLoadingAudio) {
+      return;
+    }
+    if (isPlaying) {
+      preview.pause();
+      setIsPlaying(false);
+    } else {
+      void startPlaybackFrom(currentSec >= durationSec ? 0 : currentSec);
+    }
+  };
+
+  const handleStop = () => {
+    previewRef.current?.stop();
+    setIsPlaying(false);
+    setCurrentSec(0);
+  };
+
+  const handleScrub = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (isLoadingAudio || durationSec <= 0) {
+      return;
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    const targetSec = ratio * durationSec;
+    setCurrentSec(targetSec);
+    if (isPlaying) {
+      void startPlaybackFrom(targetSec);
+    }
+  };
+
+  const handleReExportMix = async () => {
+    const preview = previewRef.current;
+    if (!preview) {
+      return;
+    }
+
+    setIsExporting(true);
+    setActionError(null);
+    setExportSuccess(false);
+
+    try {
+      const rendered = mixTracksOffline(
+        preview.getOriginalMono(),
+        preview.getOriginalSampleRate(),
+        preview.getTranslationMono(),
+        preview.getTranslationSampleRate(),
+        mixSettings,
+      );
+
+      const updated = await updateSessionMix({
+        sessionId: session.id,
+        mixWavBase64: rendered.wavBase64,
+        originalGain: mixSettings.originalGain,
+        translationGain: mixSettings.translationGain,
+        syncOffsetMs: mixSettings.syncOffsetMs,
+        normalize: mixSettings.normalize,
+        stereoSplit: mixSettings.stereoSplit,
+      });
+
+      onSessionUpdated(updated);
+      setExportSuccess(true);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setExportSuccess(false);
+      }, 3200);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Miks yeniden dışa aktarılamadı.");
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleOpenFolder = async () => {
+    setActionError(null);
+    try {
+      await openPathInExplorer(session.folderPath);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Klasör açılamadı.");
+    }
+  };
+
+  const speedPreset = SPEED_PRESETS.find((item) => item.id === session.speed);
+  const playheadPercent = durationSec > 0 ? Math.min(100, (currentSec / durationSec) * 100) : 0;
+
+  return (
+    <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-md border border-accent-amber-border bg-accent-amber-soft px-2 py-0.5 font-mono text-xs font-semibold text-accent-amber">
+              Deneme #{session.attemptNumber}
+            </span>
+            <span className="font-mono text-xs text-ink-muted">
+              {session.language === "tr-en" ? "TR → EN" : "EN → TR"}
+            </span>
+            <span className="text-xs text-ink-muted">·</span>
+            <span className="text-xs text-ink-muted">
+              {speedPreset ? `${speedPreset.label} (${speedPreset.wpmLabel})` : session.speed}
+            </span>
+            <span className="text-xs text-ink-muted">·</span>
+            <span className="text-xs text-ink-muted">{formatDateTr(session.createdAt)}</span>
+          </div>
+          <h1 className="mt-1.5 text-xl font-semibold tracking-tight text-ink-primary">
+            {session.sourceTitle}
+          </h1>
+          <p className="mt-0.5 font-mono text-xs text-ink-muted">
+            Motor: {session.engineUsed} · Ton: {session.tone || "Standart"}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleOpenFolder()}
+            className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-card px-3.5 py-2 text-xs font-medium text-ink-primary hover:bg-surface-raised"
+          >
+            <FolderOpen className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
+            Klasörü Aç
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onRetryWithSameText(session)}
+            className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-3.5 py-2 text-xs font-semibold text-accent-amber hover:bg-surface-raised"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            Aynı Metinle Yeni Deneme
+          </button>
+        </div>
+      </div>
+
+      {loadError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-studio-crimson-border bg-studio-crimson-soft px-4 py-3 text-sm text-ink-primary"
+        >
+          {loadError}
+        </div>
+      )}
+
+      {actionError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-studio-crimson-border bg-studio-crimson-soft px-4 py-3 text-sm text-ink-primary"
+        >
+          {actionError}
+        </div>
+      )}
+
+      <section className="studio-card space-y-5 p-5" aria-labelledby="mix-waveform-heading">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleTogglePlay}
+              disabled={isLoadingAudio || Boolean(loadError)}
+              aria-label={isPlaying ? "Duraklat" : "Oynat"}
+              className="studio-btn flex h-10 w-10 items-center justify-center rounded-xl bg-accent-amber text-ink-on-accent hover:bg-accent-amber-hover disabled:opacity-45"
+            >
+              {isPlaying ? (
+                <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
+              ) : (
+                <Play className="h-4 w-4 translate-x-[1px] fill-current" aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleStop}
+              disabled={isLoadingAudio || (!isPlaying && currentSec === 0)}
+              aria-label="Başa sar"
+              className="studio-btn flex h-10 w-10 items-center justify-center rounded-xl border border-line-default bg-surface-raised text-ink-secondary hover:text-ink-primary disabled:opacity-45"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+            </button>
+
+            <div className="ml-1">
+              <h2 id="mix-waveform-heading" className="text-sm font-semibold text-ink-primary">
+                Çift Kanallı Miks Önizleme
+              </h2>
+              <p className="font-mono text-xs tabular-nums text-ink-secondary">
+                {formatTime(currentSec)} / {formatTime(durationSec)}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4 text-xs text-ink-muted">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-sm bg-accent-amber" />
+              Orijinal Konuşma
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-sm bg-studio-emerald" />
+              Çeviri Sesim
+            </span>
+          </div>
+        </div>
+
+        {isLoadingAudio ? (
+          <div className="flex h-40 items-center justify-center gap-2.5 rounded-xl border border-line-subtle bg-surface-input text-xs text-ink-muted">
+            <Loader2 className="h-4 w-4 animate-spin text-accent-amber" aria-hidden="true" />
+            Dalga formları hazırlanıyor...
+          </div>
+        ) : (
+          <div
+            onClick={handleScrub}
+            role="slider"
+            tabIndex={0}
+            aria-label="Miks zaman çizelgesi"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(durationSec)}
+            aria-valuenow={Math.round(currentSec)}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowRight") {
+                const next = Math.min(durationSec, currentSec + 5);
+                setCurrentSec(next);
+                if (isPlaying) {
+                  void startPlaybackFrom(next);
+                }
+              } else if (event.key === "ArrowLeft") {
+                const next = Math.max(0, currentSec - 5);
+                setCurrentSec(next);
+                if (isPlaying) {
+                  void startPlaybackFrom(next);
+                }
+              }
+            }}
+            className="relative cursor-pointer select-none space-y-2.5 overflow-hidden rounded-xl border border-line-subtle bg-surface-input p-3.5"
+          >
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-ink-muted">
+                <span>Orijinal Kanal</span>
+                <span className="font-mono tabular-nums">
+                  %{Math.round(mixSettings.originalGain * 100)}
+                </span>
+              </div>
+              <div className="flex h-14 items-center gap-[2px]">
+                {originalPeaks.map((peak, index) => {
+                  const barPercent = ((index + 1) / Math.max(1, originalPeaks.length)) * 100;
+                  const passed = barPercent <= playheadPercent;
+                  const heightPercent = Math.max(8, Math.round(peak * 100));
+                  return (
+                    <span
+                      key={index}
+                      className="flex-1 rounded-full"
+                      style={{
+                        height: `${heightPercent}%`,
+                        backgroundColor: "var(--color-accent-amber)",
+                        opacity: passed ? 0.95 : 0.36,
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1 border-t border-line-subtle pt-2.5">
+              <div className="flex items-center justify-between text-[11px] text-ink-muted">
+                <span>Çeviri Kanalı</span>
+                <span className="font-mono tabular-nums">
+                  %{Math.round(mixSettings.translationGain * 100)}
+                </span>
+              </div>
+              <div className="flex h-14 items-center gap-[2px]">
+                {translationPeaks.map((peak, index) => {
+                  const barPercent = ((index + 1) / Math.max(1, translationPeaks.length)) * 100;
+                  const passed = barPercent <= playheadPercent;
+                  const heightPercent = Math.max(8, Math.round(peak * 100));
+                  return (
+                    <span
+                      key={index}
+                      className="flex-1 rounded-full"
+                      style={{
+                        height: `${heightPercent}%`,
+                        backgroundColor: "var(--color-studio-emerald)",
+                        opacity: passed ? 0.95 : 0.36,
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 w-[2px] bg-ink-primary"
+              style={{ left: `${playheadPercent}%` }}
+            />
+          </div>
+        )}
+      </section>
+
+      <section className="studio-card space-y-5 p-5" aria-labelledby="mix-controls-heading">
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-amber-soft text-accent-amber">
+            <Sliders className="h-4 w-4" aria-hidden="true" />
+          </span>
+          <div>
+            <h2 id="mix-controls-heading" className="text-sm font-semibold text-ink-primary">
+              Miks ve Senkron Konsolu
+            </h2>
+            <p className="text-xs text-ink-muted">
+              Değişiklikler anlık olarak önizlemeye yansır; beğendiğinde miksi yeniden dışa aktarabilirsin
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-input p-4">
+            <div className="flex items-center justify-between">
+              <label htmlFor="mix-orig-slider" className="text-xs font-medium text-ink-secondary">
+                Orijinal Konuşma
+              </label>
+              <span className="font-mono text-sm font-semibold tabular-nums text-accent-amber">
+                %{Math.round(mixSettings.originalGain * 100)}
+              </span>
+            </div>
+            <input
+              id="mix-orig-slider"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={Math.round(mixSettings.originalGain * 100)}
+              onChange={(event) =>
+                updateMixField({ originalGain: Number(event.target.value) / 100 })
+              }
+              className="studio-range"
+            />
+            <div className="flex justify-between font-mono text-[10px] text-ink-muted">
+              <span>%0</span>
+              <span>Varsayılan %30</span>
+              <span>%100</span>
+            </div>
+          </div>
+
+          <div className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-input p-4">
+            <div className="flex items-center justify-between">
+              <label htmlFor="mix-trans-slider" className="text-xs font-medium text-ink-secondary">
+                Çeviri Sesim
+              </label>
+              <span className="font-mono text-sm font-semibold tabular-nums text-studio-emerald">
+                %{Math.round(mixSettings.translationGain * 100)}
+              </span>
+            </div>
+            <input
+              id="mix-trans-slider"
+              type="range"
+              min={0}
+              max={150}
+              step={1}
+              value={Math.round(mixSettings.translationGain * 100)}
+              onChange={(event) =>
+                updateMixField({ translationGain: Number(event.target.value) / 100 })
+              }
+              className="studio-range"
+            />
+            <div className="flex justify-between font-mono text-[10px] text-ink-muted">
+              <span>%0</span>
+              <span>Varsayılan %80</span>
+              <span>%150</span>
+            </div>
+          </div>
+
+          <div className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-input p-4">
+            <div className="flex items-center justify-between">
+              <label htmlFor="mix-sync-slider" className="text-xs font-medium text-ink-secondary">
+                Senkron İnce Ayarı
+              </label>
+              <div className="flex items-center gap-2">
+                {mixSettings.syncOffsetMs !== 0 && (
+                  <button
+                    type="button"
+                    onClick={() => updateMixField({ syncOffsetMs: 0 })}
+                    className="font-mono text-[10px] text-ink-muted underline hover:text-ink-primary"
+                  >
+                    Sıfırla
+                  </button>
+                )}
+                <span className="font-mono text-sm font-semibold tabular-nums text-ink-primary">
+                  {mixSettings.syncOffsetMs > 0
+                    ? `+${mixSettings.syncOffsetMs} ms`
+                    : `${mixSettings.syncOffsetMs} ms`}
+                </span>
+              </div>
+            </div>
+            <input
+              id="mix-sync-slider"
+              type="range"
+              min={-500}
+              max={500}
+              step={10}
+              value={mixSettings.syncOffsetMs}
+              onChange={(event) =>
+                updateMixField({ syncOffsetMs: Number(event.target.value) })
+              }
+              className="studio-range"
+            />
+            <div className="flex justify-between font-mono text-[10px] text-ink-muted">
+              <span>-500 ms</span>
+              <span>0 ms</span>
+              <span>+500 ms</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-line-subtle bg-surface-input px-4 py-3">
+            <div>
+              <span className="block text-xs font-semibold text-ink-primary">
+                Loudness Dengeleme
+              </span>
+              <span className="mt-0.5 block text-[11px] text-ink-muted">
+                İki kanalın ses yüksekliğini RMS normalizasyon ile dengeler
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={mixSettings.normalize}
+              onChange={(event) => updateMixField({ normalize: event.target.checked })}
+              className="h-4 w-4 accent-[var(--color-accent-amber)]"
+            />
+          </label>
+
+          <label className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-line-subtle bg-surface-input px-4 py-3">
+            <div>
+              <span className="block text-xs font-semibold text-ink-primary">
+                Hafif Stereo Ayrım
+              </span>
+              <span className="mt-0.5 block text-[11px] text-ink-muted">
+                Orijinal konuşmayı hafif sola, çeviri sesini hafif sağa yerleştirir
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={mixSettings.stereoSplit}
+              onChange={(event) => updateMixField({ stereoSplit: event.target.checked })}
+              className="h-4 w-4 accent-[var(--color-accent-amber)]"
+            />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-4">
+          <div className="min-h-[20px]">
+            {exportSuccess && (
+              <span
+                role="status"
+                aria-live="polite"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-studio-emerald"
+              >
+                <Check className="h-4 w-4" aria-hidden="true" />
+                mix.wav güncellendi ve oturum klasörüne kaydedildi
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleReExportMix()}
+            disabled={isExporting || isLoadingAudio || Boolean(loadError)}
+            className="studio-btn inline-flex items-center gap-2 rounded-xl bg-accent-amber px-5 py-2.5 text-sm font-semibold text-ink-on-accent hover:bg-accent-amber-hover disabled:opacity-45"
+          >
+            {isExporting ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="h-4 w-4" aria-hidden="true" />
+            )}
+            {isExporting ? "Dışa Aktarılıyor..." : "Miksi Yeniden Dışa Aktar"}
+          </button>
+        </div>
+      </section>
+
+      {session.sourceText.trim().length > 0 && (
+        <section className="studio-card space-y-2.5 p-5" aria-labelledby="archive-source-text-heading">
+          <h2 id="archive-source-text-heading" className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+            Oturum Kaynak Metni
+          </h2>
+          <div className="studio-scrollbar max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg border border-line-subtle bg-surface-input p-4 font-serif text-[15px] leading-relaxed text-ink-secondary">
+            {session.sourceText}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

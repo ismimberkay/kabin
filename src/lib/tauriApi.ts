@@ -1,0 +1,81 @@
+import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+import type {
+  AppSettings,
+  CacheStats,
+  SaveSessionPayload,
+  SessionMetadata,
+  SourceDocument,
+  TtsRequest,
+  TtsResult,
+  UpdateMixPayload,
+} from "../types/app";
+
+export async function pickSourceFile(): Promise<string | null> {
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    title: "Konuşma Metni Seç",
+    filters: [
+      {
+        name: "Metin Belgeleri",
+        extensions: ["txt", "docx"],
+      },
+    ],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickDirectory(): Promise<string | null> {
+  const selected = await open({
+    multiple: false,
+    directory: true,
+    title: "Kayıt Klasörü Seç",
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function readSourceFile(path: string): Promise<SourceDocument> {
+  return invoke<SourceDocument>("read_source_file", { path });
+}
+
+export async function prepareTts(request: TtsRequest): Promise<TtsResult> {
+  return invoke<TtsResult>("prepare_tts", { request });
+}
+
+export async function readBinaryFile(path: string): Promise<Uint8Array> {
+  const buffer = await invoke<ArrayBuffer>("read_binary_file", { path });
+  return new Uint8Array(buffer);
+}
+
+export async function getCacheStats(): Promise<CacheStats> {
+  return invoke<CacheStats>("get_cache_stats");
+}
+
+export async function clearTtsCache(): Promise<CacheStats> {
+  return invoke<CacheStats>("clear_tts_cache");
+}
+
+export async function saveSession(payload: SaveSessionPayload): Promise<SessionMetadata> {
+  return invoke<SessionMetadata>("save_session", { payload });
+}
+
+export async function updateSessionMix(payload: UpdateMixPayload): Promise<SessionMetadata> {
+  return invoke<SessionMetadata>("update_session_mix", { payload });
+}
+
+export async function listSessions(): Promise<SessionMetadata[]> {
+  return invoke<SessionMetadata[]>("list_sessions");
+}
+
+export async function getSettings(): Promise<AppSettings> {
+  return invoke<AppSettings>("get_settings");
+}
+
+export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
+  return invoke<AppSettings>("save_settings", { settings });
+}
+
+export async function openPathInExplorer(path: string): Promise<void> {
+  return invoke<void>("open_path_in_explorer", { path });
+}

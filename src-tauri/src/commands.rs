@@ -1,0 +1,296 @@
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_opener::OpenerExt;
+
+use crate::docx_reader;
+use crate::models::{
+    AppSettings, CacheStats, SaveSessionPayload, SessionMetadata, SourceDocument, TtsRequest,
+    TtsResult, UpdateMixPayload,
+};
+use crate::storage::{cache, sessions, settings};
+use crate::tts::{self, TtsSynthError};
+
+fn resolve_app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map_err(|e| format!("Uygulama veri klasörü çözümlenemedi: {e}"))
+}
+
+fn resolve_cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(resolve_app_data_dir(app)?.join("tts_cache"))
+}
+
+fn resolve_sessions_dir(app: &AppHandle, app_settings: &AppSettings) -> Result<PathBuf, String> {
+    if let Some(ref custom) = app_settings.output_dir {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return Ok(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(docs) = app.path().document_dir() {
+        return Ok(docs.join("Kabin"));
+    }
+    Ok(resolve_app_data_dir(app)?.join("recordings"))
+}
+
+fn edge_voice_for_language(
+    request_voice: Option<&str>,
+    language: &str,
+    app_settings: &AppSettings,
+) -> String {
+    if let Some(v) = request_voice {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if language == "tr-en" {
+        if app_settings.default_edge_voice_tr.trim().is_empty() {
+            "tr-TR-AhmetNeural".to_string()
+        } else {
+            app_settings.default_edge_voice_tr.clone()
+        }
+    } else if app_settings.default_edge_voice_en.trim().is_empty() {
+        "en-US-AndrewMultilingualNeural".to_string()
+    } else {
+        app_settings.default_edge_voice_en.clone()
+    }
+}
+
+async fn synthesize_with_edge_cached(
+    cache_dir: &Path,
+    request: &TtsRequest,
+    chunks: Vec<crate::models::TextChunkMeta>,
+    voice: &str,
+    fallback_notice: Option<String>,
+) -> Result<TtsResult, String> {
+    let key = cache::build_cache_key(
+        &request.text,
+        &request.language,
+        &request.speed,
+        "default",
+        "edge",
+        voice,
+    );
+
+    if let Some((path, mime_type)) = cache::lookup_cache(cache_dir, &key) {
+        return Ok(TtsResult {
+            cache_key: key,
+            audio_path: path.to_string_lossy().to_string(),
+            mime_type,
+            from_cache: true,
+            engine_used: "edge".to_string(),
+            fallback_notice,
+            chunks,
+        });
+    }
+
+    let audio = tts::edge::synthesize_edge(voice, &request.language, &request.speed, &chunks)
+        .await
+        .map_err(|e| format!("Edge TTS seslendirme başarısız: {e}"))?;
+
+    let saved = cache::write_cache(cache_dir, &key, &audio.extension, &audio.bytes)?;
+
+    Ok(TtsResult {
+        cache_key: key,
+        audio_path: saved.to_string_lossy().to_string(),
+        mime_type: audio.mime_type,
+        from_cache: false,
+        engine_used: "edge".to_string(),
+        fallback_notice,
+        chunks,
+    })
+}
+
+#[tauri::command]
+pub fn read_source_file(path: String) -> Result<SourceDocument, String> {
+    docx_reader::read_source_document(Path::new(&path))
+}
+
+#[tauri::command]
+pub async fn prepare_tts(app: AppHandle, request: TtsRequest) -> Result<TtsResult, String> {
+    let trimmed_text = request.text.trim();
+    if trimmed_text.is_empty() {
+        return Err("Seslendirilecek metin boş olamaz.".to_string());
+    }
+
+    let config_dir = resolve_app_data_dir(&app)?;
+    let cache_dir = resolve_cache_dir(&app)?;
+    let app_settings = settings::load_settings(&config_dir);
+    let chunks = tts::chunker::chunk_text(trimmed_text, 3000);
+
+    if chunks.is_empty() {
+        return Err("Metin parçalanamadı.".to_string());
+    }
+
+    if request.engine == "edge" {
+        let voice = edge_voice_for_language(
+            request.voice.as_deref(),
+            &request.language,
+            &app_settings,
+        );
+        return synthesize_with_edge_cached(&cache_dir, &request, chunks, &voice, None).await;
+    }
+
+    let model = match request.model.as_deref().map(str::trim) {
+        Some(m) if !m.is_empty() => m.to_string(),
+        _ => match request.engine.as_str() {
+            "gemini-flash" => "gemini-3.8-flash-tts".to_string(),
+            "gemini-lite" => "gemini-3.8-flash-lite-tts".to_string(),
+            _ => app_settings.default_gemini_model.clone(),
+        },
+    };
+
+    let voice = match request.voice.as_deref().map(str::trim) {
+        Some(v) if !v.is_empty() => v.to_string(),
+        _ => app_settings.default_gemini_voice.clone(),
+    };
+
+    let engine_id = format!("gemini:{model}");
+    let cache_key = cache::build_cache_key(
+        trimmed_text,
+        &request.language,
+        &request.speed,
+        &request.tone,
+        &engine_id,
+        &voice,
+    );
+
+    if let Some((path, mime_type)) = cache::lookup_cache(&cache_dir, &cache_key) {
+        return Ok(TtsResult {
+            cache_key,
+            audio_path: path.to_string_lossy().to_string(),
+            mime_type,
+            from_cache: true,
+            engine_used: request.engine.clone(),
+            fallback_notice: None,
+            chunks,
+        });
+    }
+
+    let api_key = app_settings.gemini_api_key.trim();
+    if api_key.is_empty() {
+        let edge_voice = edge_voice_for_language(None, &request.language, &app_settings);
+        return synthesize_with_edge_cached(
+            &cache_dir,
+            &request,
+            chunks,
+            &edge_voice,
+            Some(
+                "Gemini API anahtarı kayıtlı değil; anahtarsız Edge TTS kullanıldı (özel karakter tonları uygulanmaz)."
+                    .to_string(),
+            ),
+        )
+        .await;
+    }
+
+    match tts::gemini::synthesize_gemini(
+        api_key,
+        &model,
+        &voice,
+        &request.language,
+        &request.speed,
+        &request.tone,
+        &chunks,
+    )
+    .await
+    {
+        Ok(audio) => {
+            let saved = cache::write_cache(&cache_dir, &cache_key, &audio.extension, &audio.bytes)?;
+            Ok(TtsResult {
+                cache_key,
+                audio_path: saved.to_string_lossy().to_string(),
+                mime_type: audio.mime_type,
+                from_cache: false,
+                engine_used: request.engine.clone(),
+                fallback_notice: None,
+                chunks,
+            })
+        }
+        Err(TtsSynthError::RateLimited(_)) => {
+            let edge_voice = edge_voice_for_language(None, &request.language, &app_settings);
+            synthesize_with_edge_cached(
+                &cache_dir,
+                &request,
+                chunks,
+                &edge_voice,
+                Some(
+                    "Gemini Free Tier kota sınırına ulaşıldı (429); otomatik olarak Edge TTS'ye geçildi (özel karakter tonları uygulanmaz)."
+                        .to_string(),
+                ),
+            )
+            .await
+        }
+        Err(TtsSynthError::MissingApiKey(msg)) => {
+            Err(format!("Gemini API anahtarı geçersiz veya yetkisiz: {msg}"))
+        }
+        Err(TtsSynthError::ProviderError(msg)) => Err(format!("Gemini TTS hatası: {msg}")),
+    }
+}
+
+#[tauri::command]
+pub fn read_binary_file(path: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = std::fs::read(&path).map_err(|e| format!("Ses dosyası okunamadı ({path}): {e}"))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+pub fn get_cache_stats(app: AppHandle) -> Result<CacheStats, String> {
+    let cache_dir = resolve_cache_dir(&app)?;
+    cache::get_cache_stats(&cache_dir)
+}
+
+#[tauri::command]
+pub fn clear_tts_cache(app: AppHandle) -> Result<CacheStats, String> {
+    let cache_dir = resolve_cache_dir(&app)?;
+    cache::clear_cache(&cache_dir)
+}
+
+#[tauri::command]
+pub fn save_session(
+    app: AppHandle,
+    payload: SaveSessionPayload,
+) -> Result<SessionMetadata, String> {
+    let config_dir = resolve_app_data_dir(&app)?;
+    let app_settings = settings::load_settings(&config_dir);
+    let sessions_dir = resolve_sessions_dir(&app, &app_settings)?;
+    sessions::save_session(&sessions_dir, payload)
+}
+
+#[tauri::command]
+pub fn update_session_mix(
+    app: AppHandle,
+    payload: UpdateMixPayload,
+) -> Result<SessionMetadata, String> {
+    let config_dir = resolve_app_data_dir(&app)?;
+    let app_settings = settings::load_settings(&config_dir);
+    let sessions_dir = resolve_sessions_dir(&app, &app_settings)?;
+    sessions::update_session_mix(&sessions_dir, payload)
+}
+
+#[tauri::command]
+pub fn list_sessions(app: AppHandle) -> Result<Vec<SessionMetadata>, String> {
+    let config_dir = resolve_app_data_dir(&app)?;
+    let app_settings = settings::load_settings(&config_dir);
+    let sessions_dir = resolve_sessions_dir(&app, &app_settings)?;
+    sessions::list_sessions(&sessions_dir)
+}
+
+#[tauri::command]
+pub fn get_settings(app: AppHandle) -> Result<AppSettings, String> {
+    let config_dir = resolve_app_data_dir(&app)?;
+    Ok(settings::load_settings(&config_dir))
+}
+
+#[tauri::command]
+pub fn save_settings(app: AppHandle, settings: AppSettings) -> Result<AppSettings, String> {
+    let config_dir = resolve_app_data_dir(&app)?;
+    crate::storage::settings::save_settings(&config_dir, &settings)
+}
+
+#[tauri::command]
+pub fn open_path_in_explorer(app: AppHandle, path: String) -> Result<(), String> {
+    app.opener()
+        .open_path(path, None::<&str>)
+        .map_err(|e| format!("Klasör açılamadı: {e}"))
+}

@@ -1,0 +1,398 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+use chrono::{DateTime, Local};
+use uuid::Uuid;
+
+use crate::models::{SaveSessionPayload, SessionMetadata, UpdateMixPayload};
+use crate::storage::atomic_write;
+
+pub fn sanitize_folder_slug(title: &str) -> String {
+    let mut result = String::new();
+    let mut prev_dash = false;
+
+    for ch in title.chars() {
+        let mapped = match ch {
+            'ç' | 'Ç' => Some('c'),
+            'ğ' | 'Ğ' => Some('g'),
+            'ı' | 'İ' | 'I' => Some('i'),
+            'ö' | 'Ö' => Some('o'),
+            'ş' | 'Ş' => Some('s'),
+            'ü' | 'Ü' => Some('u'),
+            c if c.is_ascii_alphanumeric() => Some(c.to_ascii_lowercase()),
+            _ => None,
+        };
+
+        match mapped {
+            Some(c) => {
+                result.push(c);
+                prev_dash = false;
+            }
+            None => {
+                if !result.is_empty() && !prev_dash {
+                    result.push('-');
+                    prev_dash = true;
+                }
+            }
+        }
+    }
+
+    let trimmed = result.trim_matches('-');
+    let capped: String = trimmed.chars().take(48).collect();
+    let final_slug = capped.trim_matches('-');
+
+    if final_slug.is_empty() {
+        "oturum".to_string()
+    } else {
+        final_slug.to_string()
+    }
+}
+
+pub fn next_attempt_folder(sessions_dir: &Path, slug: &str) -> (u32, String, PathBuf) {
+    let prefix = format!("{slug}_deneme-");
+    let mut max_attempt = 0u32;
+
+    if let Ok(entries) = fs::read_dir(sessions_dir) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                if let Some(suffix) = name.strip_prefix(&prefix) {
+                    if let Ok(num) = suffix.parse::<u32>() {
+                        if num > max_attempt {
+                            max_attempt = num;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut attempt = max_attempt.saturating_add(1);
+    loop {
+        let folder_name = format!("{slug}_deneme-{attempt:02}");
+        let full_path = sessions_dir.join(&folder_name);
+        if !full_path.exists() {
+            return (attempt, folder_name, full_path);
+        }
+        attempt = attempt.saturating_add(1);
+    }
+}
+
+fn decode_base64_audio(input: &str) -> Result<Vec<u8>, String> {
+    let raw = if input.starts_with("data:") {
+        input
+            .split_once(";base64,")
+            .map(|(_, b64)| b64)
+            .unwrap_or(input)
+    } else {
+        input
+    };
+    BASE64_STANDARD
+        .decode(raw.trim())
+        .map_err(|e| format!("Failed to decode base64 audio: {e}"))
+}
+
+pub fn save_session(
+    sessions_dir: &Path,
+    payload: SaveSessionPayload,
+) -> Result<SessionMetadata, String> {
+    fs::create_dir_all(sessions_dir).map_err(|e| {
+        format!(
+            "Failed to create sessions directory {}: {e}",
+            sessions_dir.display()
+        )
+    })?;
+
+    let tts_src = Path::new(&payload.tts_audio_path);
+    if !tts_src.is_file() {
+        return Err(format!(
+            "Original TTS audio file not found: {}",
+            tts_src.display()
+        ));
+    }
+
+    let clean_bytes = decode_base64_audio(&payload.clean_wav_base64)?;
+    let mix_bytes = decode_base64_audio(&payload.mix_wav_base64)?;
+
+    let slug = sanitize_folder_slug(&payload.source_title);
+    let (attempt_number, folder_name, folder_path) = next_attempt_folder(sessions_dir, &slug);
+
+    fs::create_dir_all(&folder_path).map_err(|e| {
+        format!(
+            "Failed to create session directory {}: {e}",
+            folder_path.display()
+        )
+    })?;
+
+    let result = (|| -> Result<SessionMetadata, String> {
+        let ext = tts_src
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .filter(|e| !e.is_empty())
+            .unwrap_or_else(|| "wav".to_string());
+
+        let original_audio_path = folder_path.join(format!("original.{ext}"));
+        fs::copy(tts_src, &original_audio_path).map_err(|e| {
+            format!(
+                "Failed to copy original TTS audio to {}: {e}",
+                original_audio_path.display()
+            )
+        })?;
+
+        let clean_audio_path = folder_path.join("clean.wav");
+        atomic_write(&clean_audio_path, &clean_bytes)?;
+
+        let mix_audio_path = folder_path.join("mix.wav");
+        atomic_write(&mix_audio_path, &mix_bytes)?;
+
+        let metadata = SessionMetadata {
+            id: Uuid::new_v4().to_string(),
+            folder_name,
+            folder_path: folder_path.to_string_lossy().to_string(),
+            source_title: payload.source_title,
+            attempt_number,
+            created_at: Local::now().to_rfc3339(),
+            language: payload.language,
+            speed: payload.speed,
+            tone: payload.tone,
+            engine_used: payload.engine_used,
+            source_text: payload.source_text,
+            original_audio_path: original_audio_path.to_string_lossy().to_string(),
+            clean_audio_path: clean_audio_path.to_string_lossy().to_string(),
+            mix_audio_path: mix_audio_path.to_string_lossy().to_string(),
+            original_gain: payload.original_gain,
+            translation_gain: payload.translation_gain,
+            sync_offset_ms: payload.sync_offset_ms,
+            normalize: payload.normalize,
+            stereo_split: payload.stereo_split,
+            duration_sec: payload.duration_sec,
+        };
+
+        let json_bytes = serde_json::to_vec_pretty(&metadata)
+            .map_err(|e| format!("Failed to serialize session metadata: {e}"))?;
+        let meta_path = folder_path.join("session.json");
+        atomic_write(&meta_path, &json_bytes)?;
+
+        Ok(metadata)
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&folder_path);
+    }
+
+    result
+}
+
+pub fn update_session_mix(
+    sessions_dir: &Path,
+    payload: UpdateMixPayload,
+) -> Result<SessionMetadata, String> {
+    if !sessions_dir.exists() {
+        return Err(format!("Session not found: {}", payload.session_id));
+    }
+
+    let mix_bytes = decode_base64_audio(&payload.mix_wav_base64)?;
+
+    let entries = fs::read_dir(sessions_dir).map_err(|e| {
+        format!(
+            "Failed to read sessions directory {}: {e}",
+            sessions_dir.display()
+        )
+    })?;
+
+    for entry in entries.flatten() {
+        let folder_path = entry.path();
+        if !folder_path.is_dir() {
+            continue;
+        }
+        let meta_path = folder_path.join("session.json");
+        let Ok(content) = fs::read_to_string(&meta_path) else {
+            continue;
+        };
+        let Ok(mut metadata) = serde_json::from_str::<SessionMetadata>(&content) else {
+            continue;
+        };
+        if metadata.id != payload.session_id {
+            continue;
+        }
+
+        let mix_path = folder_path.join("mix.wav");
+        atomic_write(&mix_path, &mix_bytes)?;
+
+        metadata.mix_audio_path = mix_path.to_string_lossy().to_string();
+        metadata.original_gain = payload.original_gain;
+        metadata.translation_gain = payload.translation_gain;
+        metadata.sync_offset_ms = payload.sync_offset_ms;
+        metadata.normalize = payload.normalize;
+        metadata.stereo_split = payload.stereo_split;
+
+        let json_bytes = serde_json::to_vec_pretty(&metadata)
+            .map_err(|e| format!("Failed to serialize updated session metadata: {e}"))?;
+        atomic_write(&meta_path, &json_bytes)?;
+
+        return Ok(metadata);
+    }
+
+    Err(format!("Session not found: {}", payload.session_id))
+}
+
+pub fn list_sessions(sessions_dir: &Path) -> Result<Vec<SessionMetadata>, String> {
+    if !sessions_dir.exists() {
+        return Ok(Vec::new());
+    }
+
+    let entries = fs::read_dir(sessions_dir).map_err(|e| {
+        format!(
+            "Failed to read sessions directory {}: {e}",
+            sessions_dir.display()
+        )
+    })?;
+
+    let mut sessions = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let meta_path = path.join("session.json");
+        if let Ok(content) = fs::read_to_string(&meta_path) {
+            if let Ok(metadata) = serde_json::from_str::<SessionMetadata>(&content) {
+                sessions.push(metadata);
+            }
+        }
+    }
+
+    sessions.sort_by(|a, b| {
+        let ta = DateTime::parse_from_rfc3339(&a.created_at).ok();
+        let tb = DateTime::parse_from_rfc3339(&b.created_at).ok();
+        let time_ord = match (ta, tb) {
+            (Some(da), Some(db)) => db.cmp(&da),
+            _ => b.created_at.cmp(&a.created_at),
+        };
+        time_ord
+            .then_with(|| b.attempt_number.cmp(&a.attempt_number))
+            .then_with(|| b.folder_name.cmp(&a.folder_name))
+    });
+
+    Ok(sessions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::cache::{clear_cache, write_cache};
+    use tempfile::tempdir;
+
+    fn sample_payload(title: &str, tts_audio_path: &Path) -> SaveSessionPayload {
+        SaveSessionPayload {
+            source_title: title.to_string(),
+            source_text: "Birleşmiş Milletler konuşması".to_string(),
+            language: "tr".to_string(),
+            speed: "normal".to_string(),
+            tone: "formal".to_string(),
+            engine_used: "gemini".to_string(),
+            tts_audio_path: tts_audio_path.to_string_lossy().to_string(),
+            clean_wav_base64: BASE64_STANDARD.encode(b"CLEAN_WAV_DATA"),
+            mix_wav_base64: BASE64_STANDARD.encode(b"MIX_WAV_DATA_V1"),
+            original_gain: 0.3,
+            translation_gain: 0.8,
+            sync_offset_ms: 0,
+            normalize: true,
+            stereo_split: false,
+            duration_sec: 12.5,
+        }
+    }
+
+    #[test]
+    fn turkish_slug_sanitization() {
+        assert_eq!(
+            sanitize_folder_slug("İklim Değişikliği & Çevre Özeti: Şehir Üssü!"),
+            "iklim-degisikligi-cevre-ozeti-sehir-ussu"
+        );
+        assert_eq!(sanitize_folder_slug("ÇĞİIÖŞÜ çğıöşü"), "cgiiosu-cgiosu");
+        assert_eq!(sanitize_folder_slug("   ---!!!---   "), "oturum");
+        let long_title = "a".repeat(60);
+        assert_eq!(sanitize_folder_slug(&long_title).len(), 48);
+    }
+
+    #[test]
+    fn attempt_numbering_increments_without_overwriting() {
+        let dir = tempdir().unwrap();
+        let sessions_dir = dir.path().join("sessions");
+        fs::create_dir_all(&sessions_dir).unwrap();
+
+        let (n1, f1, p1) = next_attempt_folder(&sessions_dir, "bm-konusma");
+        assert_eq!(n1, 1);
+        assert_eq!(f1, "bm-konusma_deneme-01");
+        fs::create_dir_all(&p1).unwrap();
+
+        let (n2, f2, p2) = next_attempt_folder(&sessions_dir, "bm-konusma");
+        assert_eq!(n2, 2);
+        assert_eq!(f2, "bm-konusma_deneme-02");
+        assert_ne!(p1, p2);
+    }
+
+    #[test]
+    fn save_session_is_independent_of_cache_and_supports_mix_update() {
+        let dir = tempdir().unwrap();
+        let cache_dir = dir.path().join("cache");
+        let sessions_dir = dir.path().join("sessions");
+
+        let cached_tts = write_cache(&cache_dir, "abc123", "mp3", b"ORIGINAL_TTS_MP3").unwrap();
+
+        let s1 = save_session(&sessions_dir, sample_payload("NATO Zirvesi", &cached_tts)).unwrap();
+        assert_eq!(s1.attempt_number, 1);
+        assert_eq!(s1.folder_name, "nato-zirvesi_deneme-01");
+        assert!(Path::new(&s1.original_audio_path).ends_with("original.mp3"));
+
+        clear_cache(&cache_dir).unwrap();
+        assert!(!cached_tts.exists());
+        assert_eq!(fs::read(&s1.original_audio_path).unwrap(), b"ORIGINAL_TTS_MP3");
+        assert_eq!(fs::read(&s1.clean_audio_path).unwrap(), b"CLEAN_WAV_DATA");
+        assert_eq!(fs::read(&s1.mix_audio_path).unwrap(), b"MIX_WAV_DATA_V1");
+
+        let cached_tts_2 = write_cache(&cache_dir, "def456", "wav", b"ORIGINAL_TTS_WAV").unwrap();
+        let s2 = save_session(&sessions_dir, sample_payload("NATO Zirvesi", &cached_tts_2)).unwrap();
+        assert_eq!(s2.attempt_number, 2);
+        assert_eq!(s2.folder_name, "nato-zirvesi_deneme-02");
+        assert!(Path::new(&s2.original_audio_path).ends_with("original.wav"));
+
+        let updated = update_session_mix(
+            &sessions_dir,
+            UpdateMixPayload {
+                session_id: s1.id.clone(),
+                mix_wav_base64: BASE64_STANDARD.encode(b"MIX_WAV_DATA_V2"),
+                original_gain: 0.45,
+                translation_gain: 0.95,
+                sync_offset_ms: -120,
+                normalize: false,
+                stereo_split: true,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(updated.id, s1.id);
+        assert_eq!(updated.original_gain, 0.45);
+        assert_eq!(updated.translation_gain, 0.95);
+        assert_eq!(updated.sync_offset_ms, -120);
+        assert!(!updated.normalize);
+        assert!(updated.stereo_split);
+        assert_eq!(fs::read(&updated.mix_audio_path).unwrap(), b"MIX_WAV_DATA_V2");
+
+        let listed = list_sessions(&sessions_dir).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].id, s2.id);
+        assert_eq!(listed[1].id, s1.id);
+        assert_eq!(listed[1].sync_offset_ms, -120);
+    }
+
+    #[test]
+    fn list_sessions_handles_missing_dir() {
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join("does-not-exist");
+        let sessions = list_sessions(&missing).unwrap();
+        assert!(sessions.is_empty());
+    }
+}
