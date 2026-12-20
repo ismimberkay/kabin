@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AppSettings,
   CacheStats,
@@ -18,8 +19,8 @@ export async function pickSourceFile(): Promise<string | null> {
     title: "Konuşma Metni Seç",
     filters: [
       {
-        name: "Metin Belgeleri",
-        extensions: ["txt", "docx"],
+        name: "Belgeler (.txt, .docx, .pdf)",
+        extensions: ["txt", "docx", "pdf"],
       },
     ],
   });
@@ -78,4 +79,8 @@ export async function saveSettings(settings: AppSettings): Promise<AppSettings> 
 
 export async function openPathInExplorer(path: string): Promise<void> {
   return invoke<void>("open_path_in_explorer", { path });
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  return openUrl(url);
 }

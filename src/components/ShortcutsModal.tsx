@@ -34,11 +34,15 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
   const modKey = isApple ? "⌘" : "Ctrl";
 
   const shortcuts: ShortcutRow[] = [
+    { keys: [modKey, "O"], description: "Kaynak metin dosyası yükle (.txt / .docx / .pdf)" },
+    { keys: [modKey, "↵"], description: "Konuşma sesini hazırla" },
+    { keys: [modKey, isApple ? "⇧" : "Shift", "↵"], description: "Hazır sesle pratiğe başla" },
     { keys: ["T"], description: "Pratik sırasında metni aç veya gizle" },
-    { keys: ["Space"], description: "Aktif kaydı durdurup kaydet (metin alanı dışındayken)" },
+    { keys: ["Space"], description: "Kaydı durdurup kaydet (Kabin) / Oynat-Duraklat (Miks)" },
     { keys: [modKey, ","], description: "Ayarlar penceresini aç" },
+    { keys: [modKey, "S"], description: "Ayarları kaydet (Ayarlar açıkken)" },
     { keys: ["?"], description: "Kısayol penceresini aç" },
-    { keys: ["Esc"], description: "Açık pencereyi kapat" },
+    { keys: ["Esc"], description: "Açık pencereyi kapat veya geri sayımı iptal et" },
   ];
 
   return (
@@ -51,11 +55,11 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md border border-line-default bg-surface-card p-6"
+        className="w-full max-w-lg border border-line-default bg-surface-card p-5"
         style={{ borderRadius: "var(--radius-panel)", boxShadow: "var(--shadow-modal)" }}
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="mb-5 flex items-center justify-between">
+        <div className="mb-4 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-amber-soft text-accent-amber">
               <Keyboard className="h-4 w-4" aria-hidden="true" />
@@ -74,18 +78,18 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
           </button>
         </div>
 
-        <ul className="space-y-2.5">
+        <ul className="space-y-2">
           {shortcuts.map((row) => (
             <li
               key={row.description}
-              className="flex items-center justify-between gap-4 rounded-lg border border-line-subtle bg-surface-input px-3.5 py-2.5"
+              className="flex items-center justify-between gap-4 rounded-lg border border-line-subtle bg-surface-input px-3.5 py-2"
             >
-              <span className="text-sm text-ink-secondary">{row.description}</span>
+              <span className="text-xs text-ink-secondary">{row.description}</span>
               <span className="flex shrink-0 items-center gap-1">
                 {row.keys.map((keyLabel) => (
                   <kbd
                     key={keyLabel}
-                    className="rounded border border-line-default bg-surface-raised px-2 py-0.5 font-mono text-xs font-medium text-ink-primary"
+                    className="studio-kbd"
                   >
                     {keyLabel}
                   </kbd>
@@ -95,13 +99,14 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
           ))}
         </ul>
 
-        <div className="mt-5 flex justify-end">
+        <div className="mt-4 flex justify-end">
           <button
             type="button"
             onClick={onClose}
-            className="studio-btn rounded-lg border border-line-default bg-surface-raised px-4 py-2 text-sm font-medium text-ink-primary hover:border-line-strong"
+            className="studio-btn inline-flex items-center gap-2 rounded-lg border border-line-default bg-surface-raised px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-strong"
           >
             Kapat
+            <kbd className="studio-kbd">Esc</kbd>
           </button>
         </div>
       </div>

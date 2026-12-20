@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MixSettings } from "../../types/app";
 import {
   computeRms,
@@ -8,6 +8,14 @@ import {
   resampleLinear,
   softLimit,
 } from "../mixer";
+import {
+  downmixInputChannels,
+  extractFloat32Chunk,
+  measureSignalStats,
+  MicMonitor,
+  PcmRecorder,
+  readAppliedConstraints,
+} from "../recorder";
 import {
   computeActiveParagraphIndex,
   generateFallbackTitle,
@@ -351,5 +359,574 @@ describe("textProgress", () => {
     ).toBe("2026-12-20_avrupa-birliginin-cagdas-iklim");
 
     expect(generateFallbackTitle("   !!!   ", fixedDate)).toBe("2026-12-20_metin");
+  });
+});
+
+describe("recorder DSP & constraint helpers", () => {
+  it("extractFloat32Chunk handles Float32Array, raw ArrayBuffer, and views safely", () => {
+    const f32 = new Float32Array([0.25, -0.5, 0.75]);
+    expect(extractFloat32Chunk(f32)).toBe(f32);
+
+    const copiedBuffer = f32.buffer.slice(0);
+    const fromBuffer = extractFloat32Chunk(copiedBuffer);
+    expect(fromBuffer).toBeInstanceOf(Float32Array);
+    expect(Array.from(fromBuffer ?? [])).toEqual([0.25, -0.5, 0.75]);
+
+    const view = new Uint8Array(copiedBuffer);
+    const fromView = extractFloat32Chunk(view);
+    expect(fromView).toBeInstanceOf(Float32Array);
+    expect(Array.from(fromView ?? [])).toEqual([0.25, -0.5, 0.75]);
+
+    expect(extractFloat32Chunk(new Float32Array(0))).toBeNull();
+    expect(extractFloat32Chunk(new ArrayBuffer(3))).toBeNull();
+    expect(extractFloat32Chunk(null)).toBeNull();
+    expect(extractFloat32Chunk("invalid")).toBeNull();
+  });
+
+  it("downmixInputChannels preserves mono and captures channel-2 audio when channel-1 is silent", () => {
+    const monoSrc = new Float32Array([0.2, -0.4, 0.6]);
+    const monoOut = downmixInputChannels([monoSrc]);
+    expect(Array.from(monoOut)).toEqual(Array.from(monoSrc));
+    expect(monoOut).not.toBe(monoSrc);
+
+    const silentLeft = new Float32Array([0, 0, 0, 0]);
+    const activeRight = new Float32Array([0.4, -0.6, 0.8, -0.2]);
+    const downmixed = downmixInputChannels([silentLeft, activeRight]);
+    expect(downmixed[0]).toBeCloseTo(0.2, 6);
+    expect(downmixed[1]).toBeCloseTo(-0.3, 6);
+    expect(downmixed[2]).toBeCloseTo(0.4, 6);
+    expect(downmixed[3]).toBeCloseTo(-0.1, 6);
+  });
+
+  it("measureSignalStats detects digital silence and computes active peak/rms", () => {
+    expect(measureSignalStats(new Float32Array(0))).toEqual({
+      rms: 0,
+      peak: 0,
+      isSilent: true,
+    });
+    expect(measureSignalStats(new Float32Array(128))).toEqual({
+      rms: 0,
+      peak: 0,
+      isSilent: true,
+    });
+
+    const active = new Float32Array([0.2, -0.5, 0.3, -0.1]);
+    const stats = measureSignalStats(active);
+    expect(stats.isSilent).toBe(false);
+    expect(stats.peak).toBeCloseTo(0.5, 6);
+    expect(stats.rms).toBeCloseTo(Math.sqrt((0.04 + 0.25 + 0.09 + 0.01) / 4), 6);
+  });
+
+  it("readAppliedConstraints extracts boolean settings and device label from track", () => {
+    const fakeStream = {
+      getAudioTracks: () => [
+        {
+          label: "  Studio USB Mic  ",
+          getSettings: () => ({
+            echoCancellation: false,
+            autoGainControl: true,
+            noiseSuppression: true,
+          }),
+        },
+      ],
+    } as unknown as MediaStream;
+
+    expect(readAppliedConstraints(fakeStream)).toEqual({
+      echoCancellation: false,
+      autoGainControl: true,
+      noiseSuppression: true,
+      deviceLabel: "Studio USB Mic",
+    });
+    expect(readAppliedConstraints(null)).toEqual({});
+  });
+});
+
+interface MockTrackControl {
+  track: {
+    enabled: boolean;
+    readyState: string;
+    label: string;
+    stop: ReturnType<typeof vi.fn>;
+    getSettings: ReturnType<typeof vi.fn>;
+    applyConstraints: ReturnType<typeof vi.fn>;
+  };
+  stream: MediaStream;
+}
+
+function createMockStream(initialSettings: {
+  echoCancellation?: boolean;
+  autoGainControl?: boolean;
+  noiseSuppression?: boolean;
+  label?: string;
+}): MockTrackControl {
+  const settings = {
+    echoCancellation: initialSettings.echoCancellation,
+    autoGainControl: initialSettings.autoGainControl,
+    noiseSuppression: initialSettings.noiseSuppression,
+  };
+  const track = {
+    enabled: true,
+    readyState: "live",
+    label: initialSettings.label ?? "Mock Studio Mic",
+    stop: vi.fn(),
+    getSettings: vi.fn(() => ({ ...settings })),
+    applyConstraints: vi.fn(async (next: MediaTrackConstraints) => {
+      if (typeof next.echoCancellation === "boolean") {
+        settings.echoCancellation = next.echoCancellation;
+      }
+      if (typeof next.autoGainControl === "boolean") {
+        settings.autoGainControl = next.autoGainControl;
+      }
+      if (typeof next.noiseSuppression === "boolean") {
+        settings.noiseSuppression = next.noiseSuppression;
+      }
+    }),
+  };
+
+  const stream = {
+    getAudioTracks: () => [track],
+    getTracks: () => [track],
+  } as unknown as MediaStream;
+
+  return { track, stream };
+}
+
+describe("PcmRecorder & MicMonitor integration", () => {
+  const originalNavigator = globalThis.navigator;
+  const originalAudioContext = globalThis.AudioContext;
+  const originalAudioWorkletNode = globalThis.AudioWorkletNode;
+  const originalRaf = globalThis.requestAnimationFrame;
+  const originalCancelRaf = globalThis.cancelAnimationFrame;
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    Object.defineProperty(globalThis, "navigator", {
+      value: originalNavigator,
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "AudioContext", {
+      value: originalAudioContext,
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "AudioWorkletNode", {
+      value: originalAudioWorkletNode,
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "requestAnimationFrame", {
+      value: originalRaf,
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "cancelAnimationFrame", {
+      value: originalCancelRaf,
+      configurable: true,
+    });
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
+  });
+
+  it("captures ArrayBuffer frames from AudioWorkletNode with non-zero silent sink and zero loopback", async () => {
+    const mock = createMockStream({
+      echoCancellation: false,
+      autoGainControl: false,
+      noiseSuppression: false,
+    });
+
+    Object.defineProperty(globalThis, "navigator", {
+      value: {
+        mediaDevices: {
+          getUserMedia: vi.fn(async () => mock.stream),
+        },
+      },
+      configurable: true,
+    });
+
+    URL.createObjectURL = vi.fn(() => "blob:mock-worklet");
+    URL.revokeObjectURL = vi.fn();
+
+    let createdWorklet: {
+      port: { onmessage: ((ev: MessageEvent<unknown>) => void) | null };
+      onprocessorerror: ((ev: Event) => void) | null;
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    } | null = null;
+
+    class MockWorkletNode {
+      public port = { onmessage: null as ((ev: MessageEvent<unknown>) => void) | null };
+      public onprocessorerror: ((ev: Event) => void) | null = null;
+      public connect = vi.fn(() => {
+        setTimeout(() => {
+          const payload = new Float32Array([0.3, -0.4, 0.5, -0.2]);
+          this.port.onmessage?.({ data: payload.buffer } as MessageEvent<unknown>);
+        }, 5);
+      });
+      public disconnect = vi.fn();
+      constructor() {
+        createdWorklet = this;
+      }
+    }
+
+    const gainRecords: number[] = [];
+
+    class MockAudioContext {
+      public state: AudioContextState = "running";
+      public sampleRate = 48000;
+      public currentTime = 0;
+      public destination = {};
+      public onstatechange: (() => void) | null = null;
+      public audioWorklet = {
+        addModule: vi.fn(async () => undefined),
+      };
+      public resume = vi.fn(async () => {
+        this.state = "running";
+      });
+      public close = vi.fn(async () => {
+        this.state = "closed";
+      });
+      public createMediaStreamSource = vi.fn(() => ({
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      public createGain = vi.fn(() => ({
+        gain: {
+          value: 1,
+          setValueAtTime: vi.fn((val: number) => {
+            gainRecords.push(val);
+          }),
+          setTargetAtTime: vi.fn(),
+          cancelScheduledValues: vi.fn(),
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      public createScriptProcessor = vi.fn();
+    }
+
+    Object.defineProperty(globalThis, "AudioWorkletNode", {
+      value: MockWorkletNode,
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "AudioContext", {
+      value: MockAudioContext,
+      configurable: true,
+    });
+
+    const recorder = new PcmRecorder();
+    await recorder.start({
+      echoCancellation: false,
+      autoGainControl: false,
+      noiseSuppression: false,
+      monitorOutput: true,
+    });
+
+    expect(createdWorklet).not.toBeNull();
+    expect(gainRecords[0]).toBeGreaterThan(0);
+    expect(gainRecords[0]).toBeLessThan(1e-4);
+
+    const recorded = await recorder.stop();
+    expect(recorded.captureEngine).toBe("worklet");
+    expect(recorded.samples.length).toBe(4);
+    expect(recorded.isSilent).toBe(false);
+    expect(recorded.peakLevel).toBeCloseTo(0.5, 5);
+  });
+
+  it("falls back to ScriptProcessorNode when AudioWorklet delivers zero frames and downmixes channel 2", async () => {
+    vi.useFakeTimers();
+
+    const mock = createMockStream({
+      echoCancellation: false,
+      autoGainControl: false,
+      noiseSuppression: false,
+    });
+
+    Object.defineProperty(globalThis, "navigator", {
+      value: {
+        mediaDevices: {
+          getUserMedia: vi.fn(async () => mock.stream),
+        },
+      },
+      configurable: true,
+    });
+
+    URL.createObjectURL = vi.fn(() => "blob:mock-dead-worklet");
+    URL.revokeObjectURL = vi.fn();
+
+    class DeadWorkletNode {
+      public port = { onmessage: null as ((ev: MessageEvent<unknown>) => void) | null };
+      public onprocessorerror: ((ev: Event) => void) | null = null;
+      public connect = vi.fn();
+      public disconnect = vi.fn();
+    }
+
+    let scriptNodeRef: {
+      onaudioprocess: ((event: AudioProcessingEvent) => void) | null;
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    } | null = null;
+
+    class MockAudioContext {
+      public state: AudioContextState = "running";
+      public sampleRate = 48000;
+      public currentTime = 0;
+      public destination = {};
+      public onstatechange: (() => void) | null = null;
+      public audioWorklet = {
+        addModule: vi.fn(async () => undefined),
+      };
+      public resume = vi.fn(async () => undefined);
+      public close = vi.fn(async () => {
+        this.state = "closed";
+      });
+      public createMediaStreamSource = vi.fn(() => ({
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      public createGain = vi.fn(() => ({
+        gain: {
+          value: 1,
+          setValueAtTime: vi.fn(),
+          setTargetAtTime: vi.fn(),
+          cancelScheduledValues: vi.fn(),
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      public createScriptProcessor = vi.fn(() => {
+        const node = {
+          onaudioprocess: null as ((event: AudioProcessingEvent) => void) | null,
+          connect: vi.fn(() => {
+            setTimeout(() => {
+              const outCh = new Float32Array([9, 9, 9, 9]);
+              node.onaudioprocess?.({
+                inputBuffer: {
+                  numberOfChannels: 2,
+                  getChannelData: (ch: number) =>
+                    ch === 0
+                      ? new Float32Array([0, 0, 0, 0])
+                      : new Float32Array([0.6, -0.8, 0.4, -0.2]),
+                },
+                outputBuffer: {
+                  numberOfChannels: 1,
+                  getChannelData: () => outCh,
+                },
+              } as unknown as AudioProcessingEvent);
+            }, 20);
+          }),
+          disconnect: vi.fn(),
+        };
+        scriptNodeRef = node;
+        return node;
+      });
+    }
+
+    Object.defineProperty(globalThis, "AudioWorkletNode", {
+      value: DeadWorkletNode,
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "AudioContext", {
+      value: MockAudioContext,
+      configurable: true,
+    });
+
+    const recorder = new PcmRecorder();
+    const startPromise = recorder.start({
+      echoCancellation: false,
+      autoGainControl: false,
+      noiseSuppression: false,
+    });
+
+    await vi.advanceTimersByTimeAsync(700);
+    await startPromise;
+
+    expect(scriptNodeRef).not.toBeNull();
+
+    const recorded = await recorder.stop();
+    expect(recorded.captureEngine).toBe("script-processor");
+    expect(recorded.samples.length).toBe(4);
+    expect(recorded.isSilent).toBe(false);
+    expect(recorded.peakLevel).toBeCloseTo(0.4, 5);
+  });
+
+  it("rejects explicitly if neither worklet nor script processor produces audio frames", async () => {
+    vi.useFakeTimers();
+
+    const mock = createMockStream({
+      echoCancellation: false,
+      autoGainControl: false,
+      noiseSuppression: false,
+    });
+
+    Object.defineProperty(globalThis, "navigator", {
+      value: {
+        mediaDevices: {
+          getUserMedia: vi.fn(async () => mock.stream),
+        },
+      },
+      configurable: true,
+    });
+
+    class MockAudioContext {
+      public state: AudioContextState = "running";
+      public sampleRate = 48000;
+      public currentTime = 0;
+      public destination = {};
+      public onstatechange: (() => void) | null = null;
+      public resume = vi.fn(async () => undefined);
+      public close = vi.fn(async () => {
+        this.state = "closed";
+      });
+      public createMediaStreamSource = vi.fn(() => ({
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      public createGain = vi.fn(() => ({
+        gain: {
+          value: 1,
+          setValueAtTime: vi.fn(),
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      public createScriptProcessor = vi.fn(() => ({
+        onaudioprocess: null,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+    }
+
+    Object.defineProperty(globalThis, "AudioContext", {
+      value: MockAudioContext,
+      configurable: true,
+    });
+
+    const recorder = new PcmRecorder();
+    const startPromise = recorder.start({
+      echoCancellation: false,
+      autoGainControl: false,
+      noiseSuppression: false,
+    });
+    const rejectionExpectation = expect(startPromise).rejects.toThrow(
+      "Mikrofondan ses verisi alınamadı"
+    );
+
+    await vi.advanceTimersByTimeAsync(2000);
+    await rejectionExpectation;
+    expect(recorder.isRecording()).toBe(false);
+  });
+
+  it("MicMonitor supports smooth self-monitoring toggle and reports live applied constraints", async () => {
+    const mock = createMockStream({
+      echoCancellation: false,
+      autoGainControl: false,
+      noiseSuppression: false,
+      label: "USB Condenser Mic",
+    });
+
+    Object.defineProperty(globalThis, "navigator", {
+      value: {
+        mediaDevices: {
+          getUserMedia: vi.fn(async () => mock.stream),
+        },
+      },
+      configurable: true,
+    });
+
+    Object.defineProperty(globalThis, "requestAnimationFrame", {
+      value: vi.fn(() => 1),
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "cancelAnimationFrame", {
+      value: vi.fn(),
+      configurable: true,
+    });
+
+    const setValueCalls: number[] = [];
+    const setTargetCalls: Array<{ target: number; tau: number }> = [];
+    let lastMonitorGainValue = -1;
+
+    class MockAudioContext {
+      public state: AudioContextState = "running";
+      public sampleRate = 48000;
+      public currentTime = 1.25;
+      public destination = {};
+      public resume = vi.fn(async () => undefined);
+      public close = vi.fn(async () => {
+        this.state = "closed";
+      });
+      public createMediaStreamSource = vi.fn(() => ({
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      public createAnalyser = vi.fn(() => ({
+        fftSize: 1024,
+        smoothingTimeConstant: 0.2,
+        getFloatTimeDomainData: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+      public createGain = vi.fn(() => ({
+        gain: {
+          get value() {
+            return lastMonitorGainValue;
+          },
+          set value(v: number) {
+            lastMonitorGainValue = v;
+          },
+          setValueAtTime: vi.fn((val: number) => {
+            lastMonitorGainValue = val;
+            setValueCalls.push(val);
+          }),
+          cancelScheduledValues: vi.fn(),
+          setTargetAtTime: vi.fn((target: number, _time: number, tau: number) => {
+            lastMonitorGainValue = target;
+            setTargetCalls.push({ target, tau });
+          }),
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }));
+    }
+
+    Object.defineProperty(globalThis, "AudioContext", {
+      value: MockAudioContext,
+      configurable: true,
+    });
+
+    const monitor = new MicMonitor();
+    const applied = await monitor.start(
+      {
+        echoCancellation: true,
+        autoGainControl: false,
+        noiseSuppression: true,
+      },
+      () => undefined
+    );
+
+    expect(mock.track.applyConstraints).toHaveBeenCalledWith({
+      echoCancellation: true,
+      autoGainControl: false,
+      noiseSuppression: true,
+    });
+    expect(applied).toEqual({
+      echoCancellation: true,
+      autoGainControl: false,
+      noiseSuppression: true,
+      deviceLabel: "USB Condenser Mic",
+    });
+    expect(monitor.getAppliedConstraints()).toEqual(applied);
+    expect(setValueCalls[0]).toBe(0);
+    expect(monitor.isMonitorOutputEnabled()).toBe(false);
+
+    monitor.setMonitorOutput(true);
+    expect(monitor.isMonitorOutputEnabled()).toBe(true);
+    expect(setTargetCalls[0]?.target).toBeCloseTo(0.85, 5);
+
+    monitor.setMonitorOutput(false);
+    expect(monitor.isMonitorOutputEnabled()).toBe(false);
+    expect(setTargetCalls[1]?.target).toBe(0);
+
+    await monitor.stop();
+    expect(monitor.isRunning()).toBe(false);
+    expect(lastMonitorGainValue).toBe(0);
   });
 });

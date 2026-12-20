@@ -18,6 +18,7 @@ import type { MixSettings, SessionMetadata } from "../types/app";
 
 export interface MixStudioProps {
   session: SessionMetadata;
+  isModalOpen?: boolean;
   onSessionUpdated: (updated: SessionMetadata) => void;
   onRetryWithSameText: (session: SessionMetadata) => void;
 }
@@ -45,6 +46,7 @@ function formatDateTr(isoString: string): string {
 
 export function MixStudio({
   session,
+  isModalOpen = false,
   onSessionUpdated,
   onRetryWithSameText,
 }: MixStudioProps) {
@@ -175,7 +177,7 @@ export function MixStudio({
     [mixSettings],
   );
 
-  const handleTogglePlay = () => {
+  const handleTogglePlay = useCallback(() => {
     const preview = previewRef.current;
     if (!preview || isLoadingAudio) {
       return;
@@ -186,7 +188,35 @@ export function MixStudio({
     } else {
       void startPlaybackFrom(currentSec >= durationSec ? 0 : currentSec);
     }
-  };
+  }, [currentSec, durationSec, isLoadingAudio, isPlaying, startPlaybackFrom]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (isModalOpen || isLoadingAudio || Boolean(loadError)) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      const tagName = target?.tagName ?? "";
+      const isInteractive =
+        tagName === "INPUT" ||
+        tagName === "TEXTAREA" ||
+        tagName === "SELECT" ||
+        tagName === "BUTTON" ||
+        Boolean(target?.isContentEditable);
+
+      if (isInteractive || event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+
+      if (event.code === "Space") {
+        event.preventDefault();
+        handleTogglePlay();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [handleTogglePlay, isLoadingAudio, isModalOpen, loadError]);
 
   const handleStop = () => {
     previewRef.current?.stop();
@@ -335,14 +365,21 @@ export function MixStudio({
               type="button"
               onClick={handleTogglePlay}
               disabled={isLoadingAudio || Boolean(loadError)}
-              aria-label={isPlaying ? "Duraklat" : "Oynat"}
-              className="studio-btn flex h-10 w-10 items-center justify-center rounded-xl bg-accent-amber text-ink-on-accent hover:bg-accent-amber-hover disabled:opacity-45"
+              aria-label={isPlaying ? "Duraklat (Space)" : "Oynat (Space)"}
+              className="studio-btn inline-flex h-10 items-center gap-2 rounded-lg bg-accent-amber px-3.5 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover disabled:opacity-45"
             >
               {isPlaying ? (
-                <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
+                <>
+                  <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                  Duraklat
+                </>
               ) : (
-                <Play className="h-4 w-4 translate-x-[1px] fill-current" aria-hidden="true" />
+                <>
+                  <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                  Oynat
+                </>
               )}
+              <kbd className="studio-kbd-on-accent">Space</kbd>
             </button>
 
             <button
@@ -350,7 +387,7 @@ export function MixStudio({
               onClick={handleStop}
               disabled={isLoadingAudio || (!isPlaying && currentSec === 0)}
               aria-label="Başa sar"
-              className="studio-btn flex h-10 w-10 items-center justify-center rounded-xl border border-line-default bg-surface-raised text-ink-secondary hover:text-ink-primary disabled:opacity-45"
+              className="studio-btn flex h-10 w-10 items-center justify-center rounded-lg border border-line-default bg-surface-raised text-ink-secondary hover:text-ink-primary disabled:opacity-45"
             >
               <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
             </button>

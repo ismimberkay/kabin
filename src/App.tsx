@@ -1,17 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  AlertTriangle,
-  Archive,
-  CheckCircle2,
-  Database,
-  Loader2,
-  Play,
-  Sparkles,
-  Volume2,
-} from "lucide-react";
+import { Archive } from "lucide-react";
 import { listAudioInputDevices, MicMonitor } from "./audio/recorder";
 import { decodeAudioBytes } from "./audio/syncPlayer";
-import type { MicOptions, VuLevels } from "./audio/types";
+import type { AppliedMicConstraints, MicOptions, VuLevels } from "./audio/types";
 import { MixStudio } from "./components/MixStudio";
 import { PracticeBooth } from "./components/PracticeBooth";
 import { SessionArchive } from "./components/SessionArchive";
@@ -49,13 +40,6 @@ interface PreparedAudioState {
   durationSec: number;
 }
 
-function formatDurationClock(seconds: number): string {
-  const safe = Math.max(0, Math.round(seconds));
-  const mins = Math.floor(safe / 60);
-  const secs = safe % 60;
-  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-}
-
 function isValidSpeedLevel(value: string): value is SpeedLevel {
   return (
     value === "beginner" ||
@@ -69,9 +53,6 @@ function resolveToneRequestKey(presetId: string, customTone: string): string {
   const trimmed = customTone.trim();
   if (trimmed.length > 0) {
     return trimmed;
-  }
-  if (presetId === "eu-parliament") {
-    return "parliament";
   }
   return presetId;
 }
@@ -95,6 +76,7 @@ export function App() {
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [expandSettingsApiGuide, setExpandSettingsApiGuide] = useState(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
 
@@ -113,6 +95,8 @@ export function App() {
   const [micError, setMicError] = useState<string | null>(null);
   const [vu, setVu] = useState<VuLevels>({ rms: 0, peak: 0, clipping: false });
   const [isMicMonitoring, setIsMicMonitoring] = useState(false);
+  const [isLoopbackEnabled, setIsLoopbackEnabled] = useState(false);
+  const [appliedConstraints, setAppliedConstraints] = useState<AppliedMicConstraints | null>(null);
 
   const [echoCancellation, setEchoCancellation] = useState(false);
   const [autoGainControl, setAutoGainControl] = useState(false);
@@ -123,6 +107,8 @@ export function App() {
   const [preparedAudio, setPreparedAudio] = useState<PreparedAudioState | null>(null);
 
   const micMonitorRef = useRef<MicMonitor | null>(null);
+  const loopbackRef = useRef<boolean>(false);
+  const filePickerTriggerRef = useRef<(() => void) | null>(null);
 
   const refreshDevices = useCallback(async () => {
     setIsRefreshingDevices(true);
@@ -199,12 +185,16 @@ export function App() {
     const shouldMonitor = activeView === "studio" && studioStage === "setup";
 
     if (!shouldMonitor) {
+      loopbackRef.current = false;
+      setIsLoopbackEnabled(false);
       const monitor = micMonitorRef.current;
       micMonitorRef.current = null;
       if (monitor) {
+        monitor.setMonitorOutput(false);
         void monitor.stop();
       }
       setIsMicMonitoring(false);
+      setAppliedConstraints(null);
       setVu({ rms: 0, peak: 0, clipping: false });
       return;
     }
@@ -216,13 +206,18 @@ export function App() {
     const startMonitor = async () => {
       setMicError(null);
       try {
-        await monitor.start(micOptions, (levels) => {
-          if (!cancelled) {
-            setVu(levels);
-          }
-        });
+        const applied = await monitor.start(
+          micOptions,
+          (levels) => {
+            if (!cancelled) {
+              setVu(levels);
+            }
+          },
+          loopbackRef.current,
+        );
         if (!cancelled) {
           setIsMicMonitoring(true);
+          setAppliedConstraints(applied);
           const updatedDevices = await listAudioInputDevices();
           if (!cancelled && updatedDevices.length > 0) {
             setDevices(updatedDevices);
@@ -231,6 +226,9 @@ export function App() {
       } catch (err) {
         if (!cancelled) {
           setIsMicMonitoring(false);
+          setAppliedConstraints(null);
+          loopbackRef.current = false;
+          setIsLoopbackEnabled(false);
           setMicError(
             err instanceof Error
               ? err.message
@@ -244,6 +242,7 @@ export function App() {
 
     return () => {
       cancelled = true;
+      monitor.setMonitorOutput(false);
       void monitor.stop();
       if (micMonitorRef.current === monitor) {
         micMonitorRef.current = null;
@@ -251,51 +250,23 @@ export function App() {
     };
   }, [activeView, studioStage, micOptions]);
 
+  const handleToggleLoopback = useCallback((enabled: boolean) => {
+    loopbackRef.current = enabled;
+    setIsLoopbackEnabled(enabled);
+    micMonitorRef.current?.setMonitorOutput(enabled);
+  }, []);
+
   useEffect(() => {
     setPreparedAudio(null);
     setPrepareError(null);
   }, [sourceText, language, speed, tonePresetId, customTone, engine]);
 
-  useEffect(() => {
-    const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
-
-    const handleGlobalKeyDown = (event: KeyboardEvent) => {
-      const hasCommandMod = isApple ? event.metaKey : event.ctrlKey;
-      if (hasCommandMod && event.key === ",") {
-        event.preventDefault();
-        if (!isRecording) {
-          setIsShortcutsOpen(false);
-          setIsSettingsOpen((prev) => !prev);
-        }
-        return;
-      }
-
-      const target = event.target as HTMLElement | null;
-      const tagName = target?.tagName ?? "";
-      const isEditable =
-        tagName === "INPUT" ||
-        tagName === "TEXTAREA" ||
-        tagName === "SELECT" ||
-        Boolean(target?.isContentEditable);
-
-      if (isEditable || event.ctrlKey || event.metaKey || event.altKey) {
-        return;
-      }
-
-      if (event.key === "?" && !isRecording) {
-        event.preventDefault();
-        setIsSettingsOpen(false);
-        setIsShortcutsOpen((prev) => !prev);
-      }
-    };
-
-    window.addEventListener("keydown", handleGlobalKeyDown);
-    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, [isRecording]);
-
-  const handlePrepareSpeech = async () => {
+  const handlePrepareSpeech = useCallback(async () => {
     if (sourceText.trim().length === 0) {
       setPrepareError("Önce seslendirilecek konuşma metnini gir veya bir dosya yükle.");
+      return;
+    }
+    if (isPreparingTts) {
       return;
     }
 
@@ -348,20 +319,112 @@ export function App() {
     } finally {
       setIsPreparingTts(false);
     }
-  };
+  }, [
+    customTone,
+    engine,
+    isPreparingTts,
+    language,
+    settings.defaultEdgeVoiceEn,
+    settings.defaultEdgeVoiceTr,
+    settings.defaultGeminiModel,
+    settings.defaultGeminiVoice,
+    sourceText,
+    speed,
+    tonePresetId,
+  ]);
 
-  const handleStartPractice = async () => {
-    if (!preparedAudio) {
+  const handleStartPractice = useCallback(async () => {
+    if (!preparedAudio || isPreparingTts) {
       return;
     }
+    loopbackRef.current = false;
+    setIsLoopbackEnabled(false);
     const monitor = micMonitorRef.current;
     micMonitorRef.current = null;
     if (monitor) {
+      monitor.setMonitorOutput(false);
       await monitor.stop();
     }
     setIsMicMonitoring(false);
+    setAppliedConstraints(null);
     setStudioStage("booth");
-  };
+  }, [isPreparingTts, preparedAudio]);
+
+  useEffect(() => {
+    const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
+
+    const handleGlobalKeyDown = (event: KeyboardEvent) => {
+      const hasCommandMod = isApple ? event.metaKey : event.ctrlKey;
+
+      if (hasCommandMod && event.key === ",") {
+        event.preventDefault();
+        if (!isRecording) {
+          setIsShortcutsOpen(false);
+          setExpandSettingsApiGuide(false);
+          setIsSettingsOpen((prev) => !prev);
+        }
+        return;
+      }
+
+      const isSetupVisible =
+        activeView === "studio" &&
+        studioStage === "setup" &&
+        !isSettingsOpen &&
+        !isShortcutsOpen;
+
+      if (isSetupVisible && hasCommandMod && event.key === "Enter") {
+        event.preventDefault();
+        if (event.shiftKey) {
+          if (preparedAudio && !isPreparingTts) {
+            void handleStartPractice();
+          }
+        } else if (sourceText.trim().length > 0 && !isPreparingTts) {
+          void handlePrepareSpeech();
+        }
+        return;
+      }
+
+      if (isSetupVisible && hasCommandMod && !event.shiftKey && (event.key === "o" || event.key === "O")) {
+        event.preventDefault();
+        if (!isPreparingTts) {
+          filePickerTriggerRef.current?.();
+        }
+        return;
+      }
+
+      const target = event.target as HTMLElement | null;
+      const tagName = target?.tagName ?? "";
+      const isEditable =
+        tagName === "INPUT" ||
+        tagName === "TEXTAREA" ||
+        tagName === "SELECT" ||
+        Boolean(target?.isContentEditable);
+
+      if (isEditable || event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+
+      if (event.key === "?" && !isRecording) {
+        event.preventDefault();
+        setIsSettingsOpen(false);
+        setIsShortcutsOpen((prev) => !prev);
+      }
+    };
+
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
+  }, [
+    activeView,
+    handlePrepareSpeech,
+    handleStartPractice,
+    isPreparingTts,
+    isRecording,
+    isSettingsOpen,
+    isShortcutsOpen,
+    preparedAudio,
+    sourceText,
+    studioStage,
+  ]);
 
   const handleSaveSettings = async (next: AppSettings) => {
     const saved = await saveSettings(next);
@@ -444,7 +507,14 @@ export function App() {
   );
 
   const toneDisplayLabel = resolveToneDisplayLabel(tonePresetId, customTone);
-  const canPrepare = sourceText.trim().length > 0 && !isPreparingTts;
+  const preparedSummary = preparedAudio
+    ? {
+        fromCache: preparedAudio.result.fromCache,
+        engineUsed: preparedAudio.result.engineUsed,
+        durationSec: preparedAudio.durationSec,
+        fallbackNotice: preparedAudio.result.fallbackNotice,
+      }
+    : null;
 
   return (
     <div className="flex min-h-[100dvh] bg-surface-canvas text-ink-primary">
@@ -458,6 +528,7 @@ export function App() {
         isRecording={isRecording}
         onOpenSettings={() => {
           if (!isRecording) {
+            setExpandSettingsApiGuide(false);
             setIsSettingsOpen(true);
           }
         }}
@@ -468,24 +539,35 @@ export function App() {
         }}
       />
 
-      <main className="studio-scrollbar min-w-0 flex-1 overflow-y-auto px-6 py-6 lg:px-8">
+      <main className="studio-scrollbar min-w-0 flex-1 overflow-y-auto px-5 py-5 lg:px-7">
         {activeView === "studio" && studioStage === "setup" && (
-          <div className="mx-auto flex w-full max-w-6xl flex-col gap-5">
-            <header className="flex flex-wrap items-end justify-between gap-3">
-              <div>
-                <span className="font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-accent-amber">
-                  Aşama 1 · Hazırlık
-                </span>
-                <h1 className="mt-1 text-2xl font-semibold tracking-tight text-ink-primary">
+          <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
+            <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle pb-3.5">
+              <div className="flex items-baseline gap-3">
+                <h1 className="text-xl font-semibold tracking-tight text-ink-primary">
                   Simultane Pratik Stüdyosu
                 </h1>
+                <span className="hidden font-mono text-[11px] uppercase tracking-[0.14em] text-accent-amber sm:inline">
+                  Hazırlık Masası
+                </span>
               </div>
-              <p className="text-xs text-ink-muted">
-                Önce metni seslendir, ardından 3-2-1 geri sayımla kabine gir.
-              </p>
+
+              <div className="flex items-center gap-2 font-mono text-[11px] text-ink-muted">
+                <span className="rounded border border-accent-amber-border bg-accent-amber-soft px-2 py-0.5 font-medium text-accent-amber">
+                  1 · Metin & Ses
+                </span>
+                <span>→</span>
+                <span className="rounded border border-line-subtle bg-surface-card px-2 py-0.5">
+                  2 · Canlı Kabin
+                </span>
+                <span>→</span>
+                <span className="rounded border border-line-subtle bg-surface-card px-2 py-0.5">
+                  3 · Miks
+                </span>
+              </div>
             </header>
 
-            <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+            <div className="grid grid-cols-1 items-stretch gap-4 xl:grid-cols-12">
               <div className="flex flex-col xl:col-span-6">
                 <SourceInputPanel
                   title={sourceTitle}
@@ -493,11 +575,17 @@ export function App() {
                   speed={speed}
                   onTitleChange={setSourceTitle}
                   onTextChange={setSourceText}
+                  onPrepareSpeech={() => void handlePrepareSpeech()}
+                  onStartPractice={() => void handleStartPractice()}
+                  isPreparingTts={isPreparingTts}
+                  prepareError={prepareError}
+                  preparedSummary={preparedSummary}
+                  filePickerTriggerRef={filePickerTriggerRef}
                   disabled={isPreparingTts}
                 />
               </div>
 
-              <div className="xl:col-span-6">
+              <div className="flex flex-col xl:col-span-6">
                 <SpeechControls
                   language={language}
                   onLanguageChange={setLanguage}
@@ -513,7 +601,10 @@ export function App() {
                   engine={engine}
                   onEngineChange={setEngine}
                   hasGeminiApiKey={settings.geminiApiKey.trim().length > 0}
-                  onOpenSettings={() => setIsSettingsOpen(true)}
+                  onOpenApiTutorial={() => {
+                    setExpandSettingsApiGuide(true);
+                    setIsSettingsOpen(true);
+                  }}
                   hideTextDuringPractice={hideTextDuringPractice}
                   onHideTextChange={setHideTextDuringPractice}
                   devices={devices}
@@ -529,6 +620,9 @@ export function App() {
                   vuPeak={vu.peak}
                   vuClipping={vu.clipping}
                   isMicMonitoring={isMicMonitoring}
+                  isLoopbackEnabled={isLoopbackEnabled}
+                  onToggleLoopback={handleToggleLoopback}
+                  appliedConstraints={appliedConstraints}
                   echoCancellation={echoCancellation}
                   autoGainControl={autoGainControl}
                   noiseSuppression={noiseSuppression}
@@ -548,94 +642,6 @@ export function App() {
                 />
               </div>
             </div>
-
-            <section className="studio-card space-y-4 p-5" aria-label="Sesi hazırlama ve pratiği başlatma">
-              {prepareError && (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2.5 rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-4 py-3 text-sm text-ink-primary"
-                >
-                  <AlertTriangle
-                    className="mt-0.5 h-4 w-4 shrink-0 text-studio-crimson"
-                    aria-hidden="true"
-                  />
-                  <span>{prepareError}</span>
-                </div>
-              )}
-
-              {preparedAudio?.result.fallbackNotice && (
-                <div
-                  role="status"
-                  className="flex items-start gap-2.5 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-4 py-3 text-xs text-ink-primary"
-                >
-                  <AlertTriangle
-                    className="mt-0.5 h-4 w-4 shrink-0 text-accent-amber"
-                    aria-hidden="true"
-                  />
-                  <span>{preparedAudio.result.fallbackNotice}</span>
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => void handlePrepareSpeech()}
-                    disabled={!canPrepare}
-                    className="studio-btn inline-flex items-center gap-2 rounded-xl border border-accent-amber-border bg-accent-amber-soft px-5 py-3 text-sm font-semibold text-accent-amber hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    {isPreparingTts ? (
-                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Sparkles className="h-4 w-4" aria-hidden="true" />
-                    )}
-                    {isPreparingTts
-                      ? "Ses Hazırlanıyor..."
-                      : preparedAudio
-                        ? "Sesi Yeniden Hazırla"
-                        : "Sesi Hazırla"}
-                  </button>
-
-                  {preparedAudio && (
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span
-                        className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-medium ${
-                          preparedAudio.result.fromCache
-                            ? "border-studio-emerald-border bg-studio-emerald-soft text-studio-emerald"
-                            : "border-accent-amber-border bg-accent-amber-soft text-accent-amber"
-                        }`}
-                      >
-                        {preparedAudio.result.fromCache ? (
-                          <Database className="h-3.5 w-3.5" aria-hidden="true" />
-                        ) : (
-                          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        )}
-                        {preparedAudio.result.fromCache ? "Önbellekten yüklendi" : "Yeni üretildi"}
-                      </span>
-
-                      <span className="inline-flex items-center gap-1.5 rounded-md border border-line-subtle bg-surface-input px-2.5 py-1 font-mono text-ink-secondary">
-                        <Volume2 className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-                        {preparedAudio.result.engineUsed}
-                      </span>
-
-                      <span className="rounded-md border border-line-subtle bg-surface-input px-2.5 py-1 font-mono tabular-nums text-ink-secondary">
-                        Süre: {formatDurationClock(preparedAudio.durationSec)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => void handleStartPractice()}
-                  disabled={!preparedAudio || isPreparingTts}
-                  className="studio-btn inline-flex items-center gap-2 rounded-xl bg-accent-amber px-6 py-3 text-sm font-semibold text-ink-on-accent hover:bg-accent-amber-hover disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-                  Pratiğe Başla
-                </button>
-              </div>
-            </section>
           </div>
         )}
 
@@ -664,6 +670,7 @@ export function App() {
             {selectedSession ? (
               <MixStudio
                 session={selectedSession}
+                isModalOpen={isSettingsOpen || isShortcutsOpen}
                 onSessionUpdated={handleSessionUpdated}
                 onRetryWithSameText={handleRetryWithSameText}
               />
@@ -695,9 +702,13 @@ export function App() {
 
       <SettingsModal
         isOpen={isSettingsOpen}
+        initialExpandApiGuide={expandSettingsApiGuide}
         settings={settings}
         cacheStats={cacheStats}
-        onClose={() => setIsSettingsOpen(false)}
+        onClose={() => {
+          setIsSettingsOpen(false);
+          setExpandSettingsApiGuide(false);
+        }}
         onSave={handleSaveSettings}
         onClearCache={handleClearCache}
       />

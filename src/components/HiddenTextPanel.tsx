@@ -61,23 +61,21 @@ export function HiddenTextPanel({
               Metni Göster
             </>
           )}
-          <kbd className="rounded bg-surface-input px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-            T
-          </kbd>
+          <kbd className="studio-kbd">T</kbd>
         </button>
       </div>
 
       {!isVisible ? (
-        <div className="flex flex-col items-center justify-center gap-3 px-6 py-12 text-center">
-          <span className="flex h-11 w-11 items-center justify-center rounded-full border border-line-subtle bg-surface-input text-ink-muted">
-            <EyeOff className="h-5 w-5" aria-hidden="true" />
+        <div className="flex flex-col items-center justify-center gap-3 px-6 py-10 text-center">
+          <span className="flex h-10 w-10 items-center justify-center rounded-full border border-line-subtle bg-surface-input text-ink-muted">
+            <EyeOff className="h-4 w-4" aria-hidden="true" />
           </span>
           <div className="max-w-sm space-y-1">
             <p className="text-sm font-medium text-ink-primary">
               Metin gerçek kabin simülasyonu için gizli
             </p>
             <p className="text-xs leading-relaxed text-ink-muted">
-              Takıldığın anda <kbd className="rounded bg-surface-raised px-1.5 py-0.5 font-mono text-[11px] text-ink-secondary">T</kbd> tuşuna basarak veya yukarıdaki düğmeyle aktif paragrafa anında göz atabilirsin.
+              Takıldığın anda <kbd className="studio-kbd mx-0.5">T</kbd> tuşuna basarak veya yukarıdaki düğmeyle aktif paragrafa anında göz atabilirsin.
             </p>
           </div>
         </div>

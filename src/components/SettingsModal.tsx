@@ -1,10 +1,26 @@
-import { useEffect, useState } from "react";
-import { Eye, EyeOff, FolderOpen, HardDrive, RotateCcw, Save, Settings, Trash2, X } from "lucide-react";
-import { pickDirectory } from "../lib/tauriApi";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  FolderOpen,
+  HardDrive,
+  RotateCcw,
+  Save,
+  Settings,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
+import { openExternalUrl, pickDirectory } from "../lib/tauriApi";
 import type { AppSettings, CacheStats } from "../types/app";
 
 export interface SettingsModalProps {
   isOpen: boolean;
+  initialExpandApiGuide?: boolean;
   settings: AppSettings;
   cacheStats: CacheStats | null;
   onClose: () => void;
@@ -12,10 +28,12 @@ export interface SettingsModalProps {
   onClearCache: () => Promise<void>;
 }
 
+const GEMINI_API_STUDIO_URL = "https://aistudio.google.com/apikey";
+
 const GEMINI_MODELS = [
   { id: "gemini-3.8-flash-lite-tts", label: "Gemini 3.8 Flash-Lite TTS (Hızlı ve ücretsiz kota dostu)" },
   { id: "gemini-3.8-flash-tts", label: "Gemini 3.8 Flash TTS (Yüksek ifade gücü)" },
-  { id: "gemini-2.5-flash-preview-tts", label: "Gemini 2.5 Flash Preview TTS" },
+  { id: "gemini-2.5-flash-preview-tts", label: "Gemini 2.5 Flash Preview TTS (Eski sürüm)" },
 ] as const;
 
 const GEMINI_VOICES = [
@@ -55,6 +73,7 @@ function formatBytes(bytes: number): string {
 
 export function SettingsModal({
   isOpen,
+  initialExpandApiGuide = false,
   settings,
   cacheStats,
   onClose,
@@ -63,48 +82,34 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [showKey, setShowKey] = useState(false);
+  const [isGuideOpen, setIsGuideOpen] = useState(false);
+  const [isOpeningUrl, setIsOpeningUrl] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isClearingCache, setIsClearingCache] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
+  const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
+  const saveShortcut = isApple ? "⌘S" : "Ctrl+S";
 
   useEffect(() => {
     if (isOpen) {
       setDraft(settings);
       setErrorMsg(null);
       setShowKey(false);
+      setIsGuideOpen(initialExpandApiGuide || settings.geminiApiKey.trim().length === 0);
+      if (initialExpandApiGuide) {
+        window.requestAnimationFrame(() => {
+          apiKeyInputRef.current?.focus();
+        });
+      }
     }
-  }, [isOpen, settings]);
+  }, [initialExpandApiGuide, isOpen, settings]);
 
-  useEffect(() => {
-    if (!isOpen) {
+  const handleSave = useCallback(async () => {
+    if (isSaving) {
       return;
     }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
-
-  if (!isOpen) {
-    return null;
-  }
-
-  const handlePickOutputDir = async () => {
-    try {
-      const selected = await pickDirectory();
-      if (selected) {
-        setDraft((prev) => ({ ...prev, outputDir: selected }));
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Klasör seçilemedi.");
-    }
-  };
-
-  const handleSave = async () => {
     setIsSaving(true);
     setErrorMsg(null);
     try {
@@ -114,6 +119,57 @@ export function SettingsModal({
       setErrorMsg(err instanceof Error ? err.message : "Ayarlar kaydedilemedi.");
     } finally {
       setIsSaving(false);
+    }
+  }, [draft, isSaving, onClose, onSave]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      const hasCommandMod = isApple ? event.metaKey : event.ctrlKey;
+      if (hasCommandMod && (event.key === "s" || event.key === "S")) {
+        event.preventDefault();
+        void handleSave();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [handleSave, isApple, isOpen, onClose]);
+
+  if (!isOpen) {
+    return null;
+  }
+
+  const handleOpenAiStudio = async () => {
+    setIsOpeningUrl(true);
+    setErrorMsg(null);
+    try {
+      await openExternalUrl(GEMINI_API_STUDIO_URL);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "Tarayıcı açılamadı. aistudio.google.com/apikey adresini kendin açabilirsin.",
+      );
+    } finally {
+      setIsOpeningUrl(false);
+    }
+  };
+
+  const handlePickOutputDir = async () => {
+    try {
+      const selected = await pickDirectory();
+      if (selected) {
+        setDraft((prev) => ({ ...prev, outputDir: selected }));
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Klasör seçilemedi.");
     }
   };
 
@@ -143,7 +199,7 @@ export function SettingsModal({
         style={{ borderRadius: "var(--radius-panel)", boxShadow: "var(--shadow-modal)" }}
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-line-subtle px-6 py-4">
+        <div className="flex items-center justify-between border-b border-line-subtle px-5 py-4">
           <div className="flex items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-amber-soft text-accent-amber">
               <Settings className="h-4 w-4" aria-hidden="true" />
@@ -167,7 +223,7 @@ export function SettingsModal({
           </button>
         </div>
 
-        <div className="studio-scrollbar flex-1 space-y-6 overflow-y-auto px-6 py-5">
+        <div className="studio-scrollbar flex-1 space-y-5 overflow-y-auto px-5 py-4">
           {errorMsg && (
             <div
               role="alert"
@@ -188,6 +244,7 @@ export function SettingsModal({
               </label>
               <div className="relative flex items-center">
                 <input
+                  ref={apiKeyInputRef}
                   id="gemini-api-key"
                   type={showKey ? "text" : "password"}
                   value={draft.geminiApiKey}
@@ -212,8 +269,90 @@ export function SettingsModal({
                 </button>
               </div>
               <p className="text-xs text-ink-muted">
-                Anahtar yalnızca bu bilgisayardaki yerel ayar dosyasında saklanır.
+                Anahtar yalnızca bu bilgisayardaki yerel ayar dosyasında saklanır ve üçüncü taraflarla paylaşılmaz.
               </p>
+            </div>
+
+            <div className="overflow-hidden rounded-lg border border-accent-amber-border bg-surface-input">
+              <button
+                type="button"
+                aria-expanded={isGuideOpen}
+                aria-controls="gemini-api-eli5-guide"
+                onClick={() => setIsGuideOpen((prev) => !prev)}
+                className="studio-btn flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-surface-raised"
+              >
+                <span className="flex items-center gap-2 text-xs font-semibold text-ink-primary">
+                  <BookOpen className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
+                  API Anahtarı Nasıl Alınır? — 1 Dakikada Kurulum
+                </span>
+                {isGuideOpen ? (
+                  <ChevronUp className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
+                )}
+              </button>
+
+              {isGuideOpen && (
+                <div
+                  id="gemini-api-eli5-guide"
+                  className="space-y-3 border-t border-line-subtle px-3.5 py-3 text-xs leading-relaxed text-ink-secondary"
+                >
+                  <p className="text-ink-primary">
+                    Hiç teknik bilgi gerekmez — bir şifre oluşturur gibi 3 kısa adımda ücretsiz anahtarını alabilirsin:
+                  </p>
+
+                  <ol className="space-y-2.5">
+                    <li className="flex items-start gap-2.5">
+                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-amber-soft font-mono text-[11px] font-semibold text-accent-amber">
+                        1
+                      </span>
+                      <div className="space-y-1.5">
+                        <p>
+                          <strong className="font-semibold text-ink-primary">Google AI Studio&apos;ya Google hesabınla gir:</strong>{" "}
+                          Normal Gmail hesabınla oturum açman yeterli.
+                        </p>
+                        <button
+                          type="button"
+                          disabled={isOpeningUrl}
+                          onClick={() => void handleOpenAiStudio()}
+                          className="studio-btn inline-flex items-center gap-1.5 rounded-md border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-xs font-semibold text-accent-amber hover:bg-surface-raised disabled:opacity-50"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                          {isOpeningUrl ? "Tarayıcı açılıyor..." : "aistudio.google.com/apikey Sayfasını Aç"}
+                        </button>
+                      </div>
+                    </li>
+
+                    <li className="flex items-start gap-2.5">
+                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-amber-soft font-mono text-[11px] font-semibold text-accent-amber">
+                        2
+                      </span>
+                      <p>
+                        <strong className="font-semibold text-ink-primary">&quot;Create API Key&quot; butonuna bas:</strong>{" "}
+                        Açılan pencerede yeni bir proje oluştur veya hazır projeyi seçerek anahtar üret.
+                      </p>
+                    </li>
+
+                    <li className="flex items-start gap-2.5">
+                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-amber-soft font-mono text-[11px] font-semibold text-accent-amber">
+                        3
+                      </span>
+                      <p>
+                        <strong className="font-semibold text-ink-primary">Çıkan <code className="rounded bg-surface-raised px-1 py-0.5 font-mono text-[11px] text-ink-primary">AIza...</code> kodunu kopyala ve yapıştır:</strong>{" "}
+                        Kodu yukarıdaki <em>Google AI Studio API Anahtarı</em> kutusuna yapıştırıp aşağıdan <strong className="text-ink-primary">Ayarları Kaydet</strong>&apos;e bas.
+                      </p>
+                    </li>
+                  </ol>
+
+                  <div className="flex items-start gap-2 rounded-md border border-studio-emerald-border bg-studio-emerald-soft px-3 py-2 text-[11px] text-ink-primary">
+                    <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-emerald" aria-hidden="true" />
+                    <p>
+                      <strong className="font-semibold">Ücretsiz Kota (Free Tier) + Anahtarsız Seçenek:</strong>{" "}
+                      Google AI Studio kredi kartı istemeden günlük ücretsiz kullanım kotası sunar. Anahtar almak istemezsen de stüdyoda <strong className="font-semibold">Edge TTS</strong> motorunu seçerek anında ve tamamen ücretsiz çalışabilirsin.
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -259,7 +398,7 @@ export function SettingsModal({
             </div>
           </section>
 
-          <section className="space-y-3.5 border-t border-line-subtle pt-5">
+          <section className="space-y-3.5 border-t border-line-subtle pt-4">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
               Edge TTS (Anahtarsız Yedek Sesler)
             </h3>
@@ -306,11 +445,11 @@ export function SettingsModal({
             </div>
           </section>
 
-          <section className="space-y-3.5 border-t border-line-subtle pt-5">
+          <section className="space-y-3.5 border-t border-line-subtle pt-4">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
               Varsayılan Miks Dengesi
             </h3>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-2 rounded-lg border border-line-subtle bg-surface-input p-3.5">
                 <div className="flex items-center justify-between">
                   <label htmlFor="default-orig-gain" className="text-sm font-medium text-ink-secondary">
@@ -365,7 +504,7 @@ export function SettingsModal({
             </div>
           </section>
 
-          <section className="space-y-3 border-t border-line-subtle pt-5">
+          <section className="space-y-3 border-t border-line-subtle pt-4">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
               Oturum Kayıt Klasörü
             </h3>
@@ -397,7 +536,7 @@ export function SettingsModal({
             </div>
           </section>
 
-          <section className="space-y-3 border-t border-line-subtle pt-5">
+          <section className="space-y-3 border-t border-line-subtle pt-4">
             <div className="flex items-center justify-between gap-4">
               <div className="flex items-center gap-2.5">
                 <HardDrive className="h-4 w-4 text-ink-muted" aria-hidden="true" />
@@ -431,22 +570,24 @@ export function SettingsModal({
           </section>
         </div>
 
-        <div className="flex items-center justify-end gap-2.5 border-t border-line-subtle px-6 py-4">
+        <div className="flex items-center justify-end gap-2.5 border-t border-line-subtle px-5 py-3.5">
           <button
             type="button"
             onClick={onClose}
-            className="studio-btn rounded-lg border border-line-default px-4 py-2 text-sm font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+            className="studio-btn inline-flex items-center gap-2 rounded-lg border border-line-default px-3.5 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
           >
             İptal
+            <kbd className="studio-kbd">Esc</kbd>
           </button>
           <button
             type="button"
-            onClick={handleSave}
+            onClick={() => void handleSave()}
             disabled={isSaving}
-            className="studio-btn inline-flex items-center gap-2 rounded-lg bg-accent-amber px-4 py-2 text-sm font-semibold text-ink-on-accent hover:bg-accent-amber-hover disabled:opacity-60"
+            className="studio-btn inline-flex items-center gap-2 rounded-lg bg-accent-amber px-4 py-2 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover disabled:opacity-60"
           >
-            <Save className="h-4 w-4" aria-hidden="true" />
-            {isSaving ? "Kaydediliyor..." : "Ayarları Kaydet"}
+            <Save className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{isSaving ? "Kaydediliyor..." : "Ayarları Kaydet"}</span>
+            <kbd className="studio-kbd-on-accent">{saveShortcut}</kbd>
           </button>
         </div>
       </div>

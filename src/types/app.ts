@@ -22,34 +22,46 @@ export const SPEED_PRESETS: readonly SpeedPreset[] = [
 export interface TonePreset {
   id: string;
   label: string;
+  description: string;
   promptHint: string;
 }
 
 export const TONE_PRESETS: readonly TonePreset[] = [
   {
-    id: "eu-parliament",
-    label: "Avrupa Parlamentosu",
-    promptHint: "Formal European Parliament delegate delivering a structured policy floor speech",
+    id: "diplomatic",
+    label: "Diplomatik / Parlamento",
+    description: "AB Parlamentosu / BM genel kurul konuşması",
+    promptHint: "Measured diplomatic delegate delivering a formal parliamentary floor speech",
   },
   {
-    id: "president",
-    label: "Cumhurbaşkanı",
-    promptHint: "Authoritative head of state giving a dignified, measured official address",
+    id: "state-address",
+    label: "Resmi Devlet Konuşması",
+    description: "Zirve / protokol hitabı, dengeli ve otoriter",
+    promptHint: "Authoritative head of state delivering a dignified, poised summit address",
   },
   {
-    id: "boss",
-    label: "Patron",
-    promptHint: "Direct, brisk corporate executive speaking decisively in a boardroom briefing",
+    id: "executive",
+    label: "Yönetici Brifingi",
+    description: "Kurumsal sunum / strateji toplantısı",
+    promptHint: "Focused corporate executive delivering a concise strategic boardroom briefing",
   },
   {
-    id: "villager",
-    label: "Köylü",
-    promptHint: "Warm, plainspoken rural speaker with natural folksy cadence and everyday phrasing",
+    id: "broadcast-anchor",
+    label: "Haber Spikeri",
+    description: "Net diksiyon, stüdyo haber bülteni",
+    promptHint: "Crisp studio news anchor reading a broadcast bulletin with clear articulation",
   },
   {
-    id: "student",
-    label: "Üniversite Öğrencisi",
-    promptHint: "Natural everyday university student speaking casually in a seminar presentation",
+    id: "academic",
+    label: "Akademik Konferans",
+    description: "Üniversite dersi / sempozyum sunumu",
+    promptHint: "Articulate university professor presenting research at an academic symposium",
+  },
+  {
+    id: "conversational",
+    label: "Doğal Söyleşi",
+    description: "Podcast / röportaj akışında sıcak, gündelik ton",
+    promptHint: "Warm, natural podcast speaker conversing smoothly in an interview setting",
   },
 ] as const;
 

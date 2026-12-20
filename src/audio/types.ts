@@ -3,6 +3,14 @@ export interface MicOptions {
   echoCancellation: boolean;
   autoGainControl: boolean;
   noiseSuppression: boolean;
+  monitorOutput?: boolean;
+}
+
+export interface AppliedMicConstraints {
+  echoCancellation?: boolean;
+  autoGainControl?: boolean;
+  noiseSuppression?: boolean;
+  deviceLabel?: string;
 }
 
 export interface VuLevels {
@@ -16,6 +24,10 @@ export interface RecordedAudio {
   sampleRate: number;
   durationSec: number;
   startLatencyMs: number;
+  peakLevel: number;
+  rmsLevel: number;
+  isSilent: boolean;
+  captureEngine: "worklet" | "script-processor";
 }
 
 export interface MixRenderResult {

@@ -33,7 +33,7 @@ pub fn read_source_document(path: &Path) -> Result<SourceDocument, String> {
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
-        .ok_or_else(|| "File has no extension. Expected .txt or .docx.".to_string())?;
+        .ok_or_else(|| "File has no extension. Expected .txt, .docx, or .pdf.".to_string())?;
 
     match ext.as_str() {
         "txt" => {
@@ -46,8 +46,12 @@ pub fn read_source_document(path: &Path) -> Result<SourceDocument, String> {
             let paragraphs = parse_docx_xml(&xml)?;
             Ok(build_document(title, paragraphs))
         }
+        "pdf" => {
+            let paragraphs = extract_pdf_paragraphs(path)?;
+            Ok(build_document(title, paragraphs))
+        }
         other => Err(format!(
-            "Unsupported file format '.{other}'. Expected .txt or .docx."
+            "Unsupported file format '.{other}'. Expected .txt, .docx, or .pdf."
         )),
     }
 }
@@ -160,6 +164,95 @@ fn flush_paragraph(current: &mut String, paragraphs: &mut Vec<String>) {
     current.clear();
 }
 
+fn extract_pdf_paragraphs(path: &Path) -> Result<Vec<String>, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("PDF dosyası okunamadı: {e}"))?;
+    if bytes.is_empty() {
+        return Err("PDF dosyası boş veya geçersiz.".to_string());
+    }
+
+    let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        pdf_extract::extract_text_from_mem_by_pages(&bytes)
+    }))
+    .map_err(|_| {
+        "PDF dosyası okunamadı; bozuk veya desteklenmeyen bir PDF olabilir.".to_string()
+    })?;
+
+    let pages = match extracted {
+        Ok(pages) => pages,
+        Err(pdf_extract::OutputError::PdfError(pdf_extract::Error::Decryption(_))) => {
+            return Err(
+                "PDF şifreli olduğu için metin çıkarılamadı; lütfen şifresiz bir PDF seçin."
+                    .to_string(),
+            );
+        }
+        Err(pdf_extract::OutputError::IoError(e)) => {
+            return Err(format!("PDF dosyası okunamadı: {e}"));
+        }
+        Err(pdf_extract::OutputError::PdfError(e)) => {
+            let lower = e.to_string().to_ascii_lowercase();
+            if lower.contains("encrypt") || lower.contains("decrypt") || lower.contains("password") {
+                return Err(
+                    "PDF şifreli olduğu için metin çıkarılamadı; lütfen şifresiz bir PDF seçin."
+                        .to_string(),
+                );
+            }
+            return Err(
+                "PDF dosyası okunamadı; bozuk, şifreli veya geçersiz bir PDF olabilir.".to_string(),
+            );
+        }
+        Err(pdf_extract::OutputError::FormatError(_)) => {
+            return Err("PDF metni biçimlendirilemedi.".to_string());
+        }
+    };
+
+    let paragraphs: Vec<String> = pages
+        .iter()
+        .flat_map(|page| parse_pdf_page_paragraphs(page))
+        .collect();
+
+    if paragraphs.is_empty() {
+        return Err(
+            "PDF'ten metin çıkarılamadı; taranmış (görsel) veya şifreli bir PDF olabilir."
+                .to_string(),
+        );
+    }
+
+    Ok(paragraphs)
+}
+
+fn parse_pdf_page_paragraphs(raw: &str) -> Vec<String> {
+    let cleaned = raw
+        .strip_prefix('\u{feff}')
+        .unwrap_or(raw)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\u{000c}', "\n\n")
+        .replace('\u{00a0}', " ")
+        .replace(['\0', '\u{00ad}'], "");
+
+    let mut paragraphs = Vec::new();
+    let mut current_lines: Vec<String> = Vec::new();
+
+    for line in cleaned.split('\n') {
+        let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+
+        if collapsed.is_empty() {
+            if !current_lines.is_empty() {
+                paragraphs.push(current_lines.join(" "));
+                current_lines.clear();
+            }
+        } else {
+            current_lines.push(collapsed);
+        }
+    }
+
+    if !current_lines.is_empty() {
+        paragraphs.push(current_lines.join(" "));
+    }
+
+    paragraphs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,10 +326,170 @@ mod tests {
     #[test]
     fn rejects_unsupported_extension() {
         let dir = tempdir().unwrap();
-        let file_path = dir.path().join("notes.pdf");
+        let file_path = dir.path().join("notes.rtf");
         std::fs::write(&file_path, "dummy").unwrap();
 
         let err = read_source_document(&file_path).unwrap_err();
         assert!(err.contains("Unsupported file format"));
+    }
+
+    fn encode_test_pdf_hex(text: &str) -> String {
+        let mut out = String::from("<");
+        for ch in text.chars() {
+            let byte: u8 = match ch {
+                ' '..='~' => ch as u8,
+                'ç' => 0x80,
+                'Ç' => 0x81,
+                'ğ' => 0x82,
+                'Ğ' => 0x83,
+                'ı' => 0x84,
+                'İ' => 0x85,
+                'ö' => 0x86,
+                'Ö' => 0x87,
+                'ş' => 0x88,
+                'Ş' => 0x89,
+                'ü' => 0x8A,
+                'Ü' => 0x8B,
+                _ => b'?',
+            };
+            out.push_str(&format!("{byte:02X}"));
+        }
+        out.push('>');
+        out
+    }
+
+    fn build_minimal_pdf(content_stream: &str) -> Vec<u8> {
+        let cmap = concat!(
+            "/CIDInit /ProcSet findresource begin\n",
+            "12 dict begin\n",
+            "begincmap\n",
+            "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n",
+            "/CMapName /TestUnicode def\n",
+            "/CMapType 2 def\n",
+            "1 begincodespacerange\n",
+            "<00> <FF>\n",
+            "endcodespacerange\n",
+            "1 beginbfrange\n",
+            "<20> <7E> <0020>\n",
+            "endbfrange\n",
+            "12 beginbfchar\n",
+            "<80> <00E7>\n",
+            "<81> <00C7>\n",
+            "<82> <011F>\n",
+            "<83> <011E>\n",
+            "<84> <0131>\n",
+            "<85> <0130>\n",
+            "<86> <00F6>\n",
+            "<87> <00D6>\n",
+            "<88> <015F>\n",
+            "<89> <015E>\n",
+            "<8A> <00FC>\n",
+            "<8B> <00DC>\n",
+            "endbfchar\n",
+            "endcmap\n",
+            "CMapName currentdict /CMap defineresource pop\n",
+            "end\n",
+            "end\n",
+        );
+
+        let objects = vec![
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_string(),
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_string(),
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n".to_string(),
+            "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>\nendobj\n".to_string(),
+            format!(
+                "5 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+                content_stream.len(),
+                content_stream
+            ),
+            format!(
+                "6 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+                cmap.len(),
+                cmap
+            ),
+        ];
+
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n");
+
+        let mut offsets = Vec::with_capacity(objects.len());
+        for obj in &objects {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(obj.as_bytes());
+        }
+
+        let xref_offset = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+        pdf.extend_from_slice(b"0000000000 65535 f \n");
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+                objects.len() + 1,
+                xref_offset
+            )
+            .as_bytes(),
+        );
+
+        pdf
+    }
+
+    #[test]
+    fn reads_pdf_with_turkish_unicode_and_paragraphs() {
+        let dir = tempdir().unwrap();
+        let file_path = dir.path().join("konusma.pdf");
+
+        let line1 = encode_test_pdf_hex("İstanbul zirvesi başladı.");
+        let line2 = encode_test_pdf_hex("Çağdaş çözüm ve güneşli günler.");
+        let content = format!(
+            "BT\n/F1 12 Tf\n72 720 Td\n{line1} Tj\n0 -36 Td\n{line2} Tj\nET"
+        );
+        let bytes = build_minimal_pdf(&content);
+        std::fs::write(&file_path, bytes).unwrap();
+
+        let doc = read_source_document(&file_path).unwrap();
+        assert_eq!(doc.title, "konusma");
+        assert_eq!(
+            doc.paragraphs,
+            vec![
+                "İstanbul zirvesi başladı.",
+                "Çağdaş çözüm ve güneşli günler."
+            ]
+        );
+        assert_eq!(
+            doc.text,
+            "İstanbul zirvesi başladı.\n\nÇağdaş çözüm ve güneşli günler."
+        );
+        assert_eq!(doc.word_count, 8);
+    }
+
+    #[test]
+    fn rejects_empty_text_or_image_only_pdf() {
+        let dir = tempdir().unwrap();
+        let file_path = dir.path().join("scanned.pdf");
+
+        let bytes = build_minimal_pdf("0 0 100 100 re f");
+        std::fs::write(&file_path, bytes).unwrap();
+
+        let err = read_source_document(&file_path).unwrap_err();
+        assert!(err.contains("PDF'ten metin çıkarılamadı"));
+    }
+
+    #[test]
+    fn rejects_corrupt_and_empty_pdf() {
+        let dir = tempdir().unwrap();
+
+        let corrupt_path = dir.path().join("broken.pdf");
+        std::fs::write(&corrupt_path, b"not a real pdf payload").unwrap();
+        let corrupt_err = read_source_document(&corrupt_path).unwrap_err();
+        assert!(corrupt_err.contains("PDF dosyası okunamadı"));
+
+        let empty_path = dir.path().join("empty.pdf");
+        std::fs::write(&empty_path, b"").unwrap();
+        let empty_err = read_source_document(&empty_path).unwrap_err();
+        assert!(empty_err.contains("PDF dosyası boş"));
     }
 }

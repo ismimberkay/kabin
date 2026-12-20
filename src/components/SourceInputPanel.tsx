@@ -1,8 +1,28 @@
-import { useState } from "react";
-import { Clock, FileText, Trash2, Upload } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import type { MutableRefObject } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Database,
+  FileText,
+  Loader2,
+  Play,
+  Sparkles,
+  Trash2,
+  Upload,
+  Volume2,
+} from "lucide-react";
 import { pickSourceFile, readSourceFile } from "../lib/tauriApi";
 import { SPEED_PRESETS } from "../types/app";
 import type { SpeedLevel } from "../types/app";
+
+export interface PreparedSummary {
+  fromCache: boolean;
+  engineUsed: string;
+  durationSec: number;
+  fallbackNotice: string | null;
+}
 
 export interface SourceInputPanelProps {
   title: string;
@@ -10,6 +30,12 @@ export interface SourceInputPanelProps {
   speed: SpeedLevel;
   onTitleChange: (title: string) => void;
   onTextChange: (text: string) => void;
+  onPrepareSpeech: () => void;
+  onStartPractice: () => void;
+  isPreparingTts: boolean;
+  prepareError: string | null;
+  preparedSummary: PreparedSummary | null;
+  filePickerTriggerRef?: MutableRefObject<(() => void) | null>;
   disabled?: boolean;
 }
 
@@ -41,22 +67,44 @@ function formatEstimatedTime(words: number, targetWpm: number): string {
   return `~${mins} dk ${secs} sn`;
 }
 
+function formatDurationClock(seconds: number): string {
+  const safe = Math.max(0, Math.round(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
 export function SourceInputPanel({
   title,
   text,
   speed,
   onTitleChange,
   onTextChange,
+  onPrepareSpeech,
+  onStartPractice,
+  isPreparingTts,
+  prepareError,
+  preparedSummary,
+  filePickerTriggerRef,
   disabled = false,
 }: SourceInputPanelProps) {
   const [isLoadingFile, setIsLoadingFile] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
 
+  const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
+  const openShortcut = isApple ? "⌘O" : "Ctrl+O";
+  const prepareShortcut = isApple ? "⌘↵" : "Ctrl+↵";
+  const startShortcut = isApple ? "⌘⇧↵" : "Ctrl+Shift+↵";
+
   const preset = SPEED_PRESETS.find((item) => item.id === speed) ?? SPEED_PRESETS[1];
   const wordCount = countWords(text);
   const paragraphCount = countParagraphs(text);
+  const canPrepare = text.trim().length > 0 && !isPreparingTts && !disabled;
 
-  const handleLoadFile = async () => {
+  const handleLoadFile = useCallback(async () => {
+    if (disabled || isLoadingFile) {
+      return;
+    }
     setFileError(null);
     setIsLoadingFile(true);
     try {
@@ -74,11 +122,23 @@ export function SourceInputPanel({
     } finally {
       setIsLoadingFile(false);
     }
-  };
+  }, [disabled, isLoadingFile, onTextChange, onTitleChange]);
+
+  useEffect(() => {
+    if (!filePickerTriggerRef) {
+      return;
+    }
+    filePickerTriggerRef.current = () => {
+      void handleLoadFile();
+    };
+    return () => {
+      filePickerTriggerRef.current = null;
+    };
+  }, [filePickerTriggerRef, handleLoadFile]);
 
   return (
-    <section className="studio-card flex flex-col p-5" aria-labelledby="source-panel-heading">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+    <section className="studio-card flex h-full flex-col overflow-hidden" aria-labelledby="source-panel-heading">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line-subtle px-4 py-3.5">
         <div className="flex items-center gap-2.5">
           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-amber-soft text-accent-amber">
             <FileText className="h-4 w-4" aria-hidden="true" />
@@ -88,7 +148,7 @@ export function SourceInputPanel({
               Konuşma Metni
             </h2>
             <p className="text-xs text-ink-muted">
-              .txt veya .docx belgesi yükle ya da metni doğrudan yapıştır
+              .txt, .docx veya .pdf yükle ya da metni doğrudan yapıştır
             </p>
           </div>
         </div>
@@ -103,7 +163,7 @@ export function SourceInputPanel({
                 setFileError(null);
               }}
               disabled={disabled}
-              className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-subtle px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:opacity-50"
+              className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-subtle px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:opacity-50"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               Temizle
@@ -111,71 +171,174 @@ export function SourceInputPanel({
           )}
           <button
             type="button"
-            onClick={handleLoadFile}
+            onClick={() => void handleLoadFile()}
             disabled={disabled || isLoadingFile}
-            className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-raised px-3.5 py-1.5 text-xs font-medium text-ink-primary hover:border-line-strong disabled:opacity-50"
+            className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-raised px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-line-strong disabled:opacity-50"
           >
             <Upload className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-            {isLoadingFile ? "Yükleniyor..." : "Dosya Yükle (.txt / .docx)"}
+            <span>{isLoadingFile ? "Yükleniyor..." : "Dosya Yükle (.txt / .docx / .pdf)"}</span>
+            <kbd className="studio-kbd ml-0.5">{openShortcut}</kbd>
           </button>
         </div>
       </div>
 
-      {fileError && (
-        <div
-          role="alert"
-          className="mb-3 rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3.5 py-2 text-xs text-ink-primary"
-        >
-          {fileError}
-        </div>
-      )}
+      <div className="flex flex-1 flex-col gap-3 p-4">
+        {fileError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-crimson" aria-hidden="true" />
+            <span>{fileError}</span>
+          </div>
+        )}
 
-      <div className="mb-3">
-        <label htmlFor="source-title-input" className="sr-only">
-          Konuşma başlığı
-        </label>
-        <input
-          id="source-title-input"
-          type="text"
-          value={title}
-          onChange={(event) => onTitleChange(event.target.value)}
-          disabled={disabled}
-          placeholder="Başlık (isteğe bağlı — boş bırakılırsa tarih ve ilk kelimelerden oluşturulur)"
-          className="studio-input w-full px-3.5 py-2 text-sm text-ink-primary placeholder:text-ink-muted disabled:opacity-60"
-        />
-      </div>
-
-      <div className="flex flex-1 flex-col">
-        <label htmlFor="source-text-input" className="sr-only">
-          Seslendirilecek konuşma metni
-        </label>
-        <textarea
-          id="source-text-input"
-          value={text}
-          onChange={(event) => onTextChange(event.target.value)}
-          disabled={disabled}
-          rows={11}
-          placeholder="Konuşma metnini buraya yapıştır... Paragrafları boş satırla ayırman pratik sırasında aktif paragraf takibini kolaylaştırır."
-          className="studio-input studio-scrollbar min-h-[260px] w-full flex-1 resize-y px-4 py-3.5 font-serif text-[16px] leading-[1.7] text-ink-primary placeholder:font-sans placeholder:text-sm placeholder:text-ink-muted disabled:opacity-60"
-        />
-      </div>
-
-      <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-3 text-xs text-ink-muted">
-        <div className="flex items-center gap-3 font-mono tabular-nums">
-          <span>
-            <strong className="font-semibold text-ink-secondary">{wordCount}</strong> kelime
-          </span>
-          <span>·</span>
-          <span>
-            <strong className="font-semibold text-ink-secondary">{paragraphCount}</strong> paragraf
-          </span>
+        <div>
+          <label htmlFor="source-title-input" className="sr-only">
+            Konuşma başlığı
+          </label>
+          <input
+            id="source-title-input"
+            type="text"
+            value={title}
+            onChange={(event) => onTitleChange(event.target.value)}
+            disabled={disabled}
+            placeholder="Başlık (isteğe bağlı — boş bırakılırsa tarih ve ilk kelimelerden oluşturulur)"
+            className="studio-input w-full px-3 py-2 text-sm text-ink-primary placeholder:text-ink-muted disabled:opacity-60"
+          />
         </div>
 
-        <div className="flex items-center gap-1.5 font-mono tabular-nums text-ink-secondary">
-          <Clock className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-          <span>
-            Tahmini süre {formatEstimatedTime(wordCount, preset.targetWpm)} ({preset.wpmLabel})
-          </span>
+        <div className="flex flex-1 flex-col">
+          <label htmlFor="source-text-input" className="sr-only">
+            Seslendirilecek konuşma metni
+          </label>
+          <textarea
+            id="source-text-input"
+            value={text}
+            onChange={(event) => onTextChange(event.target.value)}
+            disabled={disabled}
+            rows={12}
+            placeholder="Konuşma metnini buraya yapıştır... Paragrafları boş satırla ayırman pratik sırasında aktif paragraf takibini kolaylaştırır."
+            className="studio-input studio-scrollbar min-h-[280px] w-full flex-1 resize-y px-3.5 py-3 font-serif text-[16px] leading-[1.7] text-ink-primary placeholder:font-sans placeholder:text-sm placeholder:text-ink-muted disabled:opacity-60"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+          <div className="flex items-center gap-2.5 font-mono tabular-nums">
+            <span>
+              <strong className="font-semibold text-ink-secondary">{wordCount}</strong> kelime
+            </span>
+            <span>·</span>
+            <span>
+              <strong className="font-semibold text-ink-secondary">{paragraphCount}</strong> paragraf
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 font-mono tabular-nums text-ink-secondary">
+            <Clock className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
+            <span>
+              Tahmini {formatEstimatedTime(wordCount, preset.targetWpm)} ({preset.wpmLabel})
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div
+        className="space-y-3 border-t border-line-subtle bg-surface-input px-4 py-3.5"
+        aria-label="Sesi hazırlama ve pratiği başlatma"
+      >
+        {prepareError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-crimson" aria-hidden="true" />
+            <span>{prepareError}</span>
+          </div>
+        )}
+
+        {preparedSummary?.fallbackNotice && (
+          <div
+            role="status"
+            className="flex items-start gap-2 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-3 py-2 text-xs text-ink-primary"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
+            <span>{preparedSummary.fallbackNotice}</span>
+          </div>
+        )}
+
+        {preparedSummary && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium ${
+                preparedSummary.fromCache
+                  ? "border-studio-emerald-border bg-studio-emerald-soft text-studio-emerald"
+                  : "border-accent-amber-border bg-accent-amber-soft text-accent-amber"
+              }`}
+            >
+              {preparedSummary.fromCache ? (
+                <Database className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+              )}
+              {preparedSummary.fromCache ? "Önbellekten yüklendi" : "Ses hazır"}
+            </span>
+
+            <span className="inline-flex items-center gap-1 rounded-md border border-line-subtle bg-surface-card px-2 py-0.5 font-mono text-[11px] text-ink-secondary">
+              <Volume2 className="h-3 w-3 text-ink-muted" aria-hidden="true" />
+              {preparedSummary.engineUsed}
+            </span>
+
+            <span className="rounded-md border border-line-subtle bg-surface-card px-2 py-0.5 font-mono text-[11px] tabular-nums text-ink-secondary">
+              {formatDurationClock(preparedSummary.durationSec)}
+            </span>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <button
+            type="button"
+            onClick={onPrepareSpeech}
+            disabled={!canPrepare}
+            className={`studio-btn inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-45 ${
+              preparedSummary
+                ? "border border-accent-amber-border bg-accent-amber-soft text-accent-amber hover:bg-surface-raised"
+                : "bg-accent-amber text-ink-on-accent hover:bg-accent-amber-hover"
+            }`}
+          >
+            {isPreparingTts ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>
+              {isPreparingTts
+                ? "Ses Hazırlanıyor..."
+                : preparedSummary
+                  ? "Yeniden Hazırla"
+                  : "Sesi Hazırla"}
+            </span>
+            <kbd className={preparedSummary ? "studio-kbd" : "studio-kbd-on-accent"}>
+              {prepareShortcut}
+            </kbd>
+          </button>
+
+          <button
+            type="button"
+            onClick={onStartPractice}
+            disabled={!preparedSummary || isPreparingTts}
+            className={`studio-btn inline-flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${
+              preparedSummary
+                ? "bg-accent-amber text-ink-on-accent hover:bg-accent-amber-hover"
+                : "border border-line-default bg-surface-raised text-ink-secondary"
+            }`}
+          >
+            <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+            <span>Pratiğe Başla</span>
+            <kbd className={preparedSummary ? "studio-kbd-on-accent" : "studio-kbd"}>
+              {startShortcut}
+            </kbd>
+          </button>
         </div>
       </div>
     </section>

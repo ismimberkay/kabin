@@ -11,55 +11,143 @@ use serde::Deserialize;
 use serde_json::json;
 use std::time::Duration;
 
-const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash-preview-tts";
+const DEFAULT_GEMINI_MODEL: &str = "gemini-3.8-flash-lite-tts";
 const DEFAULT_GEMINI_VOICE: &str = "Kore";
 const CHUNK_PAUSE_MS: u32 = 350;
 const INTER_CHUNK_DELAY_MS: u64 = 400;
 
-pub fn build_gemini_prompt(text: &str, language: &str, speed: &str, tone: &str) -> String {
-    let language_instruction = match language.trim().to_ascii_lowercase().as_str() {
-        "tr-en" => "Speak in natural, clear Istanbul Turkish with authentic Turkish pronunciation and prosody.",
-        _ => "Speak in a natural General American English accent with clear articulation and natural prosody.",
+pub fn language_code_for(language: &str) -> &'static str {
+    match language.trim().to_ascii_lowercase().as_str() {
+        "tr-en" => "tr-TR",
+        _ => "en-US",
+    }
+}
+
+pub fn build_gemini_style(language: &str, speed: &str, tone: &str) -> String {
+    let accent_cue = match language.trim().to_ascii_lowercase().as_str() {
+        "tr-en" => "natural Istanbul Turkish accent, clear articulation",
+        _ => "natural General American English accent, clear articulation",
     };
 
-    let speed_instruction = match speed.trim().to_ascii_lowercase().as_str() {
-        "beginner" => "Pace: slow and extra clear (~100 WPM) with deliberate phrasing and clear pauses between clauses.",
-        "intermediate" => "Pace: steady and measured (~120 WPM), clear conference delivery.",
-        "conversational" => "Pace: natural brisk conversational delivery (~145 WPM).",
-        "fast" => "Pace: rapid conference pace (~170 WPM), energetic and continuous with minimal pauses.",
-        _ => "Pace: steady and natural (~120 WPM).",
+    let pace_cue = match speed.trim().to_ascii_lowercase().as_str() {
+        "beginner" => "speaking slowly and deliberately with clear pauses",
+        "intermediate" => "steady, measured conference pace",
+        "conversational" => "natural brisk conversational pace",
+        "fast" => "speaking rapidly and energetically with minimal pauses",
+        _ => "steady natural pace",
     };
 
-    let tone_trimmed = tone.trim();
-    let tone_instruction = match tone_trimmed.to_ascii_lowercase().as_str() {
-        "" | "neutral" => "Tone and persona: professional conference speaker, balanced and clear.".to_string(),
-        "parliament" | "european parliament" | "european parliament speaker" => {
-            "Tone and persona: formal European Parliament plenary speaker — diplomatic, composed, structured, and authoritative.".to_string()
+    let tone_normalized: String = tone
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let tone_cue = match tone_normalized.to_ascii_lowercase().as_str() {
+        "" | "neutral" => "balanced, professional conference speaker tone".to_string(),
+        "diplomatic"
+        | "eu-parliament"
+        | "parliament"
+        | "european parliament"
+        | "european parliament speaker" => {
+            "diplomatic European Parliament plenary tone, composed, structured, and authoritative"
+                .to_string()
         }
-        "president" => {
-            "Tone and persona: presidential address — dignified, commanding, resonant, and emphatic.".to_string()
+        "state-address" | "president" => {
+            "formal state address tone, dignified, commanding, and resonant".to_string()
         }
-        "boss" => {
-            "Tone and persona: assertive executive boss — direct, confident, crisp, and businesslike.".to_string()
+        "executive" | "boss" => {
+            "assertive executive briefing tone, direct, confident, and crisp".to_string()
         }
-        "villager" => {
-            "Tone and persona: warm, down-to-earth rural villager — plainspoken, folksy, and unhurried.".to_string()
+        "broadcast-anchor" => {
+            "studio broadcast news anchor tone, crisp diction, poised, and objective".to_string()
         }
-        "student" => {
-            "Tone and persona: earnest university student — lively, engaged, and approachable.".to_string()
+        "academic" => {
+            "academic conference lecture tone, articulate, analytical, and engaging".to_string()
         }
-        _ => format!("Tone and persona: deliver the speech in the style of {tone_trimmed}."),
+        "conversational" => {
+            "warm, relaxed conversational tone, natural interview cadence".to_string()
+        }
+        _ => tone_normalized,
     };
 
-    format!(
-        "You are a voice actor recording a simultaneous-interpreting practice speech.\n\
-         {language_instruction}\n\
-         {speed_instruction}\n\
-         {tone_instruction}\n\
-         Read ONLY the transcript below verbatim. Do not add any introduction, commentary, translation, or extra words.\n\n\
-         Transcript:\n\
-         {text}"
-    )
+    format!("{tone_cue}; {pace_cue}; {accent_cue}")
+}
+
+pub fn build_gemini_payload(
+    text: &str,
+    voice: &str,
+    language: &str,
+    speed: &str,
+    tone: &str,
+) -> serde_json::Value {
+    let style = build_gemini_style(language, speed, tone);
+    let language_code = language_code_for(language);
+
+    json!({
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {
+                        "text": text,
+                        "speechMetadata": {
+                            "style": style
+                        }
+                    }
+                ]
+            }
+        ],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {
+                        "voiceName": voice
+                    }
+                },
+                "languageCode": language_code
+            }
+        }
+    })
+}
+
+fn build_minimal_gemini_payload(text: &str, voice: &str) -> serde_json::Value {
+    json!({
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {
+                        "text": text
+                    }
+                ]
+            }
+        ],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {
+                        "voiceName": voice
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn is_schema_field_rejection(status: StatusCode, body_text: &str) -> bool {
+    if status != StatusCode::BAD_REQUEST {
+        return false;
+    }
+    let mentions_field = body_text.contains("speechMetadata")
+        || body_text.contains("speech_metadata")
+        || body_text.contains("languageCode")
+        || body_text.contains("language_code");
+    let mentions_rejection = body_text.contains("Unknown name")
+        || body_text.contains("Cannot find field")
+        || body_text.contains("INVALID_ARGUMENT");
+    mentions_field && mentions_rejection
 }
 
 #[derive(Deserialize)]
@@ -153,26 +241,7 @@ pub async fn synthesize_gemini(
             continue;
         }
 
-        let prompt = build_gemini_prompt(trimmed, language, speed, tone);
-        let payload = json!({
-            "contents": [
-                {
-                    "parts": [
-                        { "text": prompt }
-                    ]
-                }
-            ],
-            "generationConfig": {
-                "responseModalities": ["AUDIO"],
-                "speechConfig": {
-                    "voiceConfig": {
-                        "prebuiltVoiceConfig": {
-                            "voiceName": effective_voice
-                        }
-                    }
-                }
-            }
-        });
+        let payload = build_gemini_payload(trimmed, effective_voice, language, speed, tone);
 
         let response = client
             .post(&endpoint)
@@ -184,10 +253,28 @@ pub async fn synthesize_gemini(
                 TtsSynthError::ProviderError(format!("Gemini HTTP request failed: {e}"))
             })?;
 
-        let status = response.status();
-        let body_text = response.text().await.map_err(|e| {
+        let mut status = response.status();
+        let mut body_text = response.text().await.map_err(|e| {
             TtsSynthError::ProviderError(format!("Failed to read Gemini response body: {e}"))
         })?;
+
+        if is_schema_field_rejection(status, &body_text) {
+            let fallback_payload = build_minimal_gemini_payload(trimmed, effective_voice);
+            let retry_response = client
+                .post(&endpoint)
+                .header("x-goog-api-key", key)
+                .json(&fallback_payload)
+                .send()
+                .await
+                .map_err(|e| {
+                    TtsSynthError::ProviderError(format!("Gemini HTTP retry failed: {e}"))
+                })?;
+
+            status = retry_response.status();
+            body_text = retry_response.text().await.map_err(|e| {
+                TtsSynthError::ProviderError(format!("Failed to read Gemini retry response body: {e}"))
+            })?;
+        }
 
         if !status.is_success() {
             return Err(classify_http_error(status, &body_text));
@@ -325,34 +412,102 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prompt_reflects_english_speed_and_preset_tone() {
-        let prompt = build_gemini_prompt(
-            "Ladies and gentlemen.",
-            "en-tr",
-            "fast",
-            "European Parliament speaker",
-        );
+    fn payload_keeps_english_transcript_verbatim_and_isolates_style() {
+        let transcript = "Ladies and gentlemen, welcome to the plenary session.";
+        let payload = build_gemini_payload(transcript, "Kore", "en-tr", "fast", "diplomatic");
 
-        assert!(prompt.contains("General American English"));
-        assert!(prompt.contains("170 WPM"));
-        assert!(prompt.contains("European Parliament"));
-        assert!(prompt.contains("verbatim"));
-        assert!(prompt.ends_with("Ladies and gentlemen."));
+        let part = &payload["contents"][0]["parts"][0];
+        let spoken_text = part["text"].as_str().unwrap();
+        let style = part["speechMetadata"]["style"].as_str().unwrap();
+
+        assert_eq!(spoken_text, transcript);
+        assert!(!spoken_text.contains("Transcript"));
+        assert!(!spoken_text.contains("voice actor"));
+        assert!(!spoken_text.contains("verbatim"));
+        assert!(!spoken_text.contains("Pace:"));
+        assert!(style.contains("General American English"));
+        assert!(style.contains("rapidly"));
+        assert!(style.contains("diplomatic"));
+        assert_eq!(
+            payload["generationConfig"]["speechConfig"]["languageCode"].as_str(),
+            Some("en-US")
+        );
+        assert_eq!(
+            payload["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]
+                ["voiceName"]
+                .as_str(),
+            Some("Kore")
+        );
     }
 
     #[test]
-    fn prompt_reflects_turkish_and_custom_tone() {
-        let prompt = build_gemini_prompt(
-            "Sayın delegeler.",
+    fn payload_supports_turkish_locale_and_custom_tone_without_prompt_leak() {
+        let transcript = "Sayın delegeler, bugünkü oturumu açıyorum.";
+        let payload = build_gemini_payload(
+            transcript,
+            "Puck",
             "tr-en",
             "beginner",
             "calm military briefing officer",
         );
 
-        assert!(prompt.contains("Istanbul Turkish"));
-        assert!(prompt.contains("100 WPM"));
-        assert!(prompt.contains("calm military briefing officer"));
-        assert!(prompt.ends_with("Sayın delegeler."));
+        let part = &payload["contents"][0]["parts"][0];
+        let spoken_text = part["text"].as_str().unwrap();
+        let style = part["speechMetadata"]["style"].as_str().unwrap();
+
+        assert_eq!(spoken_text, transcript);
+        assert!(!spoken_text.contains("Istanbul Turkish"));
+        assert!(!spoken_text.contains("briefing officer"));
+        assert!(style.contains("Istanbul Turkish"));
+        assert!(style.contains("slowly"));
+        assert!(style.contains("calm military briefing officer"));
+        assert_eq!(
+            payload["generationConfig"]["speechConfig"]["languageCode"].as_str(),
+            Some("tr-TR")
+        );
+    }
+
+    #[test]
+    fn style_maps_all_modern_studio_profiles() {
+        let cases = [
+            ("diplomatic", "diplomatic European Parliament"),
+            ("state-address", "formal state address"),
+            ("executive", "executive briefing"),
+            ("broadcast-anchor", "broadcast news anchor"),
+            ("academic", "academic conference lecture"),
+            ("conversational", "relaxed conversational"),
+        ];
+
+        for (tone_id, expected_fragment) in cases {
+            let style = build_gemini_style("en-tr", "intermediate", tone_id);
+            assert!(
+                style.contains(expected_fragment),
+                "tone '{tone_id}' produced unexpected style: {style}"
+            );
+            assert!(!style.contains("Read ONLY"));
+            assert!(!style.contains("Transcript:"));
+        }
+    }
+
+    #[test]
+    fn minimal_fallback_keeps_text_verbatim_and_detects_schema_rejection() {
+        let transcript = "Short test utterance.";
+        let minimal = build_minimal_gemini_payload(transcript, "Kore");
+        assert_eq!(
+            minimal["contents"][0]["parts"][0]["text"].as_str(),
+            Some(transcript)
+        );
+        assert!(minimal["contents"][0]["parts"][0]["speechMetadata"].is_null());
+        assert!(minimal["generationConfig"]["speechConfig"]["languageCode"].is_null());
+
+        assert!(is_schema_field_rejection(
+            StatusCode::BAD_REQUEST,
+            r#"{"error":{"message":"Invalid JSON payload received. Unknown name \"speechMetadata\" at 'contents[0].parts[0]': Cannot find field.","status":"INVALID_ARGUMENT"}}"#
+        ));
+        assert!(!is_schema_field_rejection(
+            StatusCode::TOO_MANY_REQUESTS,
+            r#"{"error":{"message":"Quota exceeded","status":"RESOURCE_EXHAUSTED"}}"#
+        ));
     }
 
     #[test]

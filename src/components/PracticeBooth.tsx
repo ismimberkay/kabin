@@ -77,6 +77,7 @@ export function PracticeBooth({
 
   const playbackRef = useRef<BoothPlayback | null>(null);
   const recorderRef = useRef<PcmRecorder | null>(null);
+  const startingRef = useRef<boolean>(false);
   const isStoppingRef = useRef<boolean>(false);
   const mountedRef = useRef<boolean>(true);
 
@@ -151,9 +152,11 @@ export function PracticeBooth({
 
   const startCaptureAndPlayback = useCallback(async () => {
     const playback = playbackRef.current;
-    if (!playback) {
+    if (!playback || startingRef.current) {
       return;
     }
+
+    startingRef.current = true;
 
     try {
       const recorder = new PcmRecorder();
@@ -187,6 +190,7 @@ export function PracticeBooth({
         },
       });
     } catch (err) {
+      startingRef.current = false;
       const activeRecorder = recorderRef.current;
       recorderRef.current = null;
       if (activeRecorder) {
@@ -254,6 +258,12 @@ export function PracticeBooth({
 
       if (!recorded || recorded.samples.length === 0) {
         throw new Error("Kayıt verisi alınamadı. Mikrofon bağlantısını kontrol et.");
+      }
+
+      if (recorded.isSilent) {
+        throw new Error(
+          "Mikrofondan ses sinyali alınamadı (kayıt tamamen sessiz). Seçili mikrofonu ve ses seviyesini kontrol et.",
+        );
       }
 
       const cleanWavBytes = encodeMonoWav(recorded.samples, recorded.sampleRate);
@@ -352,12 +362,15 @@ export function PracticeBooth({
       } else if (event.code === "Space" && phase === "recording") {
         event.preventDefault();
         void handleStopAndSave();
+      } else if (event.key === "Escape" && (phase === "countdown" || phase === "error")) {
+        event.preventDefault();
+        void cleanupAudio().then(() => onBackToSetup());
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleStopAndSave, isModalOpen, phase]);
+  }, [cleanupAudio, handleStopAndSave, isModalOpen, onBackToSetup, phase]);
 
   const handleCancelBooth = async () => {
     await cleanupAudio();
@@ -434,9 +447,10 @@ export function PracticeBooth({
           <button
             type="button"
             onClick={handleCancelBooth}
-            className="studio-btn mt-2 rounded-lg border border-line-default bg-surface-raised px-4 py-2 text-xs font-medium text-ink-secondary hover:text-ink-primary"
+            className="studio-btn mt-2 inline-flex items-center gap-2 rounded-lg border border-line-default bg-surface-raised px-4 py-2 text-xs font-medium text-ink-secondary hover:text-ink-primary"
           >
             İptal Et
+            <kbd className="studio-kbd">Esc</kbd>
           </button>
         </section>
       )}
@@ -499,6 +513,7 @@ export function PracticeBooth({
               >
                 <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                 Kaydı Bitir
+                <kbd className="studio-kbd-on-accent">Space</kbd>
               </button>
             </div>
           )}
@@ -526,9 +541,7 @@ export function PracticeBooth({
               >
                 <Square className="h-4 w-4 fill-current" aria-hidden="true" />
                 Kaydı Durdur ve Kaydet
-                <kbd className="rounded bg-surface-overlay px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink-primary">
-                  Space
-                </kbd>
+                <kbd className="studio-kbd-on-crimson">Space</kbd>
               </button>
             </div>
 
