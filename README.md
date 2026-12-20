@@ -9,13 +9,13 @@
 
 Built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, **Vite**, and **Tailwind CSS**. Runs as a native desktop application on Windows, macOS, and Linux with a Turkish user interface. Microphone capture (`AudioWorklet`), VU metering, off-thread dual-track WAV mixing (`mixWorker.ts`), and Web Worker MP3 export run locally on the machine; only speech text leaves the device when synthesizing uncached TTS audio or running optional Gemini proofreading and auto-titling, alongside an on-demand check against the GitHub Releases API.
 
-> **Quick Start:** Download a prebuilt installer from [GitHub Releases](https://github.com/ismimberkay/kabin/releases) once tagged, or run `npm ci && npm run tauri dev` from the repository root (requires Node.js 22+ and Rust stable).
+> **Quick Start:** Download a prebuilt installer from [GitHub Releases](https://github.com/ismimberkay/kabin/releases/latest), or run `npm ci && npm run tauri dev` from the repository root (requires Node.js 22+ and Rust stable).
 
 ---
 
 ## Quick Navigation
 
-**For Users:** [Why This App?](#why-this-app) · [Features](#features) · [Privacy & Network](#privacy--network) · [Screenshots](#screenshots) · [Known Limitations](#known-limitations)
+**For Users:** [Why This App?](#why-this-app) · [Features](#features) · [Privacy & Network](#privacy--network) · [Views](#views) · [Known Limitations](#known-limitations)
 
 **For Developers:** [Installation & Setup](#installation--setup) · [Scripts & Testing](#scripts--testing) · [Project Structure](#project-structure) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](#license)
 
@@ -33,7 +33,7 @@ Built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, **Vite**, and *
 
 ### Prebuilt Binaries (GitHub Releases)
 
-Once a version tag (`v*`) is published, download the desktop installer for your platform from [GitHub Releases](https://github.com/ismimberkay/kabin/releases):
+Download the desktop installer for your platform from [GitHub Releases](https://github.com/ismimberkay/kabin/releases/latest):
 
 * **Windows:** `.msi` or NSIS `.exe` installer
 * **macOS (13.3+):** Apple Silicon (`aarch64`) or Intel (`x86_64`) `.dmg`
@@ -112,15 +112,13 @@ Kabin has no backend server, telemetry, or analytics. Audio recordings, session 
 
 ---
 
-## Screenshots
+## Views
 
 The desktop UI is localized in Turkish and organized around three views:
 
 * **Practice Booth (`Pratik Kabini`):** Document or external audio import, speech/voice controls, blind mode, exam lock, cough-mute (`M`), notes & glossary, and live VU-metered microphone recording.
 * **Mix Studio (`Mikser Stüdyosu`):** Dual-track playback with variable speed (`0.75x–1.5x`), A-B loop, synced transcript, error markers, self-evaluation rubric, original/interpreter gain, sync offset, normalization, L/R stereo split, and off-thread WAV/MP3 export.
 * **Session Archive (`Kayıt Arşivi`):** Searchable local session history with folder reveal and Recycle Bin / Trash removal.
-
-Desktop screenshots will be attached once the first tagged GitHub Release is published.
 
 ---
 
