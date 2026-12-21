@@ -2,7 +2,7 @@
 
 [![Tauri v2 · Rust · React](https://img.shields.io/badge/Tauri_v2-Rust_%2B_React-0F172A)](#installation--setup)
 [![Local-First Storage](https://img.shields.io/badge/Storage-Local--First-15803D)](#privacy--network)
-[![Version 0.1.0](https://img.shields.io/badge/Version-0.1.0-1D4ED8)](#features)
+[![Version 1.0.0](https://img.shields.io/badge/Version-1.0.0-1D4ED8)](#features)
 [![License: MIT](https://img.shields.io/badge/License-MIT-B45309)](#license)
 
 <p align="center">
@@ -22,7 +22,7 @@ Built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, **Vite**, and *
 
 **For Users:** [Why This App?](#why-this-app) · [Features](#features) · [Privacy & Network](#privacy--network) · [Views](#views) · [Known Limitations](#known-limitations)
 
-**For Developers:** [Installation & Setup](#installation--setup) · [Scripts & Testing](#scripts--testing) · [Project Structure](#project-structure) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](#license)
+**For Developers:** [Installation & Setup](#installation--setup) · [Scripts & Testing](#scripts--testing) · [Project Structure](#project-structure) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](#license)
 
 ---
 
@@ -64,8 +64,6 @@ npm ci
 npm run tauri dev
 ```
 
-Development mode (`npm run tauri dev`) enables the in-app developer tools drawer (`DevToolsPanel`, opened via the bottom-right `DEV` button) for inspecting state and diagnostics, and binds `Ctrl/Cmd+Shift+R` to reload the WebView. Production builds (`npm run tauri build`) hide and exclude it automatically.
-
 3. Build a production desktop bundle:
 
 ```bash
@@ -91,6 +89,7 @@ $env:KABIN_GITHUB_REPO = "owner/kabin"; npm run tauri dev
 | **Document & Audio Import** | Reads `.txt`, `.docx`, and `.pdf` files up to `25 MB` (`20 MB` uncompressed `word/document.xml` zip-bomb cap for `.docx`; `200`-page and `2 MB` extracted-text caps for `.pdf`), and imports external `.mp3`, `.wav`, `.m4a`, `.ogg`, or `.flac` audio files up to `150 MB` via `read_external_audio_file` for practicing directly against real recordings without TTS. |
 | **Speech Synthesis (TTS)** | Pluggable `ProviderRegistry` supporting `gemini-lite` (`gemini-3.8-flash-lite-tts`, default) and `gemini-flash` (`gemini-3.8-flash-tts`) with 8 Gemini voices, plus key-free `edge` (`kothok-edge-tts`, using Microsoft's unofficial Edge Read Aloud endpoint) with 18 English voices across 5 accent groups and 2 Turkish voices, in-Settings voice preview, text chunking, and automatic fallback to Edge when unconfigured or rate-limited (`429`). |
 | **Booth Controls** | EN → TR and TR → EN directions, 4 pace presets (`~100`, `~120`, `~145`, `~170` WPM), 6 speaking tone presets (`diplomatic`, `state-address`, `executive`, `broadcast-anchor`, `academic`, `conversational`), live volume adjustment, cough-mute (`M`), blind mode (setup-stage text hiding, off by default), practice-time text hiding (enabled by default), exam lock, and booth notes & glossary. |
+| **Themes, Density & Motion** | 5 OKLCH color themes (`Kabin Gece` default, `Gün Işığı`, `Konferans Salonu`, `Sıcak Kabin`, and WCAG AAA `Yüksek Kontrast`) with CSP-safe anti-FOUC boot (`public/theme-init.js`); 3 UI density modes (`Sade`, `Dengeli`, `Detaylı` default) switchable from the header or Settings with automatic safety resets for hidden controls; toggleable GPU-composited micro-interactions (`Arayüz Animasyonları`, on by default, respecting OS `prefers-reduced-motion`). |
 | **Text Proofreading & Auto-Title** | Optional Gemini proofread-only cleanup and 3–6 word auto-title generation (tries `gemini-3.5-flash-lite`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-2.5-flash`, then dynamically discovers up to 2 compatible Flash text models via `/v1beta/models`) with inline diff review and per-word undo; falls back to offline local formatting cleanup (dehyphenation, standalone page numbers, dividers, footnotes, stage cues, mega-paragraph splitting) when no API key is configured or Gemini fails. |
 | **Recording & Mix Studio** | Web Audio API microphone capture via static same-origin `AudioWorklet` (`public/pcm-recorder-worklet.js`, with fallback) and live VU meter; Mix Studio with variable playback speed (`0.75x–1.5x`), A-B loop, synced transcript, error markers & self-evaluation rubric, dual-track gain (`0.30` original / `0.80` translation default), sync offset (`ms`), normalization, L/R stereo split, off-thread Web Worker WAV mixing (`src/audio/mixWorker.ts`), and Web Worker `@breezystack/lamejs` MP3 export. |
 | **Session Archive** | Saves `original.*`, `clean.wav`, `mix.wav`, `session.json`, and optional `clean.mp3` / `mix.mp3` into `~/Documents/Kabin/<slug>_deneme-XX` (configurable output folder); search, filter, and non-destructive deletion to OS Recycle Bin / Trash. |
@@ -161,22 +160,26 @@ kabin/
 │   └── workflows/
 │       ├── ci.yml                  # Frontend + cross-OS Rust fmt/clippy/test pipeline
 │       └── release.yml             # Cross-OS Tauri draft GitHub Release workflow on v* tags
+├── CHANGELOG.md                    # Release history and notable changes
 ├── CONTRIBUTING.md                 # Local setup, code style, and PR guidelines
 ├── LICENSE                         # MIT license
 ├── SECURITY.md                     # Vulnerability reporting and security model summary
 ├── package.json                    # Frontend metadata, dependencies, and npm scripts
 ├── public/
 │   ├── favicon.svg                 # Source vector icon for web and desktop icon generation
-│   └── pcm-recorder-worklet.js     # Static same-origin AudioWorklet for PCM microphone capture
+│   ├── pcm-recorder-worklet.js     # Static same-origin AudioWorklet for PCM microphone capture
+│   └── theme-init.js               # CSP-safe anti-FOUC theme and motion bootstrap script
 ├── src/
 │   ├── App.tsx                     # Main workspace state, shortcuts, and view routing
 │   ├── audio/                      # Recorder, sync player, WAV mixer, diff/progress helpers
 │   │   ├── mixWorker.ts            # Off-thread Web Worker for dual-track WAV mixing
 │   │   ├── mp3Worker.ts            # Off-thread Web Worker for MP3 encoding
 │   │   └── __tests__/              # Vitest audio, MP3, diff, and text-progress unit tests
-│   ├── components/                 # Practice booth, mix studio, archive, settings, onboarding, shortcuts, dev drawer
-│   ├── lib/tauriApi.ts             # Runtime-guarded Tauri IPC wrappers
-│   ├── styles/tokens.css           # Design tokens and theme variables
+│   ├── components/                 # Practice booth, mix studio, archive, settings, onboarding, shortcuts, sliding indicators
+│   ├── lib/
+│   │   ├── tauriApi.ts             # Runtime-guarded Tauri IPC wrappers
+│   │   └── theme.ts                # Theme presets, UI density options, and localStorage sync
+│   ├── styles/tokens.css           # OKLCH color themes, shadows, and motion design tokens
 │   └── types/app.ts                # Shared TypeScript interfaces and presets
 └── src-tauri/
     ├── Cargo.toml                  # Rust dependencies and OS-specific keyring backends
