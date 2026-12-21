@@ -12,7 +12,7 @@
 
 **A desktop simultaneous interpreting studio that pairs speech synthesis with synchronized microphone recording—so students can practice EN ↔ TR booth delivery, review dual-track mixes, and archive sessions locally.**
 
-Built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, **Vite**, and **Tailwind CSS**. Runs as a native desktop application on Windows, macOS, and Linux with a Turkish user interface. Microphone capture (`AudioWorklet`), VU metering, off-thread dual-track WAV mixing (`mixWorker.ts`), and Web Worker MP3 export run locally on the machine; only speech text leaves the device when synthesizing uncached TTS audio or running optional Gemini proofreading and auto-titling, alongside an on-demand check against the GitHub Releases API.
+Built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, **Vite**, and **Tailwind CSS**. Runs as a native desktop application on Windows, macOS, and Linux with a Turkish user interface (English UI support coming soon). Microphone capture (`AudioWorklet`), VU metering, off-thread dual-track WAV mixing (`mixWorker.ts`), and Web Worker MP3 export run locally on the machine; only speech text leaves the device when synthesizing uncached TTS audio or running optional Gemini proofreading and auto-titling, alongside an on-demand check against the GitHub Releases API.
 
 > **Quick Start:** Download a prebuilt installer from [GitHub Releases](https://github.com/ismimberkay/kabin/releases/latest), or run `npm ci && npm run tauri dev` from the repository root (requires Node.js 22+ and Rust stable).
 
@@ -204,7 +204,7 @@ kabin/
 
 ## Known Limitations
 
-* **Turkish-only interface:** The desktop interface copy, controls, and error messages are currently written in Turkish only.
+* **Turkish-only interface (English UI coming soon):** The desktop interface copy, controls, and error messages are currently written in Turkish; full English UI localization is planned for an upcoming release.
 * **Unofficial Edge TTS endpoint:** Key-free Edge synthesis uses `kothok-edge-tts` against Microsoft's unofficial Edge Read Aloud endpoint; it is intended for personal, non-commercial study and may be rate-limited or break without notice.
 * **Local API key fallback without OS keyring:** On environments where an OS keyring or Linux Secret Service daemon is unavailable, the optional Gemini API key falls back to `settings.json` on local disk (`apiKeyInKeyring: false`, written with `0600` permissions on Unix).
 * **Scanned PDFs are not OCR-processed:** Image-only or password-protected PDFs cannot be extracted and return an error requesting selectable text or an unlocked file.
