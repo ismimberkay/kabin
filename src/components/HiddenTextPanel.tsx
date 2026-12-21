@@ -12,7 +12,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { buildTextTimeline, resolveTextSyncPosition } from "../audio/textProgress";
-import type { TextChunkMeta } from "../types/app";
+import type { TextChunkMeta, UiMode } from "../types/app";
+import { SlidingThumb } from "./SlidingIndicator";
 
 export interface BoothGlossaryItem {
   id: string;
@@ -40,6 +41,7 @@ export interface HiddenTextPanelProps {
   glossaryItems?: BoothGlossaryItem[];
   onGlossaryChange?: (items: BoothGlossaryItem[]) => void;
   onVisibilityChange?: (visible: boolean) => void;
+  uiMode?: UiMode;
 }
 
 type HiddenBoothTab = "notes" | "glossary";
@@ -280,13 +282,17 @@ export function HiddenTextPanel({
   glossaryItems,
   onGlossaryChange,
   onVisibilityChange,
+  uiMode = "detailed",
 }: HiddenTextPanelProps) {
+  const isSimple = uiMode === "simple";
+  const isDetailed = uiMode === "detailed";
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const paragraphRefs = useRef<Array<HTMLParagraphElement | null>>([]);
   const activeSentenceRef = useRef<HTMLSpanElement | null>(null);
   const wasVisibleRef = useRef<boolean>(false);
   const notesTabRef = useRef<HTMLButtonElement | null>(null);
   const glossaryTabRef = useRef<HTMLButtonElement | null>(null);
+  const tabListRef = useRef<HTMLDivElement | null>(null);
 
   const combinedText = useMemo(
     () => (sourceText && sourceText.trim().length > 0 ? sourceText : paragraphs.join("\n\n")),
@@ -303,6 +309,12 @@ export function HiddenTextPanel({
   );
 
   const [activeTab, setActiveTab] = useState<HiddenBoothTab>("notes");
+
+  useEffect(() => {
+    if (!isDetailed && activeTab === "glossary") {
+      setActiveTab("notes");
+    }
+  }, [activeTab, isDetailed]);
   const [localNotes, setLocalNotes] = useState<string>(() =>
     blindMode ? "" : readStoredNotes(notesStorageKey),
   );
@@ -626,13 +638,29 @@ export function HiddenTextPanel({
       className="studio-card flex flex-col overflow-hidden"
       aria-labelledby="booth-text-heading"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line-subtle px-5 py-3.5">
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2.5 px-5 py-3.5 ${
+          !effectiveVisible && isSimple ? "" : "border-b border-line-subtle"
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-2">
           <h3 id="booth-text-heading" className="text-sm font-semibold text-ink-primary">
-            {effectiveVisible ? "Kaynak Metin" : "Kabin Yardımcıları"}
+            {effectiveVisible
+              ? "Kaynak Metin"
+              : isSimple
+                ? "Metin gizli"
+                : isDetailed
+                  ? "Kabin Yardımcıları"
+                  : "Sayı & İsim Notu"}
           </h3>
 
-          {effectiveVisible && paragraphs.length > 0 && (
+          {!effectiveVisible && isSimple && !examLocked && hasParagraphs && (
+            <span className="text-xs text-ink-muted">
+              Gerekirse metni pratik sırasında açabilirsin.
+            </span>
+          )}
+
+          {!isSimple && effectiveVisible && paragraphs.length > 0 && (
             <span className="rounded-md bg-surface-raised px-2 py-0.5 font-mono text-[11px] tabular-nums text-ink-secondary">
               Paragraf {Math.min(resolvedParagraphIndex + 1, paragraphs.length)} / {paragraphs.length}
             </span>
@@ -681,236 +709,244 @@ export function HiddenTextPanel({
       </div>
 
       {!effectiveVisible ? (
-        <div className="flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-surface-input/60 px-5 py-2.5">
-            <div
-              role="tablist"
-              aria-label="Kabin araç sekmeleri"
-              className="inline-flex items-center gap-1 rounded-lg border border-line-subtle bg-surface-input p-0.5"
-            >
-              <button
-                ref={notesTabRef}
-                type="button"
-                role="tab"
-                id="booth-tab-notes"
-                aria-selected={activeTab === "notes"}
-                aria-controls="booth-panel-notes"
-                tabIndex={activeTab === "notes" ? 0 : -1}
-                onClick={() => setActiveTab("notes")}
-                onKeyDown={handleTabKeyDown}
-                className={`studio-btn inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium ${
-                  activeTab === "notes"
-                    ? "bg-surface-raised text-ink-primary shadow-sm"
-                    : "text-ink-muted hover:text-ink-secondary"
-                }`}
-              >
-                <NotebookPen className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-                Sayı &amp; İsim Notu
-              </button>
-              <button
-                ref={glossaryTabRef}
-                type="button"
-                role="tab"
-                id="booth-tab-glossary"
-                aria-selected={activeTab === "glossary"}
-                aria-controls="booth-panel-glossary"
-                tabIndex={activeTab === "glossary" ? 0 : -1}
-                onClick={() => setActiveTab("glossary")}
-                onKeyDown={handleTabKeyDown}
-                className={`studio-btn inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium ${
-                  activeTab === "glossary"
-                    ? "bg-surface-raised text-ink-primary shadow-sm"
-                    : "text-ink-muted hover:text-ink-secondary"
-                }`}
-              >
-                <BookMarked className="h-3.5 w-3.5 text-studio-emerald" aria-hidden="true" />
-                Sözlükçe
-                {resolvedGlossary.length > 0 && (
-                  <span className="rounded bg-surface-card px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-secondary">
-                    {resolvedGlossary.length}
+        isSimple ? null : (
+          <div className="flex flex-col">
+            {isDetailed && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-surface-input/60 px-5 py-2.5">
+                <div
+                  ref={tabListRef}
+                  role="tablist"
+                  aria-label="Kabin araç sekmeleri"
+                  className="relative inline-flex items-center gap-1 rounded-lg bg-surface-input p-0.5"
+                >
+                  <SlidingThumb containerRef={tabListRef} activeKey={activeTab} />
+                  <button
+                    ref={notesTabRef}
+                    type="button"
+                    role="tab"
+                    id="booth-tab-notes"
+                    data-segment-key="notes"
+                    aria-selected={activeTab === "notes"}
+                    aria-controls="booth-panel-notes"
+                    tabIndex={activeTab === "notes" ? 0 : -1}
+                    onClick={() => setActiveTab("notes")}
+                    onKeyDown={handleTabKeyDown}
+                    className={`studio-btn relative z-10 inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium ${
+                      activeTab === "notes"
+                        ? "text-ink-primary"
+                        : "text-ink-muted hover:text-ink-secondary"
+                    }`}
+                  >
+                    <NotebookPen className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
+                    Sayı &amp; İsim Notu
+                  </button>
+                  <button
+                    ref={glossaryTabRef}
+                    type="button"
+                    role="tab"
+                    id="booth-tab-glossary"
+                    data-segment-key="glossary"
+                    aria-selected={activeTab === "glossary"}
+                    aria-controls="booth-panel-glossary"
+                    tabIndex={activeTab === "glossary" ? 0 : -1}
+                    onClick={() => setActiveTab("glossary")}
+                    onKeyDown={handleTabKeyDown}
+                    className={`studio-btn relative z-10 inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium ${
+                      activeTab === "glossary"
+                        ? "text-ink-primary"
+                        : "text-ink-muted hover:text-ink-secondary"
+                    }`}
+                  >
+                    <BookMarked className="h-3.5 w-3.5 text-studio-emerald" aria-hidden="true" />
+                    Sözlükçe
+                    {resolvedGlossary.length > 0 && (
+                      <span className="rounded bg-surface-card px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-secondary">
+                        {resolvedGlossary.length}
+                      </span>
+                    )}
+                  </button>
+                </div>
+
+                {hasParagraphs && (
+                  <span className="text-[11px] text-ink-muted">
+                    {examLocked ? (
+                      "Sınav modu: kaynak metin kilitli"
+                    ) : (
+                      <>
+                        Takıldığın anda <kbd className="studio-kbd mx-0.5">T</kbd> ile metne göz atabilirsin
+                      </>
+                    )}
                   </span>
                 )}
-              </button>
-            </div>
-
-            {hasParagraphs && (
-              <span className="text-[11px] text-ink-muted">
-                {examLocked ? (
-                  "Sınav modu: kaynak metin kilitli"
-                ) : (
-                  <>
-                    Takıldığın anda <kbd className="studio-kbd mx-0.5">T</kbd> ile metne göz atabilirsin
-                  </>
-                )}
-              </span>
-            )}
-          </div>
-
-          {activeTab === "notes" && (
-            <div
-              role="tabpanel"
-              id="booth-panel-notes"
-              aria-labelledby="booth-tab-notes"
-              className="space-y-3 p-5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs text-ink-secondary">
-                  Canlı çeviri sırasında sayı, tarih, yüzde ve özel isimleri hızla not al.
-                </p>
-                <div className="flex items-center gap-1.5">
-                  {!blindMode && !examLocked && combinedText.trim().length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleAutoExtract}
-                      className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-[11px] font-semibold text-accent-amber hover:bg-accent-amber-soft-hover"
-                    >
-                      <Sparkles className="h-3 w-3" aria-hidden="true" />
-                      Sayı &amp; Terim Çıkar
-                    </button>
-                  )}
-                  {resolvedNotes.trim().length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        updateNotes("");
-                        setExtractNotice(null);
-                      }}
-                      className="studio-btn inline-flex items-center gap-1 rounded-lg border border-line-subtle bg-surface-raised px-2 py-1 text-[11px] font-medium text-ink-secondary hover:border-line-default hover:text-ink-primary"
-                    >
-                      <Eraser className="h-3 w-3" aria-hidden="true" />
-                      Temizle
-                    </button>
-                  )}
-                </div>
               </div>
+            )}
 
-              {extractNotice && (
-                <p role="status" className="text-[11px] text-accent-amber">
-                  {extractNotice}
-                </p>
-              )}
-
-              <label htmlFor="booth-scratchpad-input" className="sr-only">
-                Kabin sayı ve isim not pedi
-              </label>
-              <textarea
-                id="booth-scratchpad-input"
-                value={resolvedNotes}
-                onChange={(event) => updateNotes(event.target.value)}
-                rows={5}
-                placeholder="Örn: %42 emisyon · 2030 · 1,4 milyar € · Brüksel Zirvesi · OECD…"
-                className="studio-input studio-scrollbar block min-h-[132px] w-full resize-y px-3.5 py-2.5 font-mono text-sm leading-relaxed text-ink-primary placeholder:font-sans placeholder:text-xs placeholder:text-ink-muted"
-              />
-            </div>
-          )}
-
-          {activeTab === "glossary" && (
-            <div
-              role="tabpanel"
-              id="booth-panel-glossary"
-              aria-labelledby="booth-tab-glossary"
-              className="space-y-3 p-5"
-            >
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  handleAddTerm();
-                }}
-                className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]"
+            {(!isDetailed || activeTab === "notes") && (
+              <div
+                role={isDetailed ? "tabpanel" : undefined}
+                id={isDetailed ? "booth-panel-notes" : undefined}
+                aria-labelledby={isDetailed ? "booth-tab-notes" : undefined}
+                className="space-y-3 p-5"
               >
-                <div>
-                  <label htmlFor="glossary-source-input" className="sr-only">
-                    Kaynak terim
-                  </label>
-                  <input
-                    id="glossary-source-input"
-                    type="text"
-                    value={termSource}
-                    onChange={(event) => setTermSource(event.target.value)}
-                    placeholder="Kaynak terim (örn. just transition)"
-                    className="studio-input w-full px-3 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="glossary-target-input" className="sr-only">
-                    Karşılık terim
-                  </label>
-                  <input
-                    id="glossary-target-input"
-                    type="text"
-                    value={termTarget}
-                    onChange={(event) => setTermTarget(event.target.value)}
-                    placeholder="Karşılık (örn. adil dönüşüm)"
-                    className="studio-input w-full px-3 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={termSource.trim().length === 0 || termTarget.trim().length === 0}
-                  className="studio-btn inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-accent-amber-border bg-accent-amber-soft px-3 py-1.5 text-xs font-semibold text-accent-amber hover:bg-accent-amber-soft-hover disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                  Ekle
-                </button>
-              </form>
-
-              {resolvedGlossary.length > 0 && (
-                <div className="relative flex items-center">
-                  <Search
-                    className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-ink-muted"
-                    aria-hidden="true"
-                  />
-                  <label htmlFor="glossary-search-input" className="sr-only">
-                    Sözlükçede ara
-                  </label>
-                  <input
-                    id="glossary-search-input"
-                    type="text"
-                    value={glossarySearch}
-                    onChange={(event) => setGlossarySearch(event.target.value)}
-                    placeholder="Terim ara…"
-                    className="studio-input w-full py-1.5 pl-8 pr-3 text-xs text-ink-primary placeholder:text-ink-muted"
-                  />
-                </div>
-              )}
-
-              {resolvedGlossary.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-line-subtle px-4 py-6 text-center text-xs text-ink-muted">
-                  Bu konuşma için henüz terim eklenmedi. Kritik kavramları yukarıdan ekleyerek pratik sırasında hızla tarayabilirsin.
-                </div>
-              ) : filteredGlossary.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-line-subtle px-4 py-5 text-center text-xs text-ink-muted">
-                  Aramana uyan terim bulunamadı.
-                </div>
-              ) : (
-                <ul className="studio-scrollbar max-h-[196px] divide-y divide-line-subtle overflow-y-auto rounded-lg border border-line-subtle bg-surface-input">
-                  {filteredGlossary.map((item) => (
-                    <li
-                      key={item.id}
-                      className="flex items-center justify-between gap-3 px-3.5 py-2 text-xs"
-                    >
-                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
-                        <span className="font-medium text-ink-primary">{item.source}</span>
-                        <span className="text-ink-muted" aria-hidden="true">
-                          →
-                        </span>
-                        <span className="font-medium text-studio-emerald">{item.target}</span>
-                      </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-ink-secondary">
+                    Canlı çeviri sırasında sayı, tarih, yüzde ve özel isimleri hızla not al.
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    {isDetailed && !blindMode && !examLocked && combinedText.trim().length > 0 && (
                       <button
                         type="button"
-                        onClick={() => handleRemoveTerm(item.id)}
-                        aria-label={`${item.source} terimini kaldır`}
-                        className="studio-btn flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-studio-crimson-soft hover:text-studio-crimson"
+                        onClick={handleAutoExtract}
+                        className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-[11px] font-semibold text-accent-amber hover:bg-accent-amber-soft-hover"
                       >
-                        <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        <Sparkles className="h-3 w-3" aria-hidden="true" />
+                        Sayı &amp; Terim Çıkar
                       </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
-        </div>
+                    )}
+                    {resolvedNotes.trim().length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          updateNotes("");
+                          setExtractNotice(null);
+                        }}
+                        className="studio-btn inline-flex items-center gap-1 rounded-lg border border-line-subtle bg-surface-raised px-2 py-1 text-[11px] font-medium text-ink-secondary hover:border-line-default hover:text-ink-primary"
+                      >
+                        <Eraser className="h-3 w-3" aria-hidden="true" />
+                        Temizle
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {isDetailed && extractNotice && (
+                  <p role="status" className="text-[11px] text-accent-amber">
+                    {extractNotice}
+                  </p>
+                )}
+
+                <label htmlFor="booth-scratchpad-input" className="sr-only">
+                  Kabin sayı ve isim not pedi
+                </label>
+                <textarea
+                  id="booth-scratchpad-input"
+                  value={resolvedNotes}
+                  onChange={(event) => updateNotes(event.target.value)}
+                  rows={5}
+                  placeholder="Örn: %42 emisyon · 2030 · 1,4 milyar € · Brüksel Zirvesi · OECD…"
+                  className="studio-input studio-scrollbar block min-h-[132px] w-full resize-y px-3.5 py-2.5 font-mono text-sm leading-relaxed text-ink-primary placeholder:font-sans placeholder:text-xs placeholder:text-ink-muted"
+                />
+              </div>
+            )}
+
+            {isDetailed && activeTab === "glossary" && (
+              <div
+                role="tabpanel"
+                id="booth-panel-glossary"
+                aria-labelledby="booth-tab-glossary"
+                className="space-y-3 p-5"
+              >
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    handleAddTerm();
+                  }}
+                  className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]"
+                >
+                  <div>
+                    <label htmlFor="glossary-source-input" className="sr-only">
+                      Kaynak terim
+                    </label>
+                    <input
+                      id="glossary-source-input"
+                      type="text"
+                      value={termSource}
+                      onChange={(event) => setTermSource(event.target.value)}
+                      placeholder="Kaynak terim (örn. just transition)"
+                      className="studio-input w-full px-3 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="glossary-target-input" className="sr-only">
+                      Karşılık terim
+                    </label>
+                    <input
+                      id="glossary-target-input"
+                      type="text"
+                      value={termTarget}
+                      onChange={(event) => setTermTarget(event.target.value)}
+                      placeholder="Karşılık (örn. adil dönüşüm)"
+                      className="studio-input w-full px-3 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={termSource.trim().length === 0 || termTarget.trim().length === 0}
+                    className="studio-btn inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-accent-amber-border bg-accent-amber-soft px-3 py-1.5 text-xs font-semibold text-accent-amber hover:bg-accent-amber-soft-hover disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    Ekle
+                  </button>
+                </form>
+
+                {resolvedGlossary.length > 0 && (
+                  <div className="relative flex items-center">
+                    <Search
+                      className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-ink-muted"
+                      aria-hidden="true"
+                    />
+                    <label htmlFor="glossary-search-input" className="sr-only">
+                      Sözlükçede ara
+                    </label>
+                    <input
+                      id="glossary-search-input"
+                      type="text"
+                      value={glossarySearch}
+                      onChange={(event) => setGlossarySearch(event.target.value)}
+                      placeholder="Terim ara…"
+                      className="studio-input w-full py-1.5 pl-8 pr-3 text-xs text-ink-primary placeholder:text-ink-muted"
+                    />
+                  </div>
+                )}
+
+                {resolvedGlossary.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-line-subtle px-4 py-6 text-center text-xs text-ink-muted">
+                    Bu konuşma için henüz terim eklenmedi. Kritik kavramları yukarıdan ekleyerek pratik sırasında hızla tarayabilirsin.
+                  </div>
+                ) : filteredGlossary.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-line-subtle px-4 py-5 text-center text-xs text-ink-muted">
+                    Aramana uyan terim bulunamadı.
+                  </div>
+                ) : (
+                  <ul className="studio-scrollbar max-h-[196px] divide-y divide-line-subtle overflow-y-auto rounded-lg border border-line-subtle bg-surface-input">
+                    {filteredGlossary.map((item) => (
+                      <li
+                        key={item.id}
+                        className="flex items-center justify-between gap-3 px-3.5 py-2 text-xs"
+                      >
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="font-medium text-ink-primary">{item.source}</span>
+                          <span className="text-ink-muted" aria-hidden="true">
+                            →
+                          </span>
+                          <span className="font-medium text-studio-emerald">{item.target}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveTerm(item.id)}
+                          aria-label={`${item.source} terimini kaldır`}
+                          className="studio-btn flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-studio-crimson-soft hover:text-studio-crimson"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        )
       ) : (
         <div
           ref={scrollContainerRef}

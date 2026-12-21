@@ -1,6 +1,6 @@
 [package]
 name = "kabin"
-version = "0.1.0"
+version = "1.0.0"
 description = "Simultaneous interpreting practice and booth simulation studio"
 authors = ["Kabin"]
 license = "MIT"

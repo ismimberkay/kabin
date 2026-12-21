@@ -10,9 +10,11 @@ import type {
   SaveSessionPayload,
   SessionMetadata,
   SourceDocument,
+  ThemeId,
   TtsEngine,
   TtsRequest,
   TtsResult,
+  UiMode,
   UpdateCheckResult,
   UpdateMixPayload,
 } from "../types/app";
@@ -38,6 +40,20 @@ export function assertArrayBuffer(value: unknown, context = "read_binary_file"):
   throw new Error(`Beklenmeyen ikili dosya yanıtı (${context}).`);
 }
 
+const VALID_THEME_IDS: ReadonlySet<string> = new Set<ThemeId>([
+  "booth-dark",
+  "daylight",
+  "parlamento",
+  "warm-booth",
+  "high-contrast",
+]);
+
+const VALID_UI_MODES: ReadonlySet<string> = new Set<UiMode>([
+  "simple",
+  "balanced",
+  "detailed",
+]);
+
 export function assertAppSettings(value: unknown, context = "settings"): AppSettings {
   if (
     !isPlainRecord(value) ||
@@ -48,7 +64,28 @@ export function assertAppSettings(value: unknown, context = "settings"): AppSett
   ) {
     throw new Error(`Geçersiz uygulama ayarları yanıtı (${context}).`);
   }
-  return value as unknown as AppSettings;
+  const rawTheme = value.theme;
+  if (rawTheme !== undefined && (typeof rawTheme !== "string" || !VALID_THEME_IDS.has(rawTheme))) {
+    throw new Error(`Geçersiz uygulama ayarları yanıtı (${context}).`);
+  }
+  const rawUiMode = value.uiMode;
+  if (rawUiMode !== undefined && (typeof rawUiMode !== "string" || !VALID_UI_MODES.has(rawUiMode))) {
+    throw new Error(`Geçersiz uygulama ayarları yanıtı (${context}).`);
+  }
+  const rawAnimationsEnabled = value.animationsEnabled;
+  if (rawAnimationsEnabled !== undefined && typeof rawAnimationsEnabled !== "boolean") {
+    throw new Error(`Geçersiz uygulama ayarları yanıtı (${context}).`);
+  }
+  const theme: ThemeId = rawTheme === undefined ? "booth-dark" : (rawTheme as ThemeId);
+  const uiMode: UiMode = rawUiMode === undefined ? "detailed" : (rawUiMode as UiMode);
+  const animationsEnabled: boolean =
+    rawAnimationsEnabled === undefined ? true : rawAnimationsEnabled;
+  return {
+    ...value,
+    theme,
+    uiMode,
+    animationsEnabled,
+  } as unknown as AppSettings;
 }
 
 export function assertSessionMetadata(value: unknown, context = "session"): SessionMetadata {

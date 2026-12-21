@@ -177,7 +177,7 @@ export function WelcomeOnboardingModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="studio-backdrop-enter fixed inset-0 z-50 flex items-center justify-center p-4"
       style={{ backgroundColor: "var(--color-surface-overlay)" }}
       role="dialog"
       aria-modal="true"
@@ -185,7 +185,7 @@ export function WelcomeOnboardingModal({
     >
       <div
         ref={dialogRef}
-        className="flex max-h-[90dvh] w-full max-w-xl flex-col rounded-[var(--radius-panel)] border border-line-default bg-surface-card"
+        className="studio-modal-enter origin-center flex max-h-[90dvh] w-full max-w-xl flex-col rounded-[var(--radius-panel)] border border-line-default bg-surface-card"
         style={{ boxShadow: "var(--shadow-modal)" }}
       >
         <div className="flex items-start justify-between gap-3 border-b border-line-subtle px-5 py-4">
@@ -238,7 +238,7 @@ export function WelcomeOnboardingModal({
                 setEscNotice(false);
               }}
               onKeyDown={handleRadioKeyDown}
-              className={`studio-btn flex flex-col gap-2.5 rounded-[var(--radius-panel)] border p-3.5 text-left ${
+              className={`studio-card-interactive touch-manipulation flex flex-col gap-2.5 rounded-[var(--radius-panel)] border p-3.5 text-left ${
                 selectedChoice === "gemini"
                   ? "border-line-strong bg-surface-raised"
                   : "border-line-subtle bg-surface-input hover:border-line-default hover:bg-surface-raised/60"
@@ -293,7 +293,7 @@ export function WelcomeOnboardingModal({
                 setEscNotice(false);
               }}
               onKeyDown={handleRadioKeyDown}
-              className={`studio-btn flex flex-col gap-2.5 rounded-[var(--radius-panel)] border p-3.5 text-left ${
+              className={`studio-card-interactive touch-manipulation flex flex-col gap-2.5 rounded-[var(--radius-panel)] border p-3.5 text-left ${
                 selectedChoice === "edge"
                   ? "border-line-strong bg-surface-raised"
                   : "border-line-subtle bg-surface-input hover:border-line-default hover:bg-surface-raised/60"

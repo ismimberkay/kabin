@@ -49,6 +49,22 @@
   box-shadow: var(--shadow-card);
 }
 
+.studio-card-interactive {
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.studio-card-interactive:hover {
+  transform: translateY(-1px);
+}
+
+.studio-card-interactive:active {
+  transform: translateY(0) scale(0.99);
+}
+
 .studio-input {
   background-color: var(--color-surface-input);
   border: 1px solid var(--color-line-default);
@@ -66,7 +82,16 @@
 
 .studio-btn {
   touch-action: manipulation;
-  transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out, opacity 120ms ease-out;
+  transition:
+    transform var(--dur-press) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    opacity var(--dur-fast) var(--ease-out);
+}
+
+.studio-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .studio-kbd,
@@ -85,10 +110,10 @@
 }
 
 .studio-kbd {
-  border: 1px solid var(--color-line-default);
-  background-color: var(--color-surface-input);
-  box-shadow: inset 0 -1px 0 var(--color-line-subtle);
-  color: var(--color-ink-secondary);
+  border: 1px solid var(--color-line-subtle);
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--color-ink-muted);
 }
 
 .studio-kbd-on-accent {
@@ -99,7 +124,9 @@
 
 .studio-tooltip-panel {
   box-shadow: var(--shadow-popover);
-  transition: opacity 120ms ease-out, transform 120ms ease-out;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
 }
 
 .studio-diff-editor {
@@ -159,7 +186,7 @@
   appearance: none;
   width: 100%;
   height: 6px;
-  border: 1px solid var(--color-line-default);
+  border: 1px solid transparent;
   border-radius: var(--radius-pill);
   background: linear-gradient(
     to right,
@@ -169,6 +196,10 @@
     var(--color-surface-raised) 100%
   );
   cursor: pointer;
+}
+
+:root[data-theme="high-contrast"] .studio-range {
+  border-color: var(--color-line-default);
 }
 
 .studio-range-amber {
@@ -222,11 +253,50 @@
 }
 
 .studio-switch-track {
-  transition: background-color 150ms ease-out, border-color 150ms ease-out;
+  transition:
+    background-color var(--dur-base) var(--ease-out),
+    border-color var(--dur-base) var(--ease-out);
 }
 
 .studio-switch-thumb {
-  transition: transform 150ms ease-out, background-color 150ms ease-out;
+  transition:
+    translate var(--dur-base) var(--ease-spring),
+    transform var(--dur-press) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out);
+}
+
+[role="switch"]:active:not(:disabled) .studio-switch-thumb {
+  transform: scaleX(1.16) scaleY(0.94);
+}
+
+.studio-chevron {
+  transition:
+    rotate var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+
+.studio-seg-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  border-radius: var(--radius-chip);
+  transition:
+    transform var(--dur-base) var(--ease-spring),
+    width var(--dur-base) var(--ease-spring),
+    height var(--dur-base) var(--ease-spring),
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    opacity var(--dur-fast) var(--ease-out);
+}
+
+.studio-seg-thumb[data-ready="false"] {
+  opacity: 0;
+  transition: none;
+}
+
+.studio-seg-thumb[data-instant="true"] {
+  transition: none;
 }
 
 .studio-scrollbar {
@@ -268,28 +338,123 @@
   animation: studio-pulse 1.2s ease-in-out infinite;
 }
 
+@keyframes studio-popover-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.studio-popover-enter {
+  animation: studio-popover-in 160ms var(--ease-out) both;
+}
+
+@keyframes studio-tooltip-up-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.studio-tooltip-up-enter {
+  animation: studio-tooltip-up-in 140ms var(--ease-out) both;
+}
+
+@keyframes studio-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.studio-backdrop-enter {
+  animation: studio-backdrop-in 180ms var(--ease-out) both;
+}
+
+@keyframes studio-modal-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.studio-modal-enter {
+  animation: studio-modal-in 220ms var(--ease-out) both;
+}
+
+@keyframes studio-view-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.studio-view-enter {
+  animation: studio-view-in 200ms var(--ease-out) both;
+}
+
+@keyframes studio-sidebar-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-6px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.studio-sidebar-fade-in {
+  animation: studio-sidebar-in 160ms var(--ease-out) both;
+}
+
+@keyframes studio-check-in {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.studio-check-enter {
+  animation: studio-check-in 150ms var(--ease-spring) both;
+}
+
+:root[data-animations="off"] *,
+:root[data-animations="off"] *::before,
+:root[data-animations="off"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .rec-dot-pulse,
-  .animate-spin {
-    animation: none;
-  }
-
-  .studio-btn,
-  .studio-input,
-  .studio-diff-editor,
-  .studio-tooltip-panel,
-  .booth-progress-fill,
-  .studio-switch-track,
-  .studio-switch-thumb,
-  .studio-range::-webkit-slider-thumb,
-  .studio-range::-moz-range-thumb {
-    transition: none;
-  }
-
-  .transition-transform,
-  .transition-colors,
-  .transition-all,
-  .transition {
-    transition: none !important;
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
   }
 }

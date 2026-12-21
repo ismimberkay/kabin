@@ -13,6 +13,7 @@ import {
   FolderOpen,
   HardDrive,
   Loader2,
+  Palette,
   RefreshCw,
   RotateCcw,
   Save,
@@ -31,7 +32,15 @@ import {
   previewVoice,
   readBinaryFile,
 } from "../lib/tauriApi";
-import type { AppSettings, CacheStats, TtsEngine, UpdateCheckResult } from "../types/app";
+import { THEME_PRESETS, UI_MODE_OPTIONS } from "../lib/theme";
+import type {
+  AppSettings,
+  CacheStats,
+  ThemeId,
+  TtsEngine,
+  UiMode,
+  UpdateCheckResult,
+} from "../types/app";
 
 type PreviewSlot = "gemini" | "edge-en" | "edge-tr";
 
@@ -42,7 +51,11 @@ export interface SettingsModalProps {
   cacheStats: CacheStats | null;
   cacheStatsLoaded: boolean;
   isPreparingTts?: boolean;
+  isUiModeLocked?: boolean;
   onBusyChange?: (busy: boolean) => void;
+  onSelectTheme: (theme: ThemeId) => void;
+  onSelectUiMode: (mode: UiMode) => void;
+  onToggleAnimations: (enabled: boolean) => void;
   onClose: () => void;
   onSave: (next: AppSettings, pendingApiKey?: string) => Promise<void>;
   onSaveApiKey: (apiKey: string) => Promise<void>;
@@ -168,7 +181,11 @@ export function SettingsModal({
   cacheStats,
   cacheStatsLoaded,
   isPreparingTts = false,
+  isUiModeLocked = false,
   onBusyChange,
+  onSelectTheme,
+  onSelectUiMode,
+  onToggleAnimations,
   onClose,
   onSave,
   onSaveApiKey,
@@ -294,6 +311,9 @@ export function SettingsModal({
         hasApiKey: settings.hasApiKey,
         apiKeyHint: settings.apiKeyHint,
         apiKeyInKeyring: settings.apiKeyInKeyring,
+        theme: settings.theme,
+        uiMode: settings.uiMode,
+        animationsEnabled: settings.animationsEnabled,
       }));
     } else if (!isOpen) {
       setIsConfirmingDeleteKey(false);
@@ -497,7 +517,15 @@ export function SettingsModal({
     setApiKeyNotice(null);
     try {
       const pendingKey = apiKeyInput.trim();
-      await onSave(draft, pendingKey.length > 0 ? pendingKey : undefined);
+      await onSave(
+        {
+          ...draft,
+          theme: settings.theme,
+          uiMode: settings.uiMode,
+          animationsEnabled: settings.animationsEnabled,
+        },
+        pendingKey.length > 0 ? pendingKey : undefined,
+      );
       if (pendingKey.length > 0) {
         setApiKeyInput("");
         setShowKey(false);
@@ -509,7 +537,17 @@ export function SettingsModal({
       savingRef.current = false;
       setIsSaving(false);
     }
-  }, [apiKeyInput, draft, isClearingCache, isSaving, isUpdatingApiKey, onSave]);
+  }, [
+    apiKeyInput,
+    draft,
+    isClearingCache,
+    isSaving,
+    isUpdatingApiKey,
+    onSave,
+    settings.animationsEnabled,
+    settings.theme,
+    settings.uiMode,
+  ]);
 
   const handleSaveRef = useRef(handleSave);
   handleSaveRef.current = handleSave;
@@ -682,10 +720,13 @@ export function SettingsModal({
 
   const resolvedVersion = updateResult?.currentVersion ?? appVersion;
   const hasUnsavedApiKeyInput = apiKeyInput.trim().length > 0;
+  const prefersReducedMotion =
+    typeof window !== "undefined" &&
+    Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="studio-backdrop-enter fixed inset-0 z-50 flex items-center justify-center p-4"
       style={{ backgroundColor: "var(--color-surface-overlay)" }}
       role="dialog"
       aria-modal="true"
@@ -694,7 +735,7 @@ export function SettingsModal({
     >
       <div
         ref={dialogRef}
-        className="flex max-h-[88dvh] w-full max-w-2xl flex-col rounded-[var(--radius-panel)] border border-line-default bg-surface-card"
+        className="studio-modal-enter origin-center flex max-h-[88dvh] w-full max-w-2xl flex-col rounded-[var(--radius-panel)] border border-line-default bg-surface-card"
         style={{ boxShadow: "var(--shadow-modal)" }}
         onClick={(event) => event.stopPropagation()}
       >
@@ -708,7 +749,7 @@ export function SettingsModal({
                 Stüdyo Ayarları
               </h2>
               <p className="text-xs text-ink-muted">
-                Seslendirme motorları, varsayılan miks dengesi ve yerel depolama
+                Görünüm, seslendirme motorları, varsayılan miks dengesi ve yerel depolama
               </p>
             </div>
           </div>
@@ -741,7 +782,191 @@ export function SettingsModal({
               </div>
             )}
 
-            <section className="space-y-3.5">
+            <section className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-wide text-ink-secondary">
+                  <Palette className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
+                  <span>Görünüm</span>
+                </h3>
+                <span className="text-[11px] text-ink-muted">Anında uygulanır</span>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-sm font-medium text-ink-secondary">Renk Teması</p>
+                <div
+                  role="radiogroup"
+                  aria-label="Renk teması"
+                  className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+                >
+                  {THEME_PRESETS.map((preset) => {
+                    const isActive = settings.theme === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={isActive}
+                        onClick={() => {
+                          setDraft((prev) => ({ ...prev, theme: preset.id }));
+                          onSelectTheme(preset.id);
+                        }}
+                        className={`studio-card-interactive touch-manipulation flex flex-col gap-2 rounded-[var(--radius-control)] border p-2.5 text-left ${
+                          isActive
+                            ? "border-accent-amber bg-accent-amber-soft"
+                            : "border-line-subtle bg-surface-input hover:border-line-default hover:bg-surface-raised"
+                        }`}
+                      >
+                        <div
+                          aria-hidden="true"
+                          className="flex h-8 w-full items-center gap-1.5 overflow-hidden rounded-[6px] p-1.5"
+                          style={{ backgroundColor: preset.swatches.canvas }}
+                        >
+                          <div
+                            className="flex h-full flex-1 flex-col justify-between rounded-[4px] px-1.5 py-1"
+                            style={{ backgroundColor: preset.swatches.card }}
+                          >
+                            <span
+                              className="block h-1 w-9 rounded-full"
+                              style={{ backgroundColor: preset.swatches.ink, opacity: 0.9 }}
+                            />
+                            <span
+                              className="block h-1 w-5 rounded-full"
+                              style={{ backgroundColor: preset.swatches.ink, opacity: 0.45 }}
+                            />
+                          </div>
+                          <span
+                            className="h-full w-4 shrink-0 rounded-[4px]"
+                            style={{ backgroundColor: preset.swatches.accent }}
+                          />
+                        </div>
+                        <div className="space-y-0.5">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-xs font-semibold text-ink-primary">
+                              {preset.label}
+                            </span>
+                            {isActive && (
+                              <span
+                                aria-hidden="true"
+                                className="studio-check-enter flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-accent-amber text-ink-on-accent"
+                              >
+                                <Check className="h-2.5 w-2.5 stroke-[3]" />
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] leading-snug text-ink-muted">
+                            {preset.description}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-medium text-ink-secondary">Arayüz Modu</p>
+                  {isUiModeLocked && (
+                    <span className="text-[11px] text-accent-amber">
+                      Aktif işlem sürerken değiştirilemez
+                    </span>
+                  )}
+                </div>
+                <div
+                  role="radiogroup"
+                  aria-label="Arayüz modu"
+                  className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+                >
+                  {UI_MODE_OPTIONS.map((option) => {
+                    const isActive = settings.uiMode === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={isActive}
+                        disabled={isUiModeLocked}
+                        onClick={() => {
+                          if (isUiModeLocked) {
+                            return;
+                          }
+                          setDraft((prev) => ({ ...prev, uiMode: option.id }));
+                          onSelectUiMode(option.id);
+                        }}
+                        className={`studio-card-interactive touch-manipulation flex flex-col gap-1 rounded-[var(--radius-control)] border p-2.5 text-left disabled:cursor-not-allowed disabled:opacity-50 disabled:transform-none ${
+                          isActive
+                            ? "border-accent-amber bg-accent-amber-soft"
+                            : "border-line-subtle bg-surface-input hover:border-line-default hover:bg-surface-raised"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-xs font-semibold text-ink-primary">
+                            {option.label}
+                          </span>
+                          {isActive && (
+                            <span
+                              aria-hidden="true"
+                              className="studio-check-enter flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-accent-amber text-ink-on-accent"
+                            >
+                              <Check className="h-2.5 w-2.5 stroke-[3]" />
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] leading-snug text-ink-muted">
+                          {option.description}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.animationsEnabled}
+                  onClick={() => {
+                    const nextEnabled = !settings.animationsEnabled;
+                    setDraft((prev) => ({ ...prev, animationsEnabled: nextEnabled }));
+                    onToggleAnimations(nextEnabled);
+                  }}
+                  className="studio-card-interactive touch-manipulation flex w-full items-center justify-between gap-3 rounded-[var(--radius-control)] border border-line-subtle bg-surface-input px-3.5 py-3 text-left hover:border-line-default hover:bg-surface-raised"
+                >
+                  <span className="min-w-0 space-y-0.5">
+                    <span className="block text-xs font-semibold text-ink-primary">
+                      Arayüz Animasyonları
+                    </span>
+                    <span className="block text-[11px] leading-snug text-ink-muted">
+                      Geçişler, kayan seçiciler ve mikro etkileşimleri etkinleştirir
+                    </span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={`studio-switch-track relative inline-flex h-5 w-9 shrink-0 items-center rounded-[var(--radius-pill)] border ${
+                      settings.animationsEnabled
+                        ? "border-accent-amber bg-accent-amber"
+                        : "border-line-strong bg-surface-raised"
+                    }`}
+                  >
+                    <span
+                      className={`studio-switch-thumb inline-block h-3.5 w-3.5 rounded-[var(--radius-pill)] ${
+                        settings.animationsEnabled
+                          ? "translate-x-4 bg-ink-on-accent"
+                          : "translate-x-0.5 bg-ink-secondary"
+                      }`}
+                    />
+                  </span>
+                </button>
+                {prefersReducedMotion && (
+                  <p className="text-[11px] text-ink-muted">
+                    Sistemde &quot;Hareketi Azalt&quot; etkin olduğu için animasyonlar otomatik sınırlandırılır
+                  </p>
+                )}
+              </div>
+            </section>
+
+            <section className="space-y-3.5 border-t border-line-subtle pt-4">
               <h3 className="text-xs font-semibold tracking-wide text-ink-secondary">
                 Gemini Seslendirme
               </h3>
@@ -788,7 +1013,7 @@ export function SettingsModal({
                           setIsConfirmingDeleteKey(true);
                         }}
                         disabled={isUpdatingApiKey}
-                        className="studio-btn inline-flex items-center gap-1 rounded-[var(--radius-chip)] border border-studio-crimson-border bg-studio-crimson-soft px-2.5 py-1 text-[11px] font-semibold text-ink-primary hover:bg-studio-crimson-fill disabled:cursor-not-allowed disabled:opacity-50"
+                        className="studio-btn inline-flex items-center gap-1 rounded-[var(--radius-chip)] border border-studio-crimson-border bg-studio-crimson-soft px-2.5 py-1 text-[11px] font-semibold text-ink-primary hover:bg-studio-crimson-fill hover:text-ink-on-crimson disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Trash2 className="h-3 w-3" aria-hidden="true" />
                         <span>Anahtarı Sil</span>
@@ -800,7 +1025,7 @@ export function SettingsModal({
                           type="button"
                           onClick={() => void handleClearApiKey()}
                           disabled={isUpdatingApiKey}
-                          className="studio-btn inline-flex items-center gap-1 rounded-[var(--radius-chip)] border border-studio-crimson-border bg-studio-crimson-fill px-2.5 py-1 text-[11px] font-semibold text-ink-primary hover:bg-studio-crimson-fill-hover disabled:cursor-not-allowed disabled:opacity-50"
+                          className="studio-btn inline-flex items-center gap-1 rounded-[var(--radius-chip)] border border-studio-crimson-border bg-studio-crimson-fill px-2.5 py-1 text-[11px] font-semibold text-ink-on-crimson hover:bg-studio-crimson-fill-hover disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {isUpdatingApiKey ? "Siliniyor…" : "Sil"}
                         </button>
@@ -812,7 +1037,7 @@ export function SettingsModal({
                             setIsConfirmingDeleteKey(false);
                           }}
                           disabled={isUpdatingApiKey}
-                          className="studio-btn rounded-[var(--radius-chip)] border border-line-default bg-surface-card px-2 py-1 text-[11px] font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:opacity-50"
+                          className="studio-btn rounded-[var(--radius-chip)] border border-line-subtle bg-surface-card px-2 py-1 text-[11px] font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:opacity-50"
                         >
                           İptal
                         </button>
@@ -1084,7 +1309,7 @@ export function SettingsModal({
                       className={`studio-btn inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-medium ${
                         playingPreviewSlot === "gemini"
                           ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber hover:bg-accent-amber-soft-hover"
-                          : "border-line-default bg-surface-raised text-ink-primary hover:border-line-strong"
+                          : "border-line-subtle bg-surface-raised text-ink-primary hover:border-line-default"
                       }`}
                     >
                       {loadingPreviewSlot === "gemini" ? (
@@ -1171,7 +1396,7 @@ export function SettingsModal({
                       className={`studio-btn inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-medium ${
                         playingPreviewSlot === "edge-en"
                           ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber hover:bg-accent-amber-soft-hover"
-                          : "border-line-default bg-surface-raised text-ink-primary hover:border-line-strong"
+                          : "border-line-subtle bg-surface-raised text-ink-primary hover:border-line-default"
                       }`}
                     >
                       {loadingPreviewSlot === "edge-en" ? (
@@ -1222,7 +1447,7 @@ export function SettingsModal({
                       className={`studio-btn inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-xs font-medium ${
                         playingPreviewSlot === "edge-tr"
                           ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber hover:bg-accent-amber-soft-hover"
-                          : "border-line-default bg-surface-raised text-ink-primary hover:border-line-strong"
+                          : "border-line-subtle bg-surface-raised text-ink-primary hover:border-line-default"
                       }`}
                     >
                       {loadingPreviewSlot === "edge-tr" ? (
@@ -1253,7 +1478,7 @@ export function SettingsModal({
                 Varsayılan Miks Dengesi
               </h3>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-2 rounded-[var(--radius-control)] border border-line-subtle bg-surface-input p-3.5">
+                <div className="space-y-2 rounded-[var(--radius-control)] bg-surface-input p-3.5">
                   <div className="flex items-center justify-between">
                     <label htmlFor="default-orig-gain" className="text-sm font-medium text-ink-secondary">
                       Orijinal Konuşma
@@ -1290,7 +1515,7 @@ export function SettingsModal({
                   </div>
                 </div>
 
-                <div className="space-y-2 rounded-[var(--radius-control)] border border-line-subtle bg-surface-input p-3.5">
+                <div className="space-y-2 rounded-[var(--radius-control)] bg-surface-input p-3.5">
                   <div className="flex items-center justify-between">
                     <label htmlFor="default-trans-gain" className="text-sm font-medium text-ink-secondary">
                       Çeviri Sesim
@@ -1335,7 +1560,7 @@ export function SettingsModal({
               </h3>
               <div className="flex flex-wrap items-center gap-2">
                 <div
-                  className="min-w-0 flex-1 truncate rounded-[var(--radius-control)] border border-line-subtle bg-surface-input px-3 py-2 font-mono text-xs text-ink-secondary"
+                  className="min-w-0 flex-1 truncate rounded-[var(--radius-control)] bg-surface-input px-3 py-2 font-mono text-xs text-ink-secondary"
                   title={draft.outputDir ?? "Varsayılan uygulama kayıt klasörü"}
                 >
                   {draft.outputDir ?? "Varsayılan uygulama kayıt klasörü"}
@@ -1343,7 +1568,7 @@ export function SettingsModal({
                 <button
                   type="button"
                   onClick={handlePickOutputDir}
-                  className="studio-btn inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-line-default bg-surface-raised px-3 py-2 text-xs font-medium text-ink-primary hover:border-line-strong"
+                  className="studio-btn inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-line-subtle bg-surface-raised px-3 py-2 text-xs font-medium text-ink-primary hover:border-line-default"
                 >
                   <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
                   Klasör Seç
@@ -1383,7 +1608,7 @@ export function SettingsModal({
                   type="button"
                   onClick={() => void handleClearCache()}
                   disabled={isClearingCache || isPreparingTts || !cacheStats || cacheStats.entryCount === 0}
-                  className="studio-btn inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-studio-crimson-border bg-studio-crimson-fill px-3 py-1.5 text-xs font-medium text-ink-primary hover:bg-studio-crimson-fill-hover disabled:cursor-not-allowed disabled:opacity-45"
+                  className="studio-btn inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-studio-crimson-border bg-studio-crimson-fill px-3 py-1.5 text-xs font-medium text-ink-on-crimson hover:bg-studio-crimson-fill-hover disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   {isClearingCache ? "Temizleniyor…" : "Önbelleği Temizle"}
@@ -1430,7 +1655,7 @@ export function SettingsModal({
                   type="button"
                   onClick={() => void handleCheckUpdates()}
                   disabled={isCheckingUpdates}
-                  className="studio-btn inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-line-default bg-surface-raised px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-55"
+                  className="studio-btn inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-line-subtle bg-surface-raised px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-line-default disabled:cursor-not-allowed disabled:opacity-55"
                 >
                   {isCheckingUpdates ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-amber" aria-hidden="true" />
@@ -1511,7 +1736,7 @@ export function SettingsModal({
               type="button"
               disabled={isBusy}
               onClick={requestClose}
-              className="studio-btn inline-flex items-center gap-2 rounded-[var(--radius-control)] border border-line-default px-3.5 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
+              className="studio-btn inline-flex items-center gap-2 rounded-[var(--radius-control)] border border-line-subtle px-3.5 py-2 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
             >
               İptal
               <kbd className="studio-kbd">Esc</kbd>

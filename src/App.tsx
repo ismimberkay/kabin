@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Archive } from "lucide-react";
+import { AlertTriangle, Archive, Check, Palette } from "lucide-react";
 import { listAudioInputDevices, MicMonitor } from "./audio/recorder";
 import { decodeAudioBytes } from "./audio/syncPlayer";
 import {
@@ -9,7 +9,6 @@ import {
 } from "./audio/textDiff";
 import type { TextDiffChange } from "./audio/textDiff";
 import type { AppliedMicConstraints, MicOptions } from "./audio/types";
-import { DevToolsPanel } from "./components/DevToolsPanel";
 import { MixStudio } from "./components/MixStudio";
 import { PracticeBooth } from "./components/PracticeBooth";
 import { SessionArchive } from "./components/SessionArchive";
@@ -21,6 +20,7 @@ import {
   SettingsModal,
 } from "./components/SettingsModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
+import { SlidingThumb } from "./components/SlidingIndicator";
 import { SourceInputPanel } from "./components/SourceInputPanel";
 import type { PolishFeedback } from "./components/SourceInputPanel";
 import { SpeechControls } from "./components/SpeechControls";
@@ -47,8 +47,17 @@ import {
   trashSession,
 } from "./lib/tauriApi";
 import {
+  applyAnimationsEnabled,
+  applyTheme,
+  getStoredAnimationsEnabled,
+  getStoredTheme,
+  getStoredUiMode,
+  saveStoredUiMode,
+  THEME_PRESETS,
+  UI_MODE_OPTIONS,
+} from "./lib/theme";
+import {
   DEFAULT_APP_SETTINGS,
-  DEV_TEST_SPEECHES,
   SAMPLE_SPEECH,
   SAMPLE_SPEECH_TR,
   TONE_PRESETS,
@@ -58,13 +67,13 @@ import type {
   AudioInputDevice,
   CacheStats,
   DailyUsageStats,
-  DevTestSpeechKey,
   LanguageDirection,
-  RecordingDiagnostics,
   SessionMetadata,
   SpeedLevel,
+  ThemeId,
   TtsEngine,
   TtsResult,
+  UiMode,
 } from "./types/app";
 
 type StudioStage = "setup" | "booth";
@@ -77,12 +86,6 @@ type PendingNavigation =
 interface PreparedAudioState {
   result: TtsResult;
   bytes: Uint8Array;
-  durationSec: number;
-}
-
-interface TtsDiagnostics {
-  engine: string;
-  fromCache: boolean;
   durationSec: number;
 }
 
@@ -417,7 +420,12 @@ export function App() {
   const [activeView, setActiveView] = useState<AppViewMode>("studio");
   const [studioStage, setStudioStage] = useState<StudioStage>("setup");
 
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+  const [settings, setSettings] = useState<AppSettings>(() => ({
+    ...DEFAULT_APP_SETTINGS,
+    theme: getStoredTheme(),
+    uiMode: getStoredUiMode(),
+    animationsEnabled: getStoredAnimationsEnabled(),
+  }));
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [cacheStatsLoaded, setCacheStatsLoaded] = useState(false);
   const [dailyUsage, setDailyUsage] = useState<DailyUsageStats | null>(null);
@@ -429,7 +437,10 @@ export function App() {
   const [expandSettingsApiGuide, setExpandSettingsApiGuide] = useState(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(
+    () => getStoredUiMode() === "simple",
+  );
+  const [isThemePopoverOpen, setIsThemePopoverOpen] = useState(false);
   const [blindMode, setBlindMode] = useState(false);
   const [externalAudio, setExternalAudio] = useState<{
     name: string;
@@ -475,9 +486,6 @@ export function App() {
   const [preparedAudio, setPreparedAudio] = useState<PreparedAudioState | null>(null);
   const [hasUnsavedMix, setHasUnsavedMix] = useState(false);
   const [pendingNavigation, setPendingNavigation] = useState<PendingNavigation | null>(null);
-  const [lastTtsDiag, setLastTtsDiag] = useState<TtsDiagnostics | null>(null);
-  const [lastRecordingDiagnostics, setLastRecordingDiagnostics] =
-    useState<RecordingDiagnostics | null>(null);
 
   const micMonitorRef = useRef<MicMonitor | null>(null);
   const vuSubscribersRef = useRef<Set<(levels: VuMeterLevels) => void>>(new Set());
@@ -494,6 +502,10 @@ export function App() {
   const unsavedDialogRef = useRef<HTMLDivElement | null>(null);
   const prevFocusedBeforeUnsavedRef = useRef<HTMLElement | null>(null);
   const loopbackRef = useRef<boolean>(false);
+  const prevUiModeRef = useRef<UiMode>(settings.uiMode);
+  const themePopoverRef = useRef<HTMLDivElement | null>(null);
+  const themeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const uiModeGroupRef = useRef<HTMLDivElement | null>(null);
 
   const emitVuLevels = useCallback((levels: VuMeterLevels) => {
     for (const listener of vuSubscribersRef.current) {
@@ -624,6 +636,9 @@ export function App() {
           ...DEFAULT_APP_SETTINGS,
           ...settingsRes.value,
         };
+        applyTheme(normalizedSettings.theme);
+        saveStoredUiMode(normalizedSettings.uiMode);
+        applyAnimationsEnabled(normalizedSettings.animationsEnabled);
         const hasKey = hasStoredGeminiKey(normalizedSettings);
         settingsRef.current = normalizedSettings;
         setSettings(normalizedSettings);
@@ -644,7 +659,15 @@ export function App() {
         }
       } else {
         settingsLoadedOkRef.current = false;
-        setSettings(DEFAULT_APP_SETTINGS);
+        const fallbackSettings: AppSettings = {
+          ...DEFAULT_APP_SETTINGS,
+          theme: getStoredTheme(),
+          uiMode: getStoredUiMode(),
+          animationsEnabled: getStoredAnimationsEnabled(),
+        };
+        applyAnimationsEnabled(fallbackSettings.animationsEnabled);
+        settingsRef.current = fallbackSettings;
+        setSettings(fallbackSettings);
         setIsWelcomeOpen(true);
       }
 
@@ -795,6 +818,25 @@ export function App() {
     setIsLoopbackEnabled(enabled);
     micMonitorRef.current?.setMonitorOutput(enabled);
   }, []);
+
+  useEffect(() => {
+    const prev = prevUiModeRef.current;
+    const next = settings.uiMode;
+    if (prev === next) {
+      return;
+    }
+    prevUiModeRef.current = next;
+
+    if (next === "simple") {
+      if (loopbackRef.current) {
+        handleToggleLoopback(false);
+      }
+      setBlindMode(false);
+      setIsSidebarCollapsed(true);
+    } else if (prev === "simple") {
+      setIsSidebarCollapsed(false);
+    }
+  }, [handleToggleLoopback, settings.uiMode]);
 
   useEffect(() => {
     awaitingRetryEffectFlushRef.current = false;
@@ -1149,47 +1191,6 @@ export function App() {
     setPolishError(null);
   }, [language]);
 
-  const handleLoadDevSpeech = useCallback(
-    (key: DevTestSpeechKey) => {
-      if (
-        !import.meta.env.DEV ||
-        isRecording ||
-        studioStage === "booth" ||
-        isStartingPractice ||
-        isExportingMix ||
-        isLoadingExternalAudio
-      ) {
-        return;
-      }
-      sourceFileReqIdRef.current += 1;
-      setIsLoadingSourceFile(false);
-      retryExternalReqIdRef.current += 1;
-      setIsLoadingExternalAudio(false);
-      prepareReqIdRef.current += 1;
-      setIsPreparingTts(false);
-      polishReqIdRef.current += 1;
-      autoTitleReqIdRef.current += 1;
-      setIsPolishing(false);
-      setHasUnsavedMix(false);
-      setPendingNavigation(null);
-      const sample = DEV_TEST_SPEECHES[key];
-      setExternalAudio(null);
-      setSourceTitle(sample.title);
-      setSourceText(sample.text);
-      setLanguage(sample.language);
-      setSpeed(sample.speed);
-      setTonePresetId(sample.tonePresetId);
-      setCustomTone("");
-      setPrePolishText(null);
-      setInlineChanges([]);
-      setPolishFeedback(null);
-      setPolishError(null);
-      setActiveView("studio");
-      setStudioStage("setup");
-    },
-    [isExportingMix, isLoadingExternalAudio, isRecording, isStartingPractice, studioStage],
-  );
-
   const handlePolishSpeech = useCallback(async () => {
     if (
       sourceText.trim().length === 0 ||
@@ -1369,11 +1370,6 @@ export function App() {
         durationSec: decoded.duration,
       };
       setPreparedAudio(nextPrepared);
-      setLastTtsDiag({
-        engine: result.engineUsed,
-        fromCache: result.fromCache,
-        durationSec: decoded.duration,
-      });
 
       const [updatedCache] = await Promise.all([
         getCacheStats().catch(() => null),
@@ -1515,23 +1511,45 @@ export function App() {
 
   const anyModalOpen = isWelcomeOpen || isSettingsOpen || isShortcutsOpen || pendingNavigation !== null;
   const isBoothView = activeView === "studio" && studioStage === "booth" && preparedAudio !== null;
+  const isUiModeLocked =
+    isRecording || isStartingPractice || isExportingMix || isPreparingTts;
+  const isUiModeLockedRef = useRef(isUiModeLocked);
+  isUiModeLockedRef.current = isUiModeLocked;
 
-  const handleResetOnboarding = useCallback(() => {
-    if (isRecording || isBoothView || isStartingPractice || isExportingMix) {
+  useEffect(() => {
+    if (anyModalOpen || isBoothView) {
+      setIsThemePopoverOpen(false);
+    }
+  }, [anyModalOpen, isBoothView]);
+
+  useEffect(() => {
+    if (!isThemePopoverOpen) {
       return;
     }
-    setIsSettingsOpen(false);
-    setIsShortcutsOpen(false);
-    setPendingNavigation(null);
-    setExpandSettingsApiGuide(false);
-    const next: AppSettings = { ...settingsRef.current, onboardingCompleted: false };
-    settingsRef.current = next;
-    setSettings(next);
-    if (settingsLoadedOkRef.current) {
-      void saveSettings({ ...next, geminiApiKey: "" }).catch(() => undefined);
-    }
-    setIsWelcomeOpen(true);
-  }, [isBoothView, isExportingMix, isRecording, isStartingPractice]);
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        themePopoverRef.current &&
+        event.target instanceof Node &&
+        !themePopoverRef.current.contains(event.target)
+      ) {
+        setIsThemePopoverOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setIsThemePopoverOpen(false);
+        themeButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isThemePopoverOpen]);
 
   const handleChooseGeminiSetup = useCallback(() => {
     completeOnboarding(true);
@@ -1549,13 +1567,6 @@ export function App() {
   const handleCloseShortcuts = useCallback(() => {
     setIsShortcutsOpen(false);
   }, []);
-
-  const handleReloadPage = useCallback(() => {
-    if (isRecording || isBoothView || isStartingPractice || isExportingMix) {
-      return;
-    }
-    window.location.reload();
-  }, [isBoothView, isExportingMix, isRecording, isStartingPractice]);
 
   useEffect(() => {
     if (studioStage === "booth" && !preparedAudio) {
@@ -1645,14 +1656,6 @@ export function App() {
         return;
       }
       const hasCommandMod = isApple ? event.metaKey : event.ctrlKey;
-
-      if (import.meta.env.DEV && hasCommandMod && event.shiftKey && (event.key === "r" || event.key === "R")) {
-        event.preventDefault();
-        if (!isRecording && !isBoothView && !isStartingPractice && !isExportingMix) {
-          window.location.reload();
-        }
-        return;
-      }
 
       if (hasCommandMod && event.key === ",") {
         event.preventDefault();
@@ -1801,9 +1804,19 @@ export function App() {
     const trimmedKey = pendingApiKey?.trim() ?? "";
     const addedNewKey = trimmedKey.length > 0;
 
-    const payload: AppSettings = { ...next, geminiApiKey: "", onboardingCompleted: true };
+    const payload: AppSettings = {
+      ...next,
+      theme: settingsRef.current.theme,
+      uiMode: settingsRef.current.uiMode,
+      animationsEnabled: settingsRef.current.animationsEnabled,
+      geminiApiKey: "",
+      onboardingCompleted: true,
+    };
     const saved = await saveSettings(payload);
     let normalized: AppSettings = { ...DEFAULT_APP_SETTINGS, ...saved };
+    applyTheme(normalized.theme);
+    saveStoredUiMode(normalized.uiMode);
+    applyAnimationsEnabled(normalized.animationsEnabled);
     settingsLoadedOkRef.current = true;
     settingsRef.current = normalized;
     setSettings(normalized);
@@ -1882,6 +1895,33 @@ export function App() {
     },
     [],
   );
+
+  const handleSelectTheme = useCallback((theme: ThemeId) => {
+    applyTheme(theme);
+    const next: AppSettings = { ...settingsRef.current, theme };
+    settingsRef.current = next;
+    setSettings(next);
+    void saveSettings({ ...next, geminiApiKey: "" }).catch(() => undefined);
+  }, []);
+
+  const handleSelectUiMode = useCallback((uiMode: UiMode) => {
+    if (isUiModeLockedRef.current) {
+      return;
+    }
+    saveStoredUiMode(uiMode);
+    const next: AppSettings = { ...settingsRef.current, uiMode };
+    settingsRef.current = next;
+    setSettings(next);
+    void saveSettings({ ...next, geminiApiKey: "" }).catch(() => undefined);
+  }, []);
+
+  const handleToggleAnimations = useCallback((animationsEnabled: boolean) => {
+    applyAnimationsEnabled(animationsEnabled);
+    const next: AppSettings = { ...settingsRef.current, animationsEnabled };
+    settingsRef.current = next;
+    setSettings(next);
+    void saveSettings({ ...next, geminiApiKey: "" }).catch(() => undefined);
+  }, []);
 
   const handleClearCache = useCallback(async () => {
     const inBooth =
@@ -2207,6 +2247,12 @@ export function App() {
     settings.defaultGeminiVoice,
   ]);
 
+  const activeThemePreset = useMemo(
+    () =>
+      THEME_PRESETS.find((preset) => preset.id === settings.theme) ?? THEME_PRESETS[0],
+    [settings.theme],
+  );
+
   return (
     <div className="flex h-[100dvh] overflow-hidden bg-surface-canvas text-ink-primary">
       <div inert={anyModalOpen} className="flex h-full shrink-0">
@@ -2221,6 +2267,7 @@ export function App() {
           isRecording={isRecording}
           boothLocked={isBoothView || isStartingPractice || isExportingMix}
           collapsed={isSidebarCollapsed || isBoothView}
+          uiMode={settings.uiMode}
           onToggleCollapse={
             isBoothView ? undefined : () => setIsSidebarCollapsed((prev) => !prev)
           }
@@ -2252,75 +2299,217 @@ export function App() {
 
       <main
         inert={anyModalOpen}
-        className={`studio-scrollbar min-w-0 flex-1 overflow-y-auto px-4 py-4 lg:px-6 lg:py-5 ${
-          import.meta.env.DEV ? "pb-12" : ""
-        }`}
+        className="studio-scrollbar min-w-0 flex-1 overflow-y-auto px-4 py-4 lg:px-6 lg:py-5"
       >
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
           {!isBoothView && (
             <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line-subtle pb-3">
-              <h1 className="text-base font-semibold tracking-tight text-ink-primary">
-                {activeView === "archive" ? "Miks ve Kayıt Arşivi" : "Simültane Çeviri Stüdyosu"}
-              </h1>
+              <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+                <h1 className="text-base font-semibold tracking-tight text-ink-primary">
+                  {activeView === "archive" ? "Miks ve Kayıt Arşivi" : "Simültane Çeviri Stüdyosu"}
+                </h1>
 
-              <nav aria-label="Çalışma akışı" className="flex items-center gap-2 font-mono text-[11px] text-ink-muted">
-                <button
-                  type="button"
-                  disabled={isRecording || isStartingPractice || isExportingMix}
-                  aria-current={activeStep === 1 ? "step" : undefined}
-                  onClick={() => handleSelectView("studio")}
-                  className={`studio-btn inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 disabled:cursor-not-allowed disabled:opacity-50 ${
-                    activeStep === 1
-                      ? "font-semibold text-ink-primary"
-                      : "text-ink-muted hover:text-ink-primary"
-                  }`}
+                {settings.uiMode !== "simple" && (
+                  <nav
+                    aria-label="Çalışma akışı"
+                    className={`flex items-center font-mono text-ink-muted ${
+                      settings.uiMode === "balanced"
+                        ? "gap-1.5 text-[10px]"
+                        : "gap-2 text-[11px]"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      disabled={isRecording || isStartingPractice || isExportingMix}
+                      aria-current={activeStep === 1 ? "step" : undefined}
+                      onClick={() => handleSelectView("studio")}
+                      className={`studio-btn inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 disabled:cursor-not-allowed disabled:opacity-50 ${
+                        activeStep === 1
+                          ? "font-semibold text-ink-primary"
+                          : "text-ink-muted hover:text-ink-primary"
+                      }`}
+                    >
+                      {activeStep === 1 && (
+                        <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
+                      )}
+                      <span>
+                        {settings.uiMode === "balanced" ? "1 · Hazırla" : "1 · Metin & Ses"}
+                      </span>
+                    </button>
+                    <span aria-hidden="true" className="text-ink-muted/60">
+                      →
+                    </span>
+                    <span
+                      aria-current={activeStep === 2 ? "step" : undefined}
+                      className={`inline-flex items-center gap-1.5 px-1 py-0.5 ${
+                        activeStep === 2 ? "font-semibold text-accent-amber" : "text-ink-muted"
+                      }`}
+                    >
+                      {activeStep === 2 && (
+                        <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
+                      )}
+                      <span>
+                        {settings.uiMode === "balanced" ? "2 · Kabin" : "2 · Canlı Kabin"}
+                      </span>
+                    </span>
+                    <span aria-hidden="true" className="text-ink-muted/60">
+                      →
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isRecording || isStartingPractice || isExportingMix}
+                      aria-current={activeStep === 3 ? "step" : undefined}
+                      onClick={() => handleSelectView("archive")}
+                      className={`studio-btn inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 disabled:cursor-not-allowed disabled:opacity-50 ${
+                        activeStep === 3
+                          ? "font-semibold text-ink-primary"
+                          : "text-ink-muted hover:text-ink-primary"
+                      }`}
+                    >
+                      {activeStep === 3 && (
+                        <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
+                      )}
+                      <span>3 · Miks</span>
+                    </button>
+                  </nav>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div
+                  ref={uiModeGroupRef}
+                  role="radiogroup"
+                  aria-label="Arayüz modu"
+                  className="relative inline-grid grid-cols-3 items-center rounded-[var(--radius-control)] bg-surface-card p-0.5"
                 >
-                  {activeStep === 1 && (
-                    <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
+                  <SlidingThumb
+                    containerRef={uiModeGroupRef}
+                    activeKey={settings.uiMode}
+                  />
+                  {UI_MODE_OPTIONS.map((option) => {
+                    const isActive = settings.uiMode === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={isActive}
+                        data-segment-key={option.id}
+                        disabled={isUiModeLocked}
+                        title={option.description}
+                        onClick={() => handleSelectUiMode(option.id)}
+                        className={`studio-btn relative z-10 rounded-[6px] px-2.5 py-1 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
+                          isActive
+                            ? "font-semibold text-accent-amber"
+                            : "text-ink-muted hover:text-ink-primary"
+                        }`}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div ref={themePopoverRef} className="relative">
+                  <button
+                    ref={themeButtonRef}
+                    type="button"
+                    aria-label="Renk teması"
+                    aria-haspopup="menu"
+                    aria-expanded={isThemePopoverOpen}
+                    aria-controls="header-theme-popover"
+                    title={`Tema: ${activeThemePreset.label}`}
+                    onClick={() => setIsThemePopoverOpen((prev) => !prev)}
+                    className={`studio-btn inline-flex h-[30px] items-center gap-1.5 rounded-[var(--radius-control)] border px-2 text-xs font-medium ${
+                      isThemePopoverOpen
+                        ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber"
+                        : "border-line-subtle bg-surface-card text-ink-secondary hover:border-line-default hover:text-ink-primary"
+                    }`}
+                  >
+                    <Palette className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span
+                      aria-hidden="true"
+                      className="h-2.5 w-2.5 rounded-full border border-line-subtle"
+                      style={{ backgroundColor: activeThemePreset.swatches.accent }}
+                    />
+                  </button>
+
+                  {isThemePopoverOpen && (
+                    <div
+                      id="header-theme-popover"
+                      role="menu"
+                      aria-label="Renk teması seçimi"
+                      className="studio-tooltip-panel studio-popover-enter origin-top-right absolute right-0 top-full z-40 mt-1.5 w-60 rounded-[var(--radius-panel)] border border-line-default bg-surface-card p-1.5"
+                    >
+                      <div className="px-2 py-1 text-[10px] font-semibold tracking-wide text-ink-muted">
+                        Renk Teması
+                      </div>
+                      <div className="space-y-0.5">
+                        {THEME_PRESETS.map((preset) => {
+                          const isActive = settings.theme === preset.id;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={isActive}
+                              onClick={() => {
+                                handleSelectTheme(preset.id);
+                                setIsThemePopoverOpen(false);
+                              }}
+                              className={`studio-btn flex w-full items-center gap-2.5 rounded-[var(--radius-control)] px-2 py-1.5 text-left text-xs ${
+                                isActive
+                                  ? "bg-accent-amber-soft text-ink-primary"
+                                  : "text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+                              }`}
+                            >
+                              <span
+                                className="flex shrink-0 items-center -space-x-1"
+                                aria-hidden="true"
+                              >
+                                <span
+                                  className="h-3.5 w-3.5 rounded-full border border-line-subtle"
+                                  style={{ backgroundColor: preset.swatches.canvas }}
+                                />
+                                <span
+                                  className="h-3.5 w-3.5 rounded-full border border-line-subtle"
+                                  style={{ backgroundColor: preset.swatches.accent }}
+                                />
+                              </span>
+                              <span className="min-w-0 flex-1 truncate font-medium">
+                                {preset.label}
+                              </span>
+                              {isActive && (
+                                <Check
+                                  className="h-3.5 w-3.5 shrink-0 text-accent-amber"
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   )}
-                  <span>1 · Metin & Ses</span>
-                </button>
-                <span aria-hidden="true" className="text-line-strong">
-                  →
-                </span>
-                <span
-                  aria-current={activeStep === 2 ? "step" : undefined}
-                  className={`inline-flex items-center gap-1.5 px-1 py-0.5 ${
-                    activeStep === 2 ? "font-semibold text-accent-amber" : "text-ink-muted"
-                  }`}
-                >
-                  {activeStep === 2 && (
-                    <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
-                  )}
-                  <span>2 · Canlı Kabin</span>
-                </span>
-                <span aria-hidden="true" className="text-line-strong">
-                  →
-                </span>
-                <button
-                  type="button"
-                  disabled={isRecording || isStartingPractice || isExportingMix}
-                  aria-current={activeStep === 3 ? "step" : undefined}
-                  onClick={() => handleSelectView("archive")}
-                  className={`studio-btn inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 disabled:cursor-not-allowed disabled:opacity-50 ${
-                    activeStep === 3
-                      ? "font-semibold text-ink-primary"
-                      : "text-ink-muted hover:text-ink-primary"
-                  }`}
-                >
-                  {activeStep === 3 && (
-                    <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
-                  )}
-                  <span>3 · Miks</span>
-                </button>
-              </nav>
+                </div>
+              </div>
             </header>
           )}
 
           {activeView === "studio" && studioStage === "setup" && (
-            <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-              <div className="lg:sticky lg:top-0 lg:col-span-7">
+            <div
+              key="studio-setup"
+              className="studio-view-enter grid grid-cols-1 items-start gap-4 lg:grid-cols-12"
+            >
+              <div
+                className={
+                  settings.uiMode === "simple"
+                    ? "lg:sticky lg:top-0 lg:col-span-8"
+                    : "lg:sticky lg:top-0 lg:col-span-7"
+                }
+              >
                 <SourceInputPanel
+                  uiMode={settings.uiMode}
                   title={sourceTitle}
                   text={sourceText}
                   language={language}
@@ -2367,8 +2556,13 @@ export function App() {
                 />
               </div>
 
-              <div className="lg:col-span-5">
+              <div
+                className={
+                  settings.uiMode === "simple" ? "lg:col-span-4" : "lg:col-span-5"
+                }
+              >
                 <SpeechControls
+                  uiMode={settings.uiMode}
                   language={language}
                   onLanguageChange={setLanguage}
                   speed={speed}
@@ -2465,32 +2659,35 @@ export function App() {
           )}
 
           {activeView === "studio" && studioStage === "booth" && preparedAudio && (
-            <PracticeBooth
-              sourceTitle={sourceTitle}
-              sourceText={sourceText}
-              language={language}
-              speed={speed}
-              toneLabel={toneDisplayLabel}
-              voice={activeVoice}
-              ttsResult={preparedAudio.result}
-              ttsAudioBytes={preparedAudio.bytes}
-              micOptions={micOptions}
-              initialHideText={hideTextDuringPractice}
-              blindMode={blindMode}
-              defaultOriginalGain={settings.defaultOriginalGain}
-              defaultTranslationGain={settings.defaultTranslationGain}
-              isModalOpen={anyModalOpen}
-              onBackToSetup={() => setStudioStage("setup")}
-              onRecordingStateChange={setIsRecording}
-              onSessionSaved={(saved) => void handleSessionSaved(saved)}
-              onRecordingDiagnostics={setLastRecordingDiagnostics}
-            />
+            <div key="studio-booth" className="studio-view-enter">
+              <PracticeBooth
+                uiMode={settings.uiMode}
+                sourceTitle={sourceTitle}
+                sourceText={sourceText}
+                language={language}
+                speed={speed}
+                toneLabel={toneDisplayLabel}
+                voice={activeVoice}
+                ttsResult={preparedAudio.result}
+                ttsAudioBytes={preparedAudio.bytes}
+                micOptions={micOptions}
+                initialHideText={hideTextDuringPractice}
+                blindMode={blindMode}
+                defaultOriginalGain={settings.defaultOriginalGain}
+                defaultTranslationGain={settings.defaultTranslationGain}
+                isModalOpen={anyModalOpen}
+                onBackToSetup={() => setStudioStage("setup")}
+                onRecordingStateChange={setIsRecording}
+                onSessionSaved={(saved) => void handleSessionSaved(saved)}
+              />
+            </div>
           )}
 
           {activeView === "archive" && (
-            <>
+            <div key="archive" className="studio-view-enter">
               {selectedSession ? (
                 <MixStudio
+                  uiMode={settings.uiMode}
                   session={selectedSession}
                   defaultOriginalGain={settings.defaultOriginalGain}
                   defaultTranslationGain={settings.defaultTranslationGain}
@@ -2503,7 +2700,7 @@ export function App() {
                 />
               ) : (
                 <div className="mx-auto flex min-h-[65dvh] max-w-lg flex-col items-center justify-center gap-4 text-center">
-                  <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-line-default bg-surface-card text-accent-amber">
+                  <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-line-subtle bg-surface-card text-accent-amber">
                     <Archive className="h-6 w-6" aria-hidden="true" />
                   </span>
                   <div className="space-y-1.5">
@@ -2523,7 +2720,7 @@ export function App() {
                   </button>
                 </div>
               )}
-            </>
+            </div>
           )}
         </div>
       </main>
@@ -2542,7 +2739,11 @@ export function App() {
         cacheStats={cacheStats}
         cacheStatsLoaded={cacheStatsLoaded}
         isPreparingTts={isPreparingTts || isStartingPractice || isLoadingExternalAudio}
+        isUiModeLocked={isUiModeLocked}
         onBusyChange={handleSettingsBusyChange}
+        onSelectTheme={handleSelectTheme}
+        onSelectUiMode={handleSelectUiMode}
+        onToggleAnimations={handleToggleAnimations}
         onClose={handleCloseSettings}
         onSave={handleSaveSettings}
         onSaveApiKey={handleSaveApiKey}
@@ -2558,7 +2759,7 @@ export function App() {
 
       {pendingNavigation && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="studio-backdrop-enter fixed inset-0 z-50 flex items-center justify-center p-4"
           style={{ backgroundColor: "var(--color-surface-overlay)" }}
           role="dialog"
           aria-modal="true"
@@ -2568,7 +2769,7 @@ export function App() {
           <div
             ref={unsavedDialogRef}
             tabIndex={-1}
-            className="w-full max-w-md space-y-4 border border-line-default bg-surface-card p-5 outline-none"
+            className="studio-modal-enter origin-center w-full max-w-md space-y-4 border border-line-default bg-surface-card p-5 outline-none"
             style={{ borderRadius: "var(--radius-panel)", boxShadow: "var(--shadow-modal)" }}
             onClick={(event) => event.stopPropagation()}
           >
@@ -2596,35 +2797,13 @@ export function App() {
               <button
                 type="button"
                 onClick={() => applyNavigation(pendingNavigation)}
-                className="studio-btn rounded-[10px] border border-studio-crimson-border bg-studio-crimson-fill px-3.5 py-2 text-xs font-semibold text-ink-primary hover:bg-studio-crimson-fill-hover"
+                className="studio-btn rounded-[10px] border border-studio-crimson-border bg-studio-crimson-fill px-3.5 py-2 text-xs font-semibold text-ink-on-crimson hover:bg-studio-crimson-fill-hover"
               >
                 Kaydetmeden Çık
               </button>
             </div>
           </div>
         </div>
-      )}
-
-      {import.meta.env.DEV && !anyModalOpen && (
-        <DevToolsPanel
-          onReload={handleReloadPage}
-          onResetOnboarding={handleResetOnboarding}
-          onLoadDevSpeech={handleLoadDevSpeech}
-          onClearCache={handleClearCache}
-          actionsDisabled={
-            isRecording ||
-            isBoothView ||
-            isStartingPractice ||
-            isExportingMix ||
-            isPreparingTts ||
-            isLoadingExternalAudio
-          }
-          lastTtsEngine={lastTtsDiag?.engine ?? null}
-          lastTtsFromCache={lastTtsDiag?.fromCache ?? null}
-          lastTtsDurationSec={lastTtsDiag?.durationSec ?? null}
-          dailyUsage={dailyUsage}
-          lastRecordingDiagnostics={lastRecordingDiagnostics}
-        />
       )}
     </div>
   );

@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::{Mutex, OnceLock};
 
-use crate::models::AppSettings;
+use crate::models::{AppSettings, DEFAULT_THEME, DEFAULT_UI_MODE, VALID_THEMES, VALID_UI_MODES};
 use crate::storage::keyring_store::{OsKeyringStore, SecretStore};
 use crate::storage::{
     atomic_write, atomic_write_with_mode, reject_unc_and_device_paths,
@@ -37,6 +37,15 @@ pub fn validate_gemini_api_key(raw: &str) -> Result<&str, String> {
     Ok(trimmed)
 }
 
+fn normalize_theme_and_ui_mode(settings: &mut AppSettings) {
+    if !VALID_THEMES.contains(&settings.theme.as_str()) {
+        settings.theme = DEFAULT_THEME.to_string();
+    }
+    if !VALID_UI_MODES.contains(&settings.ui_mode.as_str()) {
+        settings.ui_mode = DEFAULT_UI_MODE.to_string();
+    }
+}
+
 fn validate_app_settings_bounds(settings: &AppSettings) -> Result<(), String> {
     if !settings.default_original_gain.is_finite()
         || !(0.0..=2.0).contains(&settings.default_original_gain)
@@ -53,6 +62,15 @@ fn validate_app_settings_bounds(settings: &AppSettings) -> Result<(), String> {
             "Geçersiz varsayılan çeviri ses seviyesi (0.0 ile 2.0 arasında sonlu bir sayı olmalıdır)."
                 .to_string(),
         );
+    }
+    if !VALID_THEMES.contains(&settings.theme.as_str()) {
+        return Err(format!("Geçersiz tema ayarı: '{}'.", settings.theme));
+    }
+    if !VALID_UI_MODES.contains(&settings.ui_mode.as_str()) {
+        return Err(format!(
+            "Geçersiz arayüz modu ayarı: '{}'.",
+            settings.ui_mode
+        ));
     }
     for (label, value) in [
         ("preferredMicId", settings.preferred_mic_id.as_str()),
@@ -357,6 +375,7 @@ pub fn load_settings_without_secret(config_dir: &Path) -> AppSettings {
         .ok()
         .and_then(|content| serde_json::from_str(&content).ok())
         .unwrap_or_default();
+    normalize_theme_and_ui_mode(&mut loaded);
     loaded.gemini_api_key = String::new();
     loaded
 }
@@ -372,6 +391,7 @@ fn load_settings_with_store_unlocked(config_dir: &Path, store: &dyn SecretStore)
         .ok()
         .and_then(|content| serde_json::from_str(&content).ok())
         .unwrap_or_default();
+    normalize_theme_and_ui_mode(&mut loaded);
 
     let legacy_key = loaded.gemini_api_key.trim().to_string();
     if !legacy_key.is_empty() {
@@ -657,10 +677,11 @@ pub fn set_gemini_api_key_with_store(
     })?;
 
     let path = config_dir.join("settings.json");
-    let existing_disk: AppSettings = fs::read_to_string(&path)
+    let mut existing_disk: AppSettings = fs::read_to_string(&path)
         .ok()
         .and_then(|content| serde_json::from_str(&content).ok())
         .unwrap_or_default();
+    normalize_theme_and_ui_mode(&mut existing_disk);
     let had_keyring_key = existing_disk.api_key_in_keyring;
 
     let mut disk_settings = existing_disk.clone();
@@ -746,6 +767,7 @@ pub fn clear_gemini_api_key_with_store(
         .ok()
         .and_then(|content| serde_json::from_str(&content).ok())
         .unwrap_or_default();
+    normalize_theme_and_ui_mode(&mut current);
     let had_keyring_key = current.api_key_in_keyring;
     let had_plaintext_key = !current.gemini_api_key.trim().is_empty();
 
@@ -1712,5 +1734,59 @@ mod tests {
             let child_under_dangling = dangling_link.join("KabinSessions");
             assert!(validate_output_dir(&child_under_dangling.to_string_lossy()).is_err());
         }
+    }
+
+    #[test]
+    fn theme_and_ui_mode_validate_persist_and_normalize_on_load() {
+        let dir = tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        let store = MockSecretStore::new();
+
+        for &theme in VALID_THEMES {
+            for &ui_mode in VALID_UI_MODES {
+                let candidate = AppSettings {
+                    theme: theme.to_string(),
+                    ui_mode: ui_mode.to_string(),
+                    ..Default::default()
+                };
+                let saved = save_settings_with_store(&config_dir, &candidate, &store).unwrap();
+                assert_eq!(saved.theme, theme);
+                assert_eq!(saved.ui_mode, ui_mode);
+
+                let reloaded = load_settings_with_store(&config_dir, &store);
+                assert_eq!(reloaded.theme, theme);
+                assert_eq!(reloaded.ui_mode, ui_mode);
+            }
+        }
+
+        for bad_theme in ["", "dark", "BOOTH-DARK", "midnight"] {
+            let bad = AppSettings {
+                theme: bad_theme.to_string(),
+                ..Default::default()
+            };
+            assert!(save_settings_with_store(&config_dir, &bad, &store).is_err());
+        }
+
+        for bad_mode in ["", "compact", "DETAILED", "pro"] {
+            let bad = AppSettings {
+                ui_mode: bad_mode.to_string(),
+                ..Default::default()
+            };
+            assert!(save_settings_with_store(&config_dir, &bad, &store).is_err());
+        }
+
+        fs::write(
+            config_dir.join("settings.json"),
+            r#"{"theme":"unknown-theme","uiMode":"unknown-mode","preferredMicId":"mic-x"}"#,
+        )
+        .unwrap();
+        let normalized = load_settings_with_store(&config_dir, &store);
+        assert_eq!(normalized.theme, DEFAULT_THEME);
+        assert_eq!(normalized.ui_mode, DEFAULT_UI_MODE);
+        assert_eq!(normalized.preferred_mic_id, "mic-x");
+
+        let normalized_no_secret = load_settings_without_secret(&config_dir);
+        assert_eq!(normalized_no_secret.theme, DEFAULT_THEME);
+        assert_eq!(normalized_no_secret.ui_mode, DEFAULT_UI_MODE);
     }
 }

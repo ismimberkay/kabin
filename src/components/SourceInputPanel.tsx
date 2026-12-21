@@ -26,7 +26,7 @@ import {
 import type { TextDiffChange } from "../audio/textDiff";
 import { isTauriRuntime, pickSourceFile, readSourceFile } from "../lib/tauriApi";
 import { SAMPLE_SPEECHES, SPEED_PRESETS } from "../types/app";
-import type { LanguageDirection, SampleSpeech, SpeedLevel } from "../types/app";
+import type { LanguageDirection, SampleSpeech, SpeedLevel, UiMode } from "../types/app";
 
 export interface PreparedSummary {
   fromCache: boolean;
@@ -91,6 +91,7 @@ export interface SourceInputPanelProps {
   blindMode?: boolean;
   onToggleBlindMode?: (next: boolean) => void;
   onSelectSampleSpeech?: (sample: { title: string; text: string; language: LanguageDirection }) => void;
+  uiMode?: UiMode;
 }
 
 function formatEngineLabel(engineId: string): string {
@@ -187,7 +188,10 @@ export function SourceInputPanel({
   blindMode,
   onToggleBlindMode,
   onSelectSampleSpeech,
+  uiMode = "detailed",
 }: SourceInputPanelProps) {
+  const isSimple = uiMode === "simple";
+  const isDetailed = uiMode === "detailed";
   const [localIsLoadingFile, setLocalIsLoadingFile] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [activePopover, setActivePopover] = useState<ActiveChangePopover | null>(null);
@@ -213,7 +217,11 @@ export function SourceInputPanel({
   const disabledRef = useRef(disabled || isPolishing || isLoadingExternalAudio);
   disabledRef.current = disabled || isPolishing || isLoadingExternalAudio;
 
-  const effectiveBlindMode = blindMode !== undefined ? blindMode : localBlindMode;
+  const effectiveBlindMode = isSimple
+    ? false
+    : blindMode !== undefined
+      ? blindMode
+      : localBlindMode;
   const activeExternalAudioName =
     externalAudioName !== undefined ? externalAudioName : localExternalAudioName;
 
@@ -407,11 +415,17 @@ export function SourceInputPanel({
     }
   }, [inlineChanges, syncBackdropScroll]);
 
+  useEffect(() => {
+    if (isSimple) {
+      setActivePopover(null);
+    }
+  }, [isSimple]);
+
   const inspectCaretForChange = useCallback(() => {
     const textarea = textareaRef.current;
     const wrapper = editorWrapperRef.current;
     const backdrop = backdropRef.current;
-    if (!textarea || !wrapper || !backdrop || inlineChanges.length === 0) {
+    if (isSimple || !textarea || !wrapper || !backdrop || inlineChanges.length === 0) {
       setActivePopover(null);
       return;
     }
@@ -456,7 +470,7 @@ export function SourceInputPanel({
       top: placement === "above" ? relativeTop - 8 : relativeBottom + 8,
       placement,
     });
-  }, [inlineChanges, syncBackdropScroll]);
+  }, [inlineChanges, isSimple, syncBackdropScroll]);
 
   const backdropNodes = useMemo<ReactNode[]>(() => {
     if (inlineChanges.length === 0) {
@@ -744,7 +758,9 @@ export function SourceInputPanel({
             <h2 id="source-panel-heading" className="text-sm font-semibold text-ink-primary">
               Konuşma Metni
             </h2>
-            <p className="text-[11px] text-ink-muted">.txt · .docx · .pdf · .mp3 / .wav / .m4a / .ogg / .flac</p>
+            {isDetailed && (
+              <p className="text-[11px] text-ink-muted">.txt · .docx · .pdf · .mp3 / .wav / .m4a / .ogg / .flac</p>
+            )}
           </div>
         </div>
 
@@ -753,71 +769,77 @@ export function SourceInputPanel({
             type="button"
             onClick={() => void handleLoadFile()}
             disabled={disabled || isLoadingFile || isLoadingExternalAudio || isPolishing}
-            className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-default bg-surface-raised px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:border-line-strong disabled:opacity-50"
+            className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-subtle bg-surface-raised/60 px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:border-line-default hover:bg-surface-raised disabled:opacity-50"
           >
             <Upload className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
             <span>{isLoadingFile ? "Yükleniyor…" : "Dosya Yükle"}</span>
-            <kbd className="studio-kbd hidden xl:inline-flex">{openShortcut}</kbd>
+            {!isSimple && <kbd className="studio-kbd hidden xl:inline-flex">{openShortcut}</kbd>}
           </button>
 
-          <button
-            type="button"
-            onClick={handleTriggerExternalAudio}
-            disabled={disabled || isPolishing || isLoadingExternalAudio || isLoadingFile}
-            title="Hazır konuşma kaydı (.mp3, .wav, .m4a, .ogg veya .flac) yükle"
-            className={`studio-btn inline-flex items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-xs font-medium disabled:opacity-50 ${
-              hasExternalAudio
-                ? "border-studio-emerald-border bg-studio-emerald-soft text-studio-emerald"
-                : "border-line-default bg-surface-raised text-ink-primary hover:border-line-strong"
-            }`}
-          >
-            {isLoadingExternalAudio ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-amber" aria-hidden="true" />
-            ) : (
-              <FileAudio className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            <span>{isLoadingExternalAudio ? "Ses Yükleniyor…" : "Ses Dosyası"}</span>
-          </button>
+          {!isSimple && (
+            <button
+              type="button"
+              onClick={handleTriggerExternalAudio}
+              disabled={disabled || isPolishing || isLoadingExternalAudio || isLoadingFile}
+              title="Hazır konuşma kaydı (.mp3, .wav, .m4a, .ogg veya .flac) yükle"
+              className={`studio-btn inline-flex items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-xs font-medium disabled:opacity-50 ${
+                hasExternalAudio
+                  ? "border-studio-emerald-border bg-studio-emerald-soft text-studio-emerald"
+                  : "border-line-subtle bg-surface-raised/60 text-ink-primary hover:border-line-default hover:bg-surface-raised"
+              }`}
+            >
+              {isLoadingExternalAudio ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-amber" aria-hidden="true" />
+              ) : (
+                <FileAudio className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{isLoadingExternalAudio ? "Ses Yükleniyor…" : "Ses Dosyası"}</span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={handleToggleBlindMode}
-            disabled={disabled}
-            aria-pressed={effectiveBlindMode}
-            title="Kör Pratik: Metni önceden okumadan kabine gir"
-            className={`studio-btn inline-flex items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-xs font-medium disabled:opacity-50 ${
-              effectiveBlindMode
-                ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber"
-                : "border-line-default bg-surface-raised text-ink-secondary hover:border-line-strong hover:text-ink-primary"
-            }`}
-          >
-            {effectiveBlindMode ? (
-              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            <span>Kör Pratik</span>
-          </button>
+          {!isSimple && (
+            <button
+              type="button"
+              onClick={handleToggleBlindMode}
+              disabled={disabled}
+              aria-pressed={effectiveBlindMode}
+              title="Kör Pratik: Metni önceden okumadan kabine gir"
+              className={`studio-btn inline-flex items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-xs font-medium disabled:opacity-50 ${
+                effectiveBlindMode
+                  ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber"
+                  : "border-line-subtle bg-surface-raised/60 text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary"
+              }`}
+            >
+              {effectiveBlindMode ? (
+                <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>Kör Pratik</span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setActivePopover(null);
-              onPolishSpeech();
-            }}
-            disabled={!canPolish}
-            title="Konuşma metnini seslendirme için temizle ve düzenle"
-            className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1.5 text-xs font-medium text-accent-amber hover:bg-accent-amber-soft-hover disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            {isPolishing ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            <span>{isPolishing ? "Temizleniyor…" : "Metni Temizle"}</span>
-          </button>
+          {!isSimple && (
+            <button
+              type="button"
+              onClick={() => {
+                setActivePopover(null);
+                onPolishSpeech();
+              }}
+              disabled={!canPolish}
+              title="Konuşma metnini seslendirme için temizle ve düzenle"
+              className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1.5 text-xs font-medium text-accent-amber hover:bg-accent-amber-soft-hover disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              {isPolishing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{isPolishing ? "Temizleniyor…" : "Metni Temizle"}</span>
+            </button>
+          )}
 
-          {canUndoPolish && !hasInlineUndoBar && (
+          {!isSimple && canUndoPolish && !hasInlineUndoBar && (
             <button
               type="button"
               onClick={() => {
@@ -825,7 +847,7 @@ export function SourceInputPanel({
                 onUndoPolish();
               }}
               disabled={disabled || isPolishing}
-              className="studio-btn inline-flex items-center gap-1 rounded-[10px] border border-line-default bg-surface-raised px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:border-line-strong disabled:opacity-50"
+              className="studio-btn inline-flex items-center gap-1 rounded-[10px] border border-line-subtle bg-surface-raised/60 px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:border-line-default hover:bg-surface-raised disabled:opacity-50"
             >
               <Undo2 className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
               <span>Geri Al</span>
@@ -922,7 +944,7 @@ export function SourceInputPanel({
           </div>
         )}
 
-        {polishError && (
+        {!isSimple && polishError && (
           <div
             role="alert"
             className="flex items-start gap-2 rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
@@ -932,7 +954,7 @@ export function SourceInputPanel({
           </div>
         )}
 
-        {polishFeedback?.unchanged && (
+        {!isSimple && polishFeedback?.unchanged && (
           <div
             role="status"
             className="flex items-center gap-1.5 rounded-lg border border-line-subtle bg-surface-input px-3 py-2 text-xs text-ink-secondary"
@@ -942,7 +964,7 @@ export function SourceInputPanel({
           </div>
         )}
 
-        {polishFeedback && !polishFeedback.unchanged && polishFeedback.mode === "gemini" && (
+        {!isSimple && polishFeedback && !polishFeedback.unchanged && polishFeedback.mode === "gemini" && (
           <div
             role="status"
             className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-studio-emerald-border bg-studio-emerald-soft px-3 py-2 text-xs text-ink-primary"
@@ -972,7 +994,7 @@ export function SourceInputPanel({
           </div>
         )}
 
-        {polishFeedback && !polishFeedback.unchanged && polishFeedback.mode === "local" && (
+        {!isSimple && polishFeedback && !polishFeedback.unchanged && polishFeedback.mode === "local" && (
           <div
             role="status"
             className="space-y-1.5 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-3 py-2 text-xs text-ink-primary"
@@ -1021,19 +1043,25 @@ export function SourceInputPanel({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor="source-title-input" className="sr-only">
-            Konuşma başlığı
-          </label>
-          <input
-            id="source-title-input"
-            type="text"
-            value={title}
-            onChange={(event) => onTitleChange(event.target.value)}
-            disabled={disabled}
-            placeholder="Başlık (isteğe bağlı)"
-            className="studio-input min-w-0 flex-1 px-3 py-2 text-sm text-ink-primary placeholder:text-ink-muted disabled:opacity-60"
-          />
+        <div
+          className={`flex flex-wrap items-center gap-2 ${isSimple ? "justify-end" : ""}`}
+        >
+          {!isSimple && (
+            <>
+              <label htmlFor="source-title-input" className="sr-only">
+                Konuşma başlığı
+              </label>
+              <input
+                id="source-title-input"
+                type="text"
+                value={title}
+                onChange={(event) => onTitleChange(event.target.value)}
+                disabled={disabled}
+                placeholder="Başlık (isteğe bağlı)"
+                className="studio-input min-w-0 flex-1 px-3 py-2 text-sm text-ink-primary placeholder:text-ink-muted disabled:opacity-60"
+              />
+            </>
+          )}
 
           <div
             ref={sampleMenuRef}
@@ -1073,7 +1101,7 @@ export function SourceInputPanel({
               <BookOpenText className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
               <span>Örnek Konuşmalar</span>
               <ChevronDown
-                className={`h-3.5 w-3.5 transition-transform ${isSampleMenuOpen ? "rotate-180" : ""}`}
+                className={`studio-chevron h-3.5 w-3.5 ${isSampleMenuOpen ? "rotate-180" : ""}`}
                 aria-hidden="true"
               />
             </button>
@@ -1085,7 +1113,7 @@ export function SourceInputPanel({
                 role="menu"
                 aria-label="Örnek simültane konuşma seçimi"
                 onKeyDown={handleSampleMenuKeyDown}
-                className="studio-tooltip-panel studio-scrollbar absolute right-0 top-full z-40 mt-1.5 max-h-[60dvh] w-[min(310px,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-line-default bg-surface-card p-1.5 text-xs"
+                className="studio-tooltip-panel studio-popover-enter studio-scrollbar origin-top-right absolute right-0 top-full z-40 mt-1.5 max-h-[60dvh] w-[min(310px,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-line-default bg-surface-card p-1.5 text-xs"
               >
                 <button
                   type="button"
@@ -1140,7 +1168,7 @@ export function SourceInputPanel({
                           <span>{countWords(sample.text)} kelime</span>
                         </span>
                       </div>
-                      <span className="shrink-0 rounded border border-line-subtle bg-surface-input px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-secondary">
+                      <span className="shrink-0 rounded bg-surface-raised/70 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-secondary">
                         {sample.durationLabel ??
                           (sample.estimatedMinutes
                             ? `~${String(sample.estimatedMinutes).replace(".", ",")} dk`
@@ -1270,7 +1298,7 @@ export function SourceInputPanel({
                 type="button"
                 disabled={disabled || isLoadingFile || isLoadingExternalAudio || isPolishing}
                 onClick={() => void handleLoadFile()}
-                className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-raised px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-line-strong disabled:opacity-50"
+                className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-subtle bg-surface-raised/60 px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-line-default hover:bg-surface-raised disabled:opacity-50"
               >
                 <Upload className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
                 Dosya Yükle
@@ -1279,7 +1307,7 @@ export function SourceInputPanel({
                 type="button"
                 disabled={disabled || isPolishing || isLoadingExternalAudio || isLoadingFile}
                 onClick={handleTriggerExternalAudio}
-                className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-raised px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-line-strong disabled:opacity-50"
+                className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-subtle bg-surface-raised/60 px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-line-default hover:bg-surface-raised disabled:opacity-50"
               >
                 {isLoadingExternalAudio ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-amber" aria-hidden="true" />
@@ -1304,13 +1332,13 @@ export function SourceInputPanel({
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-[11px] tabular-nums text-ink-secondary">
-              <span className="rounded-md border border-line-subtle bg-surface-card px-2 py-0.5">
+              <span className="rounded-md bg-surface-raised/70 px-2 py-0.5">
                 {wordCount} kelime
               </span>
-              <span className="rounded-md border border-line-subtle bg-surface-card px-2 py-0.5">
+              <span className="rounded-md bg-surface-raised/70 px-2 py-0.5">
                 {paragraphCount} paragraf
               </span>
-              <span className="rounded-md border border-line-subtle bg-surface-card px-2 py-0.5">
+              <span className="rounded-md bg-surface-raised/70 px-2 py-0.5">
                 {formatEstimatedTime(wordCount, preset.targetWpm)}
               </span>
             </div>
@@ -1318,7 +1346,7 @@ export function SourceInputPanel({
               type="button"
               disabled={disabled}
               onClick={handleToggleBlindMode}
-              className="studio-btn mt-1 inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-raised px-3 py-1.5 text-xs font-medium text-ink-secondary hover:border-line-strong hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-50"
+              className="studio-btn mt-1 inline-flex items-center gap-1.5 rounded-lg border border-line-subtle bg-surface-raised/60 px-3 py-1.5 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Eye className="h-3.5 w-3.5" aria-hidden="true" />
               Metni Göster (Kör Pratiği Kapat)
@@ -1330,7 +1358,7 @@ export function SourceInputPanel({
               Seslendirilecek konuşma metni
             </label>
 
-            {inlineChanges.length > 0 && (
+            {!isSimple && inlineChanges.length > 0 && (
               <div
                 ref={backdropRef}
                 aria-hidden="true"
@@ -1344,7 +1372,7 @@ export function SourceInputPanel({
               ref={textareaRef}
               id="source-text-input"
               value={text}
-              spellCheck={inlineChanges.length === 0}
+              spellCheck={isSimple || inlineChanges.length === 0}
               onChange={(event) => {
                 blindDropReqIdRef.current += 1;
                 setActivePopover(null);
@@ -1380,89 +1408,102 @@ export function SourceInputPanel({
               className="studio-diff-layer studio-scrollbar relative z-10 block h-[188px] min-h-[160px] w-full resize-y border-0 bg-transparent text-ink-primary outline-none placeholder:font-sans placeholder:text-sm placeholder:text-ink-muted disabled:opacity-60 xl:h-[272px]"
             />
 
-            {activePopover && activeChange && (
+            {!isSimple && activePopover && activeChange && (
               <div
                 ref={popoverRef}
                 role="dialog"
                 aria-label="Değişiklik önizlemesi ve geri alma"
-                className="studio-tooltip-panel absolute z-30 w-[264px] rounded-lg border border-accent-amber-border bg-surface-card p-3 text-xs"
+                className="absolute z-30 w-[264px]"
                 style={{
                   left: `${activePopover.left}px`,
                   top: `${activePopover.top}px`,
                   transform: activePopover.placement === "above" ? "translateY(-100%)" : "none",
                 }}
               >
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-accent-amber">
-                    Düzenleme Önizlemesi
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActivePopover(null);
-                      window.requestAnimationFrame(() => {
-                        textareaRef.current?.focus();
-                      });
-                    }}
-                    aria-label="Önizlemeyi kapat"
-                    className="studio-btn flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
-                  >
-                    <X className="h-3 w-3" aria-hidden="true" />
-                  </button>
-                </div>
-
-                <div className="space-y-1.5 rounded-md border border-line-subtle bg-surface-input p-2">
-                  <div className="flex items-start gap-1.5">
-                    <span className="shrink-0 font-medium text-ink-muted">Eskisi:</span>
-                    <span className="break-words font-serif text-[13px] text-ink-secondary line-through">
-                      {activeChange.original || "(yok)"}
+                <div className="studio-tooltip-panel studio-popover-enter origin-top rounded-lg border border-accent-amber-border bg-surface-card p-3 text-xs">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-accent-amber">
+                      Düzenleme Önizlemesi
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActivePopover(null);
+                        window.requestAnimationFrame(() => {
+                          textareaRef.current?.focus();
+                        });
+                      }}
+                      aria-label="Önizlemeyi kapat"
+                      className="studio-btn flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
                   </div>
-                  <div className="flex items-start gap-1.5">
-                    <span className="shrink-0 font-medium text-ink-muted">Yenisi:</span>
-                    <span className="break-words font-serif text-[13px] font-medium text-ink-primary">
-                      {activeChange.revised || "(kaldırıldı)"}
-                    </span>
-                  </div>
-                </div>
 
-                <div className="mt-2.5 flex items-center justify-end">
-                  <button
-                    type="button"
-                    disabled={disabled || isPolishing}
-                    onClick={() => {
-                      onRevertSingleChange(activeChange.id);
-                      setActivePopover(null);
-                      window.requestAnimationFrame(() => {
-                        textareaRef.current?.focus();
-                      });
-                    }}
-                    className="studio-btn inline-flex items-center gap-1.5 rounded-md border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-[11px] font-semibold text-accent-amber hover:bg-accent-amber-soft-hover disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <Undo2 className="h-3 w-3" aria-hidden="true" />
-                    <span>Geri Al</span>
-                  </button>
+                  <div className="space-y-1.5 rounded-md bg-surface-input p-2">
+                    <div className="flex items-start gap-1.5">
+                      <span className="shrink-0 font-medium text-ink-muted">Eskisi:</span>
+                      <span className="break-words font-serif text-[13px] text-ink-secondary line-through">
+                        {activeChange.original || "(yok)"}
+                      </span>
+                    </div>
+                    <div className="flex items-start gap-1.5">
+                      <span className="shrink-0 font-medium text-ink-muted">Yenisi:</span>
+                      <span className="break-words font-serif text-[13px] font-medium text-ink-primary">
+                        {activeChange.revised || "(kaldırıldı)"}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="mt-2.5 flex items-center justify-end">
+                    <button
+                      type="button"
+                      disabled={disabled || isPolishing}
+                      onClick={() => {
+                        onRevertSingleChange(activeChange.id);
+                        setActivePopover(null);
+                        window.requestAnimationFrame(() => {
+                          textareaRef.current?.focus();
+                        });
+                      }}
+                      className="studio-btn inline-flex items-center gap-1.5 rounded-md border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-[11px] font-semibold text-accent-amber hover:bg-accent-amber-soft-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Undo2 className="h-3 w-3" aria-hidden="true" />
+                      <span>Geri Al</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
-          <div className="flex items-center gap-2.5 font-mono tabular-nums">
-            <span>
-              <strong className="font-semibold text-ink-secondary">{wordCount}</strong> kelime
-            </span>
-            <span>·</span>
-            <span>
-              <strong className="font-semibold text-ink-secondary">{paragraphCount}</strong> paragraf
-            </span>
-          </div>
+        <div
+          className={`flex flex-wrap items-center gap-2 text-xs text-ink-muted ${
+            isSimple ? "justify-end" : "justify-between"
+          }`}
+        >
+          {!isSimple && (
+            <div className="flex items-center gap-2.5 font-mono tabular-nums">
+              <span>
+                <strong className="font-semibold text-ink-secondary">{wordCount}</strong> kelime
+              </span>
+              {isDetailed && (
+                <>
+                  <span>·</span>
+                  <span>
+                    <strong className="font-semibold text-ink-secondary">{paragraphCount}</strong> paragraf
+                  </span>
+                </>
+              )}
+            </div>
+          )}
 
           <div className="flex items-center gap-1.5 font-mono tabular-nums text-ink-secondary">
             <Clock className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
             <span>
-              Tahmini {formatEstimatedTime(wordCount, preset.targetWpm)} ({formatWpmTr(preset.wpmLabel)})
+              Tahmini {formatEstimatedTime(wordCount, preset.targetWpm)}
+              {isDetailed ? ` (${formatWpmTr(preset.wpmLabel)})` : ""}
             </span>
           </div>
         </div>
@@ -1508,54 +1549,73 @@ export function SourceInputPanel({
 
         {preparedSummary && preparedSummary.engineUsed.trim().toLowerCase() !== "external" && (
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium ${
-                preparedSummary.fromCache
-                  ? "border-studio-emerald-border bg-studio-emerald-soft text-studio-emerald"
-                  : "border-accent-amber-border bg-accent-amber-soft text-accent-amber"
-              }`}
-            >
-              {preparedSummary.fromCache ? (
-                <Database className="h-3 w-3" aria-hidden="true" />
-              ) : (
+            {isSimple ? (
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-studio-emerald-border bg-studio-emerald-soft px-2 py-0.5 font-medium text-studio-emerald">
                 <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-              )}
-              {preparedSummary.fromCache ? "Önbellekten yüklendi" : "Ses hazır"}
-            </span>
+                <span>Ses hazır</span>
+                <span>·</span>
+                <span className="font-mono text-[11px] tabular-nums">
+                  {formatDurationClock(preparedSummary.durationSec)}
+                </span>
+              </span>
+            ) : (
+              <>
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-medium ${
+                    preparedSummary.fromCache
+                      ? "border-studio-emerald-border bg-studio-emerald-soft text-studio-emerald"
+                      : "border-accent-amber-border bg-accent-amber-soft text-accent-amber"
+                  }`}
+                >
+                  {preparedSummary.fromCache ? (
+                    <Database className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  {preparedSummary.fromCache ? "Önbellekten yüklendi" : "Ses hazır"}
+                </span>
 
-            <span className="inline-flex items-center gap-1 rounded-md border border-line-subtle bg-surface-card px-2 py-0.5 font-mono text-[11px] text-ink-secondary">
-              <Volume2 className="h-3 w-3 text-ink-muted" aria-hidden="true" />
-              {formatEngineLabel(preparedSummary.engineUsed)}
-            </span>
+                <span className="inline-flex items-center gap-1 rounded-md bg-surface-raised/70 px-2 py-0.5 font-mono text-[11px] text-ink-secondary">
+                  <Volume2 className="h-3 w-3 text-ink-muted" aria-hidden="true" />
+                  {formatEngineLabel(preparedSummary.engineUsed)}
+                </span>
 
-            <span className="rounded-md border border-line-subtle bg-surface-card px-2 py-0.5 font-mono text-[11px] tabular-nums text-ink-secondary">
-              {formatDurationClock(preparedSummary.durationSec)}
-            </span>
+                <span className="rounded-md bg-surface-raised/70 px-2 py-0.5 font-mono text-[11px] tabular-nums text-ink-secondary">
+                  {formatDurationClock(preparedSummary.durationSec)}
+                </span>
+              </>
+            )}
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={onPrepareSpeech}
-            disabled={!canPrepare}
-            title={!hasText ? "Önce konuşma metni gir veya bir dosya yükle" : undefined}
-            className="studio-btn inline-flex items-center gap-2 rounded-[10px] border border-line-default bg-surface-raised px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            {isPreparingTts && !isStartingPractice ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-amber" aria-hidden="true" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-            )}
-            <span>
-              {isPreparingTts && !isStartingPractice
-                ? "Ses Hazırlanıyor…"
-                : preparedSummary
-                  ? "Yeniden Hazırla"
-                  : "Sesi Hazırla"}
-            </span>
-            <kbd className="studio-kbd hidden sm:inline-flex">{prepareShortcut}</kbd>
-          </button>
+        <div
+          className={`flex flex-wrap items-center gap-2 ${
+            isSimple ? "justify-end" : "justify-between"
+          }`}
+        >
+          {!isSimple && (
+            <button
+              type="button"
+              onClick={onPrepareSpeech}
+              disabled={!canPrepare}
+              title={!hasText ? "Önce konuşma metni gir veya bir dosya yükle" : undefined}
+              className="studio-btn inline-flex items-center gap-2 rounded-[10px] border border-line-default bg-surface-raised px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              {isPreparingTts && !isStartingPractice ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-amber" aria-hidden="true" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
+              )}
+              <span>
+                {isPreparingTts && !isStartingPractice
+                  ? "Ses Hazırlanıyor…"
+                  : preparedSummary
+                    ? "Yeniden Hazırla"
+                    : "Sesi Hazırla"}
+              </span>
+              <kbd className="studio-kbd hidden sm:inline-flex">{prepareShortcut}</kbd>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1574,11 +1634,13 @@ export function SourceInputPanel({
               <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
             )}
             <span>{isStartingPractice ? "Ses Hazırlanıyor…" : "Pratiğe Başla"}</span>
-            <kbd className="studio-kbd-on-accent hidden sm:inline-flex">{startShortcut}</kbd>
+            {!isSimple && (
+              <kbd className="studio-kbd-on-accent hidden sm:inline-flex">{startShortcut}</kbd>
+            )}
           </button>
         </div>
 
-        {!preparedSummary && !hasExternalAudio && (
+        {isDetailed && !preparedSummary && !hasExternalAudio && (
           <p className="flex items-start gap-1.5 text-[11px] leading-snug text-ink-muted">
             <Zap className="mt-0.5 h-3 w-3 shrink-0 text-accent-amber" aria-hidden="true" />
             <span>Sesi önceden hazırladığında simültane pratiğe beklemeden başlarsın.</span>

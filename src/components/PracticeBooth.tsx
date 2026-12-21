@@ -27,12 +27,12 @@ import { SPEED_PRESETS } from "../types/app";
 import type {
   BoothPeekStats,
   LanguageDirection,
-  RecordingDiagnostics,
   SaveSessionPayload,
   SessionMetadata,
   SpeedLevel,
   TextChunkMeta,
   TtsResult,
+  UiMode,
 } from "../types/app";
 import { HiddenTextPanel } from "./HiddenTextPanel";
 import type { BoothGlossaryItem } from "./HiddenTextPanel";
@@ -61,7 +61,6 @@ export interface PracticeBoothProps {
   onBackToSetup: () => void;
   onRecordingStateChange: (isRecording: boolean) => void;
   onSessionSaved: (session: SessionMetadata) => void;
-  onRecordingDiagnostics?: (diagnostics: RecordingDiagnostics) => void;
   initialExamLocked?: boolean;
   blindMode?: boolean;
   boothNotes?: string;
@@ -69,6 +68,7 @@ export interface PracticeBoothProps {
   glossaryItems?: BoothGlossaryItem[];
   onGlossaryChange?: (items: BoothGlossaryItem[]) => void;
   onPeekStatsChange?: (stats: PeekStats) => void;
+  uiMode?: UiMode;
 }
 
 type BoothPhase = "decoding" | "countdown" | "recording" | "saving" | "error";
@@ -125,7 +125,6 @@ export function PracticeBooth({
   onBackToSetup,
   onRecordingStateChange,
   onSessionSaved,
-  onRecordingDiagnostics,
   initialExamLocked = false,
   blindMode = false,
   boothNotes,
@@ -133,7 +132,10 @@ export function PracticeBooth({
   glossaryItems,
   onGlossaryChange,
   onPeekStatsChange,
+  uiMode = "detailed",
 }: PracticeBoothProps) {
+  const isSimple = uiMode === "simple";
+  const isDetailed = uiMode === "detailed";
   const paragraphs = useMemo(() => splitParagraphs(sourceText), [sourceText]);
   const isExternalAudio = ttsResult.engineUsed.trim().toLowerCase() === "external";
   const fallbackNotice = !isExternalAudio ? (ttsResult.fallbackNotice?.trim() ?? "") : "";
@@ -620,17 +622,6 @@ export function PracticeBooth({
       emitVuLevels({ rms: 0, peak: 0, clipped: false });
       const recorded = recorder ? await recorder.stop() : null;
 
-      if (recorded) {
-        onRecordingDiagnostics?.({
-          captureEngine: recorded.captureEngine,
-          sampleRate: recorded.sampleRate,
-          peakLevel: recorded.peakLevel,
-          rmsLevel: recorded.rmsLevel,
-          durationSec: recorded.durationSec,
-          isSilent: recorded.isSilent,
-        });
-      }
-
       if (!recorded || recorded.samples.length === 0) {
         throw new Error("Kayıt verisi alınamadı. Mikrofon bağlantısını kontrol et.");
       }
@@ -757,7 +748,6 @@ export function PracticeBooth({
     flushActivePeekWindow,
     isExternalAudio,
     language,
-    onRecordingDiagnostics,
     onSessionSaved,
     resetMuteTracking,
     sourceText,
@@ -811,6 +801,12 @@ export function PracticeBooth({
       cancelConfirmBtnRef.current?.focus();
     }
   }, [confirmAction]);
+
+  useEffect(() => {
+    if (isSimple && confirmAction === "restart") {
+      setConfirmAction(null);
+    }
+  }, [isSimple, confirmAction]);
 
   const dismissConfirmAction = useCallback(() => {
     const origin = confirmOriginRef.current;
@@ -1075,7 +1071,7 @@ export function PracticeBooth({
             <button
               type="button"
               onClick={handleCancelBooth}
-              className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-card px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+              className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-subtle bg-surface-card px-3 py-1.5 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
               Hazırlığa Dön
@@ -1087,22 +1083,28 @@ export function PracticeBooth({
             </h2>
             <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-xs text-ink-muted">
               <span>{language === "tr-en" ? "TR → EN" : "EN → TR"}</span>
-              {!isExternalAudio && (
+              {!isSimple && !isExternalAudio && (
                 <>
                   <span>·</span>
                   <span className="tabular-nums">
-                    {speedPreset.label} ({formatWpmTr(speedPreset.wpmLabel)})
+                    {isDetailed
+                      ? `${speedPreset.label} (${formatWpmTr(speedPreset.wpmLabel)})`
+                      : speedPreset.label}
                   </span>
                 </>
               )}
-              <span>·</span>
-              <span>{formatEngineLabel(ttsResult.engineUsed)}</span>
+              {isDetailed && (
+                <>
+                  <span>·</span>
+                  <span>{formatEngineLabel(ttsResult.engineUsed)}</span>
+                </>
+              )}
             </div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {(phase === "recording" || phase === "countdown") && paragraphs.length > 0 && (
+          {!isSimple && (phase === "recording" || phase === "countdown") && paragraphs.length > 0 && (
             <button
               type="button"
               onClick={handleToggleExamLock}
@@ -1128,7 +1130,7 @@ export function PracticeBooth({
           )}
 
           {(phase === "recording" || phase === "countdown") && (
-            <div className="inline-flex items-center gap-2 rounded-[10px] border border-line-default bg-surface-card px-3 py-1.5">
+            <div className="inline-flex items-center gap-2 rounded-[10px] border border-line-subtle bg-surface-card px-3 py-1.5">
               {speakerVolume === 0 ? (
                 <VolumeX className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
               ) : (
@@ -1219,7 +1221,7 @@ export function PracticeBooth({
         <section
           role="status"
           aria-live="polite"
-          className="studio-card flex flex-col items-center justify-center gap-3 px-6 py-16 text-center"
+          className="studio-card studio-view-enter flex flex-col items-center justify-center gap-3 px-6 py-16 text-center"
         >
           <Loader2 className="h-8 w-8 animate-spin text-accent-amber" aria-hidden="true" />
           <p className="text-sm font-medium text-ink-primary">Konuşma sesi kabine yükleniyor…</p>
@@ -1227,7 +1229,7 @@ export function PracticeBooth({
       )}
 
       {phase === "countdown" && (
-        <section className="studio-card flex flex-col items-center justify-center gap-4 px-6 py-16 text-center">
+        <section className="studio-card studio-view-enter flex flex-col items-center justify-center gap-4 px-6 py-16 text-center">
           <span className="font-mono text-xs uppercase tracking-[0.2em] text-ink-muted">
             Kabin Hazır — Kulaklığını Tak
           </span>
@@ -1257,7 +1259,7 @@ export function PracticeBooth({
       {phase === "error" && (
         <section
           role="alert"
-          className="studio-card space-y-4 border-studio-crimson-border p-6"
+          className="studio-card studio-view-enter space-y-4 border-studio-crimson-border p-6"
         >
           <p className="text-sm font-semibold text-studio-crimson">
             {errorOrigin === "saving" ? "Oturum kaydedilemedi" : "Kabin oturumu başlatılamadı"}
@@ -1304,7 +1306,7 @@ export function PracticeBooth({
         <section
           role="status"
           aria-live="polite"
-          className="studio-card flex flex-col items-center justify-center gap-3 px-6 py-16 text-center"
+          className="studio-card studio-view-enter flex flex-col items-center justify-center gap-3 px-6 py-16 text-center"
         >
           <Loader2 className="h-8 w-8 animate-spin text-studio-emerald" aria-hidden="true" />
           <p className="text-base font-semibold text-ink-primary">
@@ -1317,7 +1319,7 @@ export function PracticeBooth({
       )}
 
       {phase === "recording" && (
-        <>
+        <div className="studio-view-enter flex flex-col gap-3.5">
           {speechEnded && (
             <div
               role="status"
@@ -1360,7 +1362,7 @@ export function PracticeBooth({
                     <span className="text-xs font-medium uppercase tracking-wider text-ink-muted">
                       Kayıt Süresi
                     </span>
-                    {paragraphs.length > 0 && (
+                    {!isSimple && paragraphs.length > 0 && (
                       <span className="inline-flex items-center gap-1 rounded bg-surface-input px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-muted">
                         <Eye className="h-2.5 w-2.5" aria-hidden="true" />
                         Göz atma: {peekCount}
@@ -1384,7 +1386,7 @@ export function PracticeBooth({
                     className={`studio-btn inline-flex items-center gap-2 rounded-[10px] border px-3.5 py-2.5 text-xs font-semibold ${
                       isMicMuted
                         ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber hover:bg-accent-amber-soft-hover"
-                        : "border-line-default bg-surface-raised text-ink-primary hover:border-line-strong"
+                        : "border-line-subtle bg-surface-raised text-ink-primary hover:border-line-default"
                     }`}
                   >
                     {isMicMuted ? (
@@ -1405,28 +1407,30 @@ export function PracticeBooth({
                     className={`studio-btn inline-flex items-center gap-1.5 rounded-[10px] border px-3 py-2.5 text-xs font-medium ${
                       confirmAction === "exit"
                         ? "border-studio-crimson-border bg-studio-crimson-soft text-studio-crimson"
-                        : "border-line-default bg-surface-raised text-ink-secondary hover:border-line-strong hover:text-ink-primary"
+                        : "border-line-subtle bg-surface-raised text-ink-secondary hover:border-line-default hover:text-ink-primary"
                     }`}
                   >
                     <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                     Hazırlığa Dön
                   </button>
 
-                  <button
-                    ref={restartConfirmBtnRef}
-                    type="button"
-                    onClick={() => setConfirmAction(confirmAction === "restart" ? null : "restart")}
-                    aria-expanded={confirmAction === "restart"}
-                    aria-controls={confirmBannerId}
-                    className={`studio-btn inline-flex items-center gap-1.5 rounded-[10px] border px-3 py-2.5 text-xs font-medium ${
-                      confirmAction === "restart"
-                        ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber"
-                        : "border-line-default bg-surface-raised text-ink-secondary hover:border-line-strong hover:text-ink-primary"
-                    }`}
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                    Baştan Al
-                  </button>
+                  {!isSimple && (
+                    <button
+                      ref={restartConfirmBtnRef}
+                      type="button"
+                      onClick={() => setConfirmAction(confirmAction === "restart" ? null : "restart")}
+                      aria-expanded={confirmAction === "restart"}
+                      aria-controls={confirmBannerId}
+                      className={`studio-btn inline-flex items-center gap-1.5 rounded-[10px] border px-3 py-2.5 text-xs font-medium ${
+                        confirmAction === "restart"
+                          ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber"
+                          : "border-line-subtle bg-surface-raised text-ink-secondary hover:border-line-default hover:text-ink-primary"
+                      }`}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      Baştan Al
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -1435,7 +1439,7 @@ export function PracticeBooth({
                     className={`studio-btn inline-flex shrink-0 items-center gap-2.5 rounded-[10px] px-5 py-3 text-sm font-semibold ${
                       speechEnded
                         ? "bg-accent-amber text-ink-on-accent hover:bg-accent-amber-hover"
-                        : "bg-studio-crimson-fill text-ink-primary hover:bg-studio-crimson-fill-hover"
+                        : "bg-studio-crimson-fill text-ink-on-crimson hover:bg-studio-crimson-fill-hover"
                     }`}
                   >
                     <Square className="h-4 w-4 fill-current" aria-hidden="true" />
@@ -1444,10 +1448,9 @@ export function PracticeBooth({
                   </button>
                 </div>
 
-                {!speechEnded && (
+                {!isSimple && !speechEnded && (
                   <span className="text-[11px] text-ink-muted">
-                    <kbd className="studio-kbd mr-1">M</kbd> öksürük sustur (basılı tut veya tıkla) ·{" "}
-                    <kbd className="studio-kbd mx-1">Space</kbd> konuşma bitince etkinleşir
+                    Öksürük susturma: M’ye basılı tut veya tıkla · Space konuşma bitince etkinleşir
                   </span>
                 )}
               </div>
@@ -1484,7 +1487,7 @@ export function PracticeBooth({
                     <button
                       type="button"
                       onClick={() => void handleCancelBooth()}
-                      className="studio-btn rounded-lg border border-studio-crimson-border bg-studio-crimson-fill px-3 py-1.5 text-xs font-semibold text-ink-primary hover:bg-studio-crimson-fill-hover"
+                      className="studio-btn rounded-lg border border-studio-crimson-border bg-studio-crimson-fill px-3 py-1.5 text-xs font-semibold text-ink-on-crimson hover:bg-studio-crimson-fill-hover"
                     >
                       Evet, Çık
                     </button>
@@ -1562,8 +1565,9 @@ export function PracticeBooth({
             onBoothNotesChange={onBoothNotesChange}
             glossaryItems={glossaryItems}
             onGlossaryChange={onGlossaryChange}
+            uiMode={uiMode}
           />
-        </>
+        </div>
       )}
     </div>
   );

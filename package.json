@@ -1,7 +1,7 @@
 {
   "name": "kabin",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Desktop simultaneous interpreting practice studio pairing speech synthesis with synchronized microphone recording and local dual-track mixing.",
   "license": "MIT",
   "repository": {

@@ -37,7 +37,8 @@ import {
   updateSessionMix,
 } from "../lib/tauriApi";
 import { SPEED_PRESETS } from "../types/app";
-import type { MixSettings, SessionMetadata } from "../types/app";
+import type { MixSettings, SessionMetadata, UiMode } from "../types/app";
+import { SlidingThumb } from "./SlidingIndicator";
 
 export type ErrorMarkerCategory =
   | "omission"
@@ -74,6 +75,7 @@ export interface MixStudioProps {
   onExportBusyChange?: (busy: boolean) => void;
   onMarkersChange?: (markers: SessionErrorMarker[]) => void;
   onRubricChange?: (scores: SessionRubricScores) => void;
+  uiMode?: UiMode;
 }
 
 type PlaybackSpeedOption = 0.75 | 1 | 1.25 | 1.5;
@@ -361,7 +363,10 @@ export function MixStudio({
   onExportBusyChange,
   onMarkersChange,
   onRubricChange,
+  uiMode = "detailed",
 }: MixStudioProps) {
+  const isSimple = uiMode === "simple";
+  const isDetailed = uiMode === "detailed";
   const [mixSettings, setMixSettings] = useState<MixSettings>(() => extractMixSettings(session));
   const [draftSyncOffsetMs, setDraftSyncOffsetMs] = useState<number>(session.syncOffsetMs);
   const [wavSavedSettings, setWavSavedSettings] = useState<MixSettings>(() =>
@@ -429,6 +434,8 @@ export function MixStudio({
   const toastTimerRef = useRef<number | null>(null);
   const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
   const activeTranscriptSentenceRef = useRef<HTMLButtonElement | null>(null);
+  const rateGroupRef = useRef<HTMLDivElement | null>(null);
+  const monitorModeGroupRef = useRef<HTMLDivElement | null>(null);
 
   activeSessionIdRef.current = session.id;
   sessionRef.current = session;
@@ -1097,14 +1104,32 @@ export function MixStudio({
     }
   };
 
-  const handleClearLoop = () => {
+  const handleClearLoop = useCallback(() => {
     loopARef.current = null;
     loopBRef.current = null;
     loopEnabledRef.current = false;
     setLoopA(null);
     setLoopB(null);
     setLoopEnabled(false);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!isDetailed && (loopEnabled || loopA !== null || loopB !== null)) {
+      handleClearLoop();
+    }
+    if (isSimple && playbackRate !== 1) {
+      handlePlaybackRateChange(1);
+    }
+  }, [
+    isDetailed,
+    isSimple,
+    loopEnabled,
+    loopA,
+    loopB,
+    playbackRate,
+    handleClearLoop,
+    handlePlaybackRateChange,
+  ]);
 
   const handleAddMarker = (category: ErrorMarkerCategory) => {
     const nextMarker: SessionErrorMarker = {
@@ -1443,30 +1468,41 @@ export function MixStudio({
     };
   }, [durationSec, loopA, loopB]);
 
+  const monitorThumbClass =
+    monitorMode === "original"
+      ? "border border-accent-amber-border bg-accent-amber-soft"
+      : monitorMode === "translation"
+        ? "border border-studio-emerald-border bg-studio-emerald-soft"
+        : "border border-line-subtle bg-surface-raised shadow-[var(--shadow-thumb)]";
+
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-md border border-accent-amber-border bg-accent-amber-soft px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-accent-amber">
-              Deneme #{session.attemptNumber}
-            </span>
-            <span className="font-mono text-xs text-ink-muted">
-              {session.language === "tr-en" ? "TR → EN" : "EN → TR"}
-            </span>
-            {!isExternalSession && (
+            {!isSimple && (
               <>
-                <span className="text-xs text-ink-muted">·</span>
-                <span className="text-xs tabular-nums text-ink-muted">
-                  {speedPreset
-                    ? `${speedPreset.label} (${formatWpmTr(speedPreset.wpmLabel)})`
-                    : session.speed}
+                <span className="rounded-md border border-accent-amber-border bg-accent-amber-soft px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-accent-amber">
+                  Deneme #{session.attemptNumber}
                 </span>
+                <span className="font-mono text-xs text-ink-muted">
+                  {session.language === "tr-en" ? "TR → EN" : "EN → TR"}
+                </span>
+                {!isExternalSession && (
+                  <>
+                    <span className="text-xs text-ink-muted">·</span>
+                    <span className="text-xs tabular-nums text-ink-muted">
+                      {speedPreset
+                        ? `${speedPreset.label} (${formatWpmTr(speedPreset.wpmLabel)})`
+                        : session.speed}
+                    </span>
+                  </>
+                )}
+                <span className="text-xs text-ink-muted">·</span>
               </>
             )}
-            <span className="text-xs text-ink-muted">·</span>
             <span className="text-xs tabular-nums text-ink-muted">{formatDateTr(session.createdAt)}</span>
-            {session.peekStats && session.peekStats.peekCount > 0 && (
+            {isDetailed && session.peekStats && session.peekStats.peekCount > 0 && (
               <span className="inline-flex items-center gap-1 rounded-md border border-line-subtle bg-surface-input px-2 py-0.5 font-mono text-[11px] tabular-nums text-ink-secondary">
                 <Eye className="h-3 w-3 text-accent-amber" aria-hidden="true" />
                 Göz atma: {session.peekStats.peekCount}
@@ -1479,21 +1515,25 @@ export function MixStudio({
           <h2 className="mt-1.5 text-xl font-semibold tracking-tight text-ink-primary">
             {session.sourceTitle}
           </h2>
-          <p className="mt-0.5 font-mono text-xs text-ink-muted">
-            Motor: {formatEngineLabel(session.engineUsed)}
-            {!isExternalSession && !isEdgeSession && ` · Profil: ${session.tone || "Standart"}`}
-          </p>
+          {isDetailed && (
+            <p className="mt-0.5 font-mono text-xs text-ink-muted">
+              Motor: {formatEngineLabel(session.engineUsed)}
+              {!isExternalSession && !isEdgeSession && ` · Profil: ${session.tone || "Standart"}`}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void handleOpenFolder()}
-            className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-default bg-surface-card px-3.5 py-2 text-xs font-medium text-ink-primary hover:bg-surface-raised"
-          >
-            <FolderOpen className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-            Klasörü Aç
-          </button>
+          {!isSimple && (
+            <button
+              type="button"
+              onClick={() => void handleOpenFolder()}
+              className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-subtle bg-surface-card px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-default hover:bg-surface-raised"
+            >
+              <FolderOpen className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
+              Klasörü Aç
+            </button>
+          )}
 
           <button
             type="button"
@@ -1525,7 +1565,7 @@ export function MixStudio({
               onClick={handleTogglePlay}
               disabled={isLoadingAudio || Boolean(loadError)}
               aria-label={isPlaying ? "Duraklat (Space)" : "Oynat (Space)"}
-              className="studio-btn inline-flex h-10 items-center gap-2 rounded-[10px] border border-line-strong bg-surface-raised px-3.5 text-xs font-semibold text-ink-primary hover:border-accent-amber-border disabled:opacity-45"
+              className="studio-btn inline-flex h-10 items-center gap-2 rounded-[10px] border border-line-default bg-surface-raised px-3.5 text-xs font-semibold text-ink-primary hover:border-line-strong disabled:opacity-45"
             >
               {isPlaying ? (
                 <>
@@ -1562,115 +1602,130 @@ export function MixStudio({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div
-              role="group"
-              aria-label="Oynatma hızı"
-              className="inline-flex items-center gap-0.5 rounded-lg border border-line-subtle bg-surface-input p-1 text-xs"
-            >
-              <Gauge className="mx-1 h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-              {PLAYBACK_SPEED_OPTIONS.map((rate) => (
+            {!isSimple && (
+              <div
+                role="group"
+                aria-label="Oynatma hızı"
+                className="inline-flex items-center gap-0.5 rounded-lg bg-surface-input p-1 text-xs"
+              >
+                <Gauge className="mx-1 h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+                <div ref={rateGroupRef} className="relative inline-flex items-center gap-0.5">
+                  <SlidingThumb containerRef={rateGroupRef} activeKey={String(playbackRate)} />
+                  {PLAYBACK_SPEED_OPTIONS.map((rate) => (
+                    <button
+                      key={rate}
+                      type="button"
+                      data-segment-key={String(rate)}
+                      disabled={isLoadingAudio || Boolean(loadError)}
+                      onClick={() => handlePlaybackRateChange(rate)}
+                      aria-pressed={playbackRate === rate}
+                      className={`studio-btn relative z-10 rounded-md px-2 py-1 font-mono text-[11px] font-medium tabular-nums ${
+                        playbackRate === rate
+                          ? "text-accent-amber"
+                          : "text-ink-muted hover:text-ink-secondary"
+                      }`}
+                    >
+                      {rate === 1 ? "1.0x" : `${rate}x`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {isDetailed && (
+              <div
+                role="group"
+                aria-label="A-B döngü kontrolü"
+                className="inline-flex items-center gap-1 rounded-lg bg-surface-input p-1 text-xs"
+              >
                 <button
-                  key={rate}
                   type="button"
                   disabled={isLoadingAudio || Boolean(loadError)}
-                  onClick={() => handlePlaybackRateChange(rate)}
-                  aria-pressed={playbackRate === rate}
-                  className={`studio-btn rounded-md px-2 py-1 font-mono text-[11px] font-medium tabular-nums ${
-                    playbackRate === rate
-                      ? "bg-surface-raised text-accent-amber shadow-sm"
-                      : "text-ink-muted hover:text-ink-secondary"
-                  }`}
-                >
-                  {rate === 1 ? "1.0x" : `${rate}x`}
-                </button>
-              ))}
-            </div>
-
-            <div
-              role="group"
-              aria-label="A-B döngü kontrolü"
-              className="inline-flex items-center gap-1 rounded-lg border border-line-subtle bg-surface-input p-1 text-xs"
-            >
-              <button
-                type="button"
-                disabled={isLoadingAudio || Boolean(loadError)}
-                onClick={() => handleSetLoopPoint("A")}
-                className={`studio-btn rounded-md px-2 py-1 font-mono text-[11px] font-semibold tabular-nums ${
-                  loopA !== null
-                    ? "bg-accent-amber-soft text-accent-amber"
-                    : "text-ink-muted hover:text-ink-primary"
-                }`}
-                title="Döngü başlangıç noktası (A)"
-              >
-                A{loopA !== null ? ` ${formatTime(loopA)}` : ""}
-              </button>
-              <button
-                type="button"
-                disabled={isLoadingAudio || Boolean(loadError)}
-                onClick={() => handleSetLoopPoint("B")}
-                className={`studio-btn rounded-md px-2 py-1 font-mono text-[11px] font-semibold tabular-nums ${
-                  loopB !== null
-                    ? "bg-accent-amber-soft text-accent-amber"
-                    : "text-ink-muted hover:text-ink-primary"
-                }`}
-                title="Döngü bitiş noktası (B)"
-              >
-                B{loopB !== null ? ` ${formatTime(loopB)}` : ""}
-              </button>
-              {loopA !== null && loopB !== null && (
-                <button
-                  type="button"
-                  disabled={Math.abs(loopB - loopA) < MIN_LOOP_SPAN_SEC}
-                  onClick={() => {
-                    if (Math.abs(loopB - loopA) >= MIN_LOOP_SPAN_SEC) {
-                      const next = !loopEnabledRef.current;
-                      loopEnabledRef.current = next;
-                      setLoopEnabled(next);
-                    }
-                  }}
-                  aria-pressed={loopEnabled}
-                  aria-label="A-B döngüsünü aç veya kapat"
-                  title={
-                    Math.abs(loopB - loopA) < MIN_LOOP_SPAN_SEC
-                      ? "Döngü aralığı en az 0,25 saniye olmalıdır"
-                      : loopEnabled
-                        ? "A-B döngüsü açık"
-                        : "A-B döngüsü kapalı"
-                  }
-                  className={`studio-btn inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
-                    loopEnabled
-                      ? "bg-studio-emerald-soft text-studio-emerald"
+                  onClick={() => handleSetLoopPoint("A")}
+                  className={`studio-btn rounded-md px-2 py-1 font-mono text-[11px] font-semibold tabular-nums ${
+                    loopA !== null
+                      ? "bg-accent-amber-soft text-accent-amber"
                       : "text-ink-muted hover:text-ink-primary"
                   }`}
+                  title="Döngü başlangıç noktası (A)"
                 >
-                  <Repeat className="h-3 w-3" aria-hidden="true" />
+                  A{loopA !== null ? ` ${formatTime(loopA)}` : ""}
                 </button>
-              )}
-              {(loopA !== null || loopB !== null) && (
                 <button
                   type="button"
-                  onClick={handleClearLoop}
-                  aria-label="A-B döngüsünü temizle"
-                  title="A-B döngüsünü temizle"
-                  className="studio-btn flex h-6 w-6 items-center justify-center rounded-md text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
+                  disabled={isLoadingAudio || Boolean(loadError)}
+                  onClick={() => handleSetLoopPoint("B")}
+                  className={`studio-btn rounded-md px-2 py-1 font-mono text-[11px] font-semibold tabular-nums ${
+                    loopB !== null
+                      ? "bg-accent-amber-soft text-accent-amber"
+                      : "text-ink-muted hover:text-ink-primary"
+                  }`}
+                  title="Döngü bitiş noktası (B)"
                 >
-                  <X className="h-3 w-3" aria-hidden="true" />
+                  B{loopB !== null ? ` ${formatTime(loopB)}` : ""}
                 </button>
-              )}
-            </div>
+                {loopA !== null && loopB !== null && (
+                  <button
+                    type="button"
+                    disabled={Math.abs(loopB - loopA) < MIN_LOOP_SPAN_SEC}
+                    onClick={() => {
+                      if (Math.abs(loopB - loopA) >= MIN_LOOP_SPAN_SEC) {
+                        const next = !loopEnabledRef.current;
+                        loopEnabledRef.current = next;
+                        setLoopEnabled(next);
+                      }
+                    }}
+                    aria-pressed={loopEnabled}
+                    aria-label="A-B döngüsünü aç veya kapat"
+                    title={
+                      Math.abs(loopB - loopA) < MIN_LOOP_SPAN_SEC
+                        ? "Döngü aralığı en az 0,25 saniye olmalıdır"
+                        : loopEnabled
+                          ? "A-B döngüsü açık"
+                          : "A-B döngüsü kapalı"
+                    }
+                    className={`studio-btn inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
+                      loopEnabled
+                        ? "bg-studio-emerald-soft text-studio-emerald"
+                        : "text-ink-muted hover:text-ink-primary"
+                    }`}
+                  >
+                    <Repeat className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+                {(loopA !== null || loopB !== null) && (
+                  <button
+                    type="button"
+                    onClick={handleClearLoop}
+                    aria-label="A-B döngüsünü temizle"
+                    title="A-B döngüsünü temizle"
+                    className="studio-btn flex h-6 w-6 items-center justify-center rounded-md text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
 
             <div
+              ref={monitorModeGroupRef}
               role="group"
               aria-label="Dinleme kanalı seçimi"
-              className="inline-flex items-center gap-1 rounded-lg border border-line-subtle bg-surface-input p-1 text-xs"
+              className="relative inline-flex items-center gap-1 rounded-lg bg-surface-input p-1 text-xs"
             >
+              <SlidingThumb
+                containerRef={monitorModeGroupRef}
+                activeKey={monitorMode}
+                className={monitorThumbClass}
+              />
               <button
                 type="button"
+                data-segment-key="mix"
                 onClick={() => handleMonitorModeChange("mix")}
                 aria-pressed={monitorMode === "mix"}
-                className={`studio-btn rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                className={`studio-btn relative z-10 rounded-md px-2.5 py-1 text-[11px] font-medium ${
                   monitorMode === "mix"
-                    ? "bg-surface-raised text-ink-primary shadow-sm"
+                    ? "text-ink-primary"
                     : "text-ink-muted hover:text-ink-secondary"
                 }`}
               >
@@ -1678,11 +1733,12 @@ export function MixStudio({
               </button>
               <button
                 type="button"
+                data-segment-key="original"
                 onClick={() => handleMonitorModeChange("original")}
                 aria-pressed={monitorMode === "original"}
-                className={`studio-btn inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                className={`studio-btn relative z-10 inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium ${
                   monitorMode === "original"
-                    ? "bg-accent-amber-soft text-accent-amber"
+                    ? "text-accent-amber"
                     : "text-ink-muted hover:text-ink-secondary"
                 }`}
               >
@@ -1691,11 +1747,12 @@ export function MixStudio({
               </button>
               <button
                 type="button"
+                data-segment-key="translation"
                 onClick={() => handleMonitorModeChange("translation")}
                 aria-pressed={monitorMode === "translation"}
-                className={`studio-btn inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                className={`studio-btn relative z-10 inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium ${
                   monitorMode === "translation"
-                    ? "bg-studio-emerald-soft text-studio-emerald"
+                    ? "text-studio-emerald"
                     : "text-ink-muted hover:text-ink-secondary"
                 }`}
               >
@@ -1766,7 +1823,7 @@ export function MixStudio({
               className="relative cursor-pointer touch-none select-none rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
             >
               <div className="relative space-y-2.5 overflow-hidden rounded-lg">
-                {loopRangeStyle && (
+                {isDetailed && loopRangeStyle && (
                   <div
                     aria-hidden="true"
                     className={`pointer-events-none absolute inset-y-0 z-10 border-x ${
@@ -1888,7 +1945,8 @@ export function MixStudio({
                   </div>
                 </div>
 
-                {durationSec > 0 &&
+                {isDetailed &&
+                  durationSec > 0 &&
                   markers.map((marker) => {
                     const meta =
                       ERROR_MARKER_META.find((item) => item.id === marker.category) ??
@@ -1919,13 +1977,15 @@ export function MixStudio({
               </div>
             </div>
 
-            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
-              <span>Dalga formu üzerinde tıklayıp sürükleyerek istediğin ana sarabilirsin.</span>
-              <span className="font-mono">
-                <kbd className="studio-kbd mr-1">←</kbd>
-                <kbd className="studio-kbd mr-1">→</kbd> ±5 sn
-              </span>
-            </div>
+            {!isSimple && (
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
+                <span>Dalga formu üzerinde tıklayıp sürükleyerek istediğin ana sarabilirsin.</span>
+                <span className="font-mono">
+                  <kbd className="studio-kbd mr-1">←</kbd>
+                  <kbd className="studio-kbd mr-1">→</kbd> ±5 sn
+                </span>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -1951,7 +2011,7 @@ export function MixStudio({
               <span className="rounded-md border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-[11px] font-medium text-accent-amber">
                 Kaydedilmemiş miks değişikliği
               </span>
-            ) : hasUnsavedWav ? (
+            ) : isDetailed && hasUnsavedWav ? (
               <span className="rounded-md border border-line-default bg-surface-raised px-2.5 py-1 text-[11px] font-medium text-ink-secondary">
                 MP3 güncel · WAV eski ayarlarda
               </span>
@@ -1968,8 +2028,8 @@ export function MixStudio({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <div className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-input p-4">
+        <div className={`grid grid-cols-1 gap-4 ${isSimple ? "md:grid-cols-2" : "md:grid-cols-3"}`}>
+          <div className="space-y-2.5 rounded-xl bg-surface-input p-4">
             <div className="flex items-center justify-between">
               <label htmlFor="mix-orig-slider" className="text-xs font-medium text-ink-secondary">
                 Orijinal Konuşma
@@ -2004,7 +2064,7 @@ export function MixStudio({
             </div>
           </div>
 
-          <div className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-input p-4">
+          <div className="space-y-2.5 rounded-xl bg-surface-input p-4">
             <div className="flex items-center justify-between">
               <label htmlFor="mix-trans-slider" className="text-xs font-medium text-ink-secondary">
                 Çeviri Sesim
@@ -2039,133 +2099,137 @@ export function MixStudio({
             </div>
           </div>
 
-          <div className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-input p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label htmlFor="mix-sync-slider" className="min-w-0 text-xs font-medium text-ink-secondary">
-                Senkron İnce Ayarı
-              </label>
-              <div className="flex items-center gap-1.5">
-                {draftSyncOffsetMs !== 0 && (
-                  <button
-                    type="button"
-                    disabled={isLoadingAudio || Boolean(loadError)}
-                    onClick={() => commitSyncOffsetImmediate(0)}
-                    className="studio-btn inline-flex min-h-[24px] items-center rounded border border-line-subtle bg-surface-card px-2 py-0.5 font-mono text-[11px] text-ink-secondary hover:border-line-default hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    Sıfırla
-                  </button>
-                )}
-                <span className="font-mono text-sm font-semibold tabular-nums text-ink-primary">
-                  {draftSyncOffsetMs > 0 ? `+${draftSyncOffsetMs} ms` : `${draftSyncOffsetMs} ms`}
-                </span>
+          {!isSimple && (
+            <div className="space-y-2.5 rounded-xl bg-surface-input p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="mix-sync-slider" className="min-w-0 text-xs font-medium text-ink-secondary">
+                  Senkron İnce Ayarı
+                </label>
+                <div className="flex items-center gap-1.5">
+                  {draftSyncOffsetMs !== 0 && (
+                    <button
+                      type="button"
+                      disabled={isLoadingAudio || Boolean(loadError)}
+                      onClick={() => commitSyncOffsetImmediate(0)}
+                      className="studio-btn inline-flex min-h-[24px] items-center rounded border border-line-subtle bg-surface-card px-2 py-0.5 font-mono text-[11px] text-ink-secondary hover:border-line-default hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      Sıfırla
+                    </button>
+                  )}
+                  <span className="font-mono text-sm font-semibold tabular-nums text-ink-primary">
+                    {draftSyncOffsetMs > 0 ? `+${draftSyncOffsetMs} ms` : `${draftSyncOffsetMs} ms`}
+                  </span>
+                </div>
+              </div>
+              <input
+                id="mix-sync-slider"
+                type="range"
+                min={-500}
+                max={500}
+                step={10}
+                disabled={isLoadingAudio || Boolean(loadError)}
+                value={draftSyncOffsetMs}
+                aria-valuetext={`${draftSyncOffsetMs > 0 ? `+${draftSyncOffsetMs}` : draftSyncOffsetMs} milisaniye`}
+                onChange={(event) => {
+                  syncSliderTouchedRef.current = true;
+                  scheduleSyncOffsetChange(Number(event.target.value));
+                }}
+                onPointerUp={(event) => {
+                  if (!syncSliderTouchedRef.current) {
+                    return;
+                  }
+                  syncSliderTouchedRef.current = false;
+                  commitSyncOffsetImmediate(Number(event.currentTarget.value));
+                }}
+                onBlur={(event) => {
+                  if (!syncSliderTouchedRef.current) {
+                    return;
+                  }
+                  syncSliderTouchedRef.current = false;
+                  commitSyncOffsetImmediate(Number(event.currentTarget.value));
+                }}
+                className="studio-range studio-range-neutral disabled:cursor-not-allowed disabled:opacity-45"
+              />
+              <div className="flex justify-between font-mono text-[10px] tabular-nums text-ink-muted">
+                <span>-500 ms</span>
+                <span>0 ms</span>
+                <span>+500 ms</span>
               </div>
             </div>
-            <input
-              id="mix-sync-slider"
-              type="range"
-              min={-500}
-              max={500}
-              step={10}
+          )}
+        </div>
+
+        {!isSimple && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={mixSettings.normalize}
               disabled={isLoadingAudio || Boolean(loadError)}
-              value={draftSyncOffsetMs}
-              aria-valuetext={`${draftSyncOffsetMs > 0 ? `+${draftSyncOffsetMs}` : draftSyncOffsetMs} milisaniye`}
-              onChange={(event) => {
-                syncSliderTouchedRef.current = true;
-                scheduleSyncOffsetChange(Number(event.target.value));
-              }}
-              onPointerUp={(event) => {
-                if (!syncSliderTouchedRef.current) {
-                  return;
-                }
-                syncSliderTouchedRef.current = false;
-                commitSyncOffsetImmediate(Number(event.currentTarget.value));
-              }}
-              onBlur={(event) => {
-                if (!syncSliderTouchedRef.current) {
-                  return;
-                }
-                syncSliderTouchedRef.current = false;
-                commitSyncOffsetImmediate(Number(event.currentTarget.value));
-              }}
-              className="studio-range studio-range-neutral disabled:cursor-not-allowed disabled:opacity-45"
-            />
-            <div className="flex justify-between font-mono text-[10px] tabular-nums text-ink-muted">
-              <span>-500 ms</span>
-              <span>0 ms</span>
-              <span>+500 ms</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={mixSettings.normalize}
-            disabled={isLoadingAudio || Boolean(loadError)}
-            onClick={() => updateMixField({ normalize: !mixSettings.normalize })}
-            className="studio-btn flex w-full cursor-pointer items-center justify-between gap-4 rounded-xl border border-line-subtle bg-surface-input px-4 py-3 text-left hover:border-line-default disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <div>
-              <span className="block text-xs font-semibold text-ink-primary">
-                Ses Yüksekliği Dengeleme
-              </span>
-              <span className="mt-0.5 block text-[11px] text-ink-muted">
-                İki kanalın ses düzeyini dengeler
-              </span>
-            </div>
-            <span
-              aria-hidden="true"
-              className={`studio-switch-track relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border ${
-                mixSettings.normalize
-                  ? "border-accent-amber bg-accent-amber"
-                  : "border-line-default bg-surface-raised"
-              }`}
+              onClick={() => updateMixField({ normalize: !mixSettings.normalize })}
+              className="studio-card-interactive flex w-full cursor-pointer touch-manipulation items-center justify-between gap-4 rounded-xl bg-surface-input px-4 py-3 text-left hover:bg-surface-raised/60 disabled:cursor-not-allowed disabled:opacity-45"
             >
+              <div>
+                <span className="block text-xs font-semibold text-ink-primary">
+                  Ses Yüksekliği Dengeleme
+                </span>
+                <span className="mt-0.5 block text-[11px] text-ink-muted">
+                  İki kanalın ses düzeyini dengeler
+                </span>
+              </div>
               <span
-                className={`studio-switch-thumb inline-block h-3.5 w-3.5 rounded-full ${
+                aria-hidden="true"
+                className={`studio-switch-track relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border ${
                   mixSettings.normalize
-                    ? "translate-x-4 bg-ink-on-accent"
-                    : "translate-x-0.5 bg-ink-secondary"
+                    ? "border-accent-amber bg-accent-amber"
+                    : "border-line-strong bg-surface-raised"
                 }`}
-              />
-            </span>
-          </button>
+              >
+                <span
+                  className={`studio-switch-thumb inline-block h-3.5 w-3.5 rounded-full ${
+                    mixSettings.normalize
+                      ? "translate-x-4 bg-ink-on-accent"
+                      : "translate-x-0.5 bg-ink-secondary"
+                  }`}
+                />
+              </span>
+            </button>
 
-          <button
-            type="button"
-            role="switch"
-            aria-checked={mixSettings.stereoSplit}
-            disabled={isLoadingAudio || Boolean(loadError)}
-            onClick={() => updateMixField({ stereoSplit: !mixSettings.stereoSplit })}
-            className="studio-btn flex w-full cursor-pointer items-center justify-between gap-4 rounded-xl border border-line-subtle bg-surface-input px-4 py-3 text-left hover:border-line-default disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <div>
-              <span className="block text-xs font-semibold text-ink-primary">
-                Hafif Stereo Ayrım
-              </span>
-              <span className="mt-0.5 block text-[11px] text-ink-muted">
-                Orijinal konuşmayı hafif sola, çeviri sesini hafif sağa yerleştirir
-              </span>
-            </div>
-            <span
-              aria-hidden="true"
-              className={`studio-switch-track relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border ${
-                mixSettings.stereoSplit
-                  ? "border-accent-amber bg-accent-amber"
-                  : "border-line-default bg-surface-raised"
-              }`}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={mixSettings.stereoSplit}
+              disabled={isLoadingAudio || Boolean(loadError)}
+              onClick={() => updateMixField({ stereoSplit: !mixSettings.stereoSplit })}
+              className="studio-card-interactive flex w-full cursor-pointer touch-manipulation items-center justify-between gap-4 rounded-xl bg-surface-input px-4 py-3 text-left hover:bg-surface-raised/60 disabled:cursor-not-allowed disabled:opacity-45"
             >
+              <div>
+                <span className="block text-xs font-semibold text-ink-primary">
+                  Hafif Stereo Ayrım
+                </span>
+                <span className="mt-0.5 block text-[11px] text-ink-muted">
+                  Orijinal konuşmayı hafif sola, çeviri sesini hafif sağa yerleştirir
+                </span>
+              </div>
               <span
-                className={`studio-switch-thumb inline-block h-3.5 w-3.5 rounded-full ${
+                aria-hidden="true"
+                className={`studio-switch-track relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border ${
                   mixSettings.stereoSplit
-                    ? "translate-x-4 bg-ink-on-accent"
-                    : "translate-x-0.5 bg-ink-secondary"
+                    ? "border-accent-amber bg-accent-amber"
+                    : "border-line-strong bg-surface-raised"
                 }`}
-              />
-            </span>
-          </button>
-        </div>
+              >
+                <span
+                  className={`studio-switch-thumb inline-block h-3.5 w-3.5 rounded-full ${
+                    mixSettings.stereoSplit
+                      ? "translate-x-4 bg-ink-on-accent"
+                      : "translate-x-0.5 bg-ink-secondary"
+                  }`}
+                />
+              </span>
+            </button>
+          </div>
+        )}
 
         <div className="space-y-3 border-t border-line-subtle pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -2186,40 +2250,55 @@ export function MixStudio({
                 </span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => void handleExportMp3("clean.mp3")}
-                disabled={isBusyExport || isLoadingAudio || Boolean(loadError)}
-                className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-default bg-surface-raised px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                {exportingMp3Target === "clean.mp3" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <FileAudio className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
-                )}
-                <span>
-                  {exportingMp3Target === "clean.mp3" ? "MP3 Hazırlanıyor…" : "Temiz Ses MP3"}
-                </span>
-              </button>
+              {isSimple && (
+                <button
+                  type="button"
+                  onClick={() => void handleOpenFolder()}
+                  className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-subtle bg-surface-raised px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-default"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
+                  Klasörü Aç
+                </button>
+              )}
+
+              {!isSimple && (
+                <button
+                  type="button"
+                  onClick={() => void handleExportMp3("clean.mp3")}
+                  disabled={isBusyExport || isLoadingAudio || Boolean(loadError)}
+                  className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-subtle bg-surface-raised px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-default disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {exportingMp3Target === "clean.mp3" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <FileAudio className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
+                  )}
+                  <span>
+                    {exportingMp3Target === "clean.mp3" ? "MP3 Hazırlanıyor…" : "Temiz Ses MP3"}
+                  </span>
+                </button>
+              )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => void handleReExportMix()}
-              disabled={isBusyExport || isLoadingAudio || Boolean(loadError)}
-              className={`studio-btn inline-flex items-center gap-2 rounded-[10px] border px-3.5 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
-                hasUnsavedWav
-                  ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber hover:bg-accent-amber-soft-hover"
-                  : "border-line-default bg-surface-raised text-ink-secondary hover:border-line-strong hover:text-ink-primary"
-              }`}
-            >
-              {isExportingWav ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              <span>{isExportingWav ? "Dışa Aktarılıyor…" : "WAV Miksini Güncelle"}</span>
-            </button>
+            {isDetailed && (
+              <button
+                type="button"
+                onClick={() => void handleReExportMix()}
+                disabled={isBusyExport || isLoadingAudio || Boolean(loadError)}
+                className={`studio-btn inline-flex items-center gap-2 rounded-[10px] border px-3.5 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
+                  hasUnsavedWav
+                    ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber hover:bg-accent-amber-soft-hover"
+                    : "border-line-subtle bg-surface-raised text-ink-secondary hover:border-line-default hover:text-ink-primary"
+                }`}
+              >
+                {isExportingWav ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{isExportingWav ? "Dışa Aktarılıyor…" : "WAV Miksini Güncelle"}</span>
+              </button>
+            )}
           </div>
 
           {exportNotice && (
@@ -2252,12 +2331,21 @@ export function MixStudio({
           )}
 
           <p className="text-xs text-ink-muted">
-            MP3 paylaşım için <span translate="no">128 kbps</span> kaydedilir; güncel ayarları kayıpsız saklamak için WAV miksini ayrıca güncelleyebilirsin.
+            {isDetailed ? (
+              <>
+                MP3 paylaşım için <span translate="no">128 kbps</span> kaydedilir; güncel ayarları kayıpsız saklamak için WAV miksini ayrıca güncelleyebilirsin.
+              </>
+            ) : (
+              <>
+                MP3 paylaşım için <span translate="no">128 kbps</span> olarak oturum klasörüne kaydedilir.
+              </>
+            )}
           </p>
         </div>
       </section>
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+      {isDetailed && (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <section className="studio-card space-y-4 p-5" aria-labelledby="error-markers-heading">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -2395,7 +2483,7 @@ export function MixStudio({
               return (
                 <div
                   key={criterion.key}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-subtle bg-surface-input px-3 py-2"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface-input px-3 py-2"
                 >
                   <div className="min-w-0">
                     <span className="block text-xs font-semibold text-ink-primary">
@@ -2421,7 +2509,7 @@ export function MixStudio({
                               ? "border-accent-amber bg-accent-amber text-ink-on-accent"
                               : score < value
                                 ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber"
-                                : "border-line-default bg-surface-card text-ink-secondary hover:border-line-strong hover:text-ink-primary"
+                                : "border-line-subtle bg-surface-card text-ink-secondary hover:border-line-default hover:text-ink-primary"
                           }`}
                         >
                           {score}
@@ -2435,8 +2523,9 @@ export function MixStudio({
           </div>
         </section>
       </div>
+      )}
 
-      {session.sourceText.trim().length > 0 && (
+      {!isSimple && session.sourceText.trim().length > 0 && (
         <section className="studio-card space-y-3 p-5" aria-labelledby="archive-source-text-heading">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3

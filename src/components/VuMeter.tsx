@@ -167,11 +167,9 @@ export function VuMeter({
 
       if (clipBadgeRef.current) {
         clipBadgeRef.current.classList.toggle("bg-studio-crimson-fill", isClipLatched);
-        clipBadgeRef.current.classList.toggle("text-ink-primary", isClipLatched);
-        clipBadgeRef.current.classList.toggle("border-studio-crimson-border", isClipLatched);
+        clipBadgeRef.current.classList.toggle("text-ink-on-crimson", isClipLatched);
         clipBadgeRef.current.classList.toggle("bg-surface-input", !isClipLatched);
         clipBadgeRef.current.classList.toggle("text-ink-muted", !isClipLatched);
-        clipBadgeRef.current.classList.toggle("border-line-subtle", !isClipLatched);
       }
 
       if (updateReadout) {
@@ -380,24 +378,27 @@ export function VuMeter({
               aria-label="Kırpılma göstergesi: Ses aşırı yüksek olduğunda yanar"
               onFocus={() => setIsClipTooltipOpen(true)}
               onBlur={() => setIsClipTooltipOpen(false)}
-              className={`cursor-help rounded-[var(--radius-chip)] border px-1.5 py-0.5 text-[10px] font-semibold tracking-wide outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${
+              className={`cursor-help rounded-[var(--radius-chip)] px-1.5 py-0.5 text-[10px] font-semibold tracking-wide outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${
                 clipping && isActive
-                  ? "border-studio-crimson-border bg-studio-crimson-fill text-ink-primary"
-                  : "border-line-subtle bg-surface-input text-ink-muted"
+                  ? "bg-studio-crimson-fill text-ink-on-crimson"
+                  : "bg-surface-input text-ink-muted"
               }`}
             >
               Kırpılma / CLIP
             </span>
             <span
               className={`absolute bottom-full right-0 z-30 pb-1.5 ${
-                isClipTooltipOpen ? "visible" : "invisible"
+                isClipTooltipOpen ? "pointer-events-auto" : "pointer-events-none"
               }`}
             >
               <span
                 id={clipTooltipId}
                 role="tooltip"
-                className={`studio-tooltip-panel block w-48 rounded-[var(--radius-control)] border border-line-default bg-surface-card px-2.5 py-1.5 font-sans text-[11px] font-normal leading-snug text-ink-secondary ${
-                  isClipTooltipOpen ? "opacity-100" : "opacity-0"
+                aria-hidden={!isClipTooltipOpen}
+                className={`studio-tooltip-panel origin-bottom-right block w-48 rounded-[var(--radius-control)] border border-line-default bg-surface-card px-2.5 py-1.5 font-sans text-[11px] font-normal leading-snug text-ink-secondary ${
+                  isClipTooltipOpen
+                    ? "translate-y-0 scale-100 opacity-100"
+                    : "translate-y-1 scale-[0.97] opacity-0"
                 }`}
               >
                 Ses aşırı yüksek — kırpılma oluştu
@@ -414,7 +415,7 @@ export function VuMeter({
         aria-valuemin={-60}
         aria-valuemax={0}
         aria-valuenow={Math.round(isActive ? targetRmsDb : -60)}
-        className="relative overflow-hidden rounded-[var(--radius-control)] border border-line-subtle bg-surface-input p-1.5"
+        className="relative overflow-hidden rounded-[var(--radius-control)] bg-surface-input p-1.5"
       >
         <div
           className="relative grid gap-[3px]"

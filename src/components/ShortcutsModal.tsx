@@ -154,7 +154,7 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="studio-backdrop-enter fixed inset-0 z-50 flex items-center justify-center p-4"
       style={{ backgroundColor: "var(--color-surface-overlay)" }}
       role="dialog"
       aria-modal="true"
@@ -163,7 +163,7 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
     >
       <div
         ref={dialogRef}
-        className="flex max-h-[88dvh] w-full max-w-lg flex-col rounded-[var(--radius-panel)] border border-line-default bg-surface-card p-5"
+        className="studio-modal-enter origin-center flex max-h-[88dvh] w-full max-w-lg flex-col rounded-[var(--radius-panel)] border border-line-default bg-surface-card p-5"
         style={{ boxShadow: "var(--shadow-modal)" }}
         onClick={(event) => event.stopPropagation()}
       >
@@ -231,7 +231,7 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
           <button
             type="button"
             onClick={onClose}
-            className="studio-btn inline-flex items-center gap-2 rounded-[var(--radius-control)] border border-line-default bg-surface-raised px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-strong"
+            className="studio-btn inline-flex items-center gap-2 rounded-[var(--radius-control)] border border-line-subtle bg-surface-raised px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-default"
           >
             Kapat
             <kbd className="studio-kbd">Esc</kbd>

@@ -21,7 +21,9 @@ import type {
   LanguageDirection,
   SpeedLevel,
   TtsEngine,
+  UiMode,
 } from "../types/app";
+import { SlidingThumb } from "./SlidingIndicator";
 import { VuMeter } from "./VuMeter";
 import type { VuMeterLevels } from "./VuMeter";
 
@@ -75,6 +77,7 @@ export interface SpeechControlsProps {
   onOpenVoiceSettings?: () => void;
   isModalOpen?: boolean;
   disabled?: boolean;
+  uiMode?: UiMode;
 }
 
 type PickerKey = "profile" | "engine" | "accent" | "mic";
@@ -184,10 +187,15 @@ export function SpeechControls({
   onOpenVoiceSettings,
   isModalOpen = false,
   disabled = false,
+  uiMode = "detailed",
 }: SpeechControlsProps) {
+  const isSimple = uiMode === "simple";
+  const isDetailed = uiMode === "detailed";
   const [openPicker, setOpenPicker] = useState<PickerKey | null>(null);
   const [activeTooltipKey, setActiveTooltipKey] = useState<string | null>(null);
 
+  const directionTrayRef = useRef<HTMLDivElement | null>(null);
+  const speedTrayRef = useRef<HTMLDivElement | null>(null);
   const directionRefs = useRef<Record<LanguageDirection, HTMLButtonElement | null>>({
     "en-tr": null,
     "tr-en": null,
@@ -239,6 +247,15 @@ export function SpeechControls({
       setActiveTooltipKey(null);
     }
   }, [disabled, isModalOpen]);
+
+  useEffect(() => {
+    if (isSimple && (openPicker === "profile" || openPicker === "engine" || openPicker === "accent")) {
+      setOpenPicker(null);
+    }
+    if (!isDetailed && activeTooltipKey) {
+      setActiveTooltipKey(null);
+    }
+  }, [activeTooltipKey, isDetailed, isSimple, openPicker]);
 
   useEffect(() => {
     if (!openPicker || isModalOpen) {
@@ -455,10 +472,12 @@ export function SpeechControls({
             </span>
           </div>
           <div
-            className="grid grid-cols-2 gap-1 rounded-[var(--radius-control)] border border-line-subtle bg-surface-input p-1"
+            ref={directionTrayRef}
+            className="relative grid grid-cols-2 gap-1 rounded-[var(--radius-control)] bg-surface-input p-1"
             role="radiogroup"
             aria-label="Çeviri yönü"
           >
+            <SlidingThumb containerRef={directionTrayRef} activeKey={language} />
             {LANGUAGE_OPTIONS.map((option, index) => {
               const active = language === option.id;
               return (
@@ -468,16 +487,17 @@ export function SpeechControls({
                     directionRefs.current[option.id] = node;
                   }}
                   type="button"
+                  data-segment-key={option.id}
                   role="radio"
                   aria-checked={active}
                   tabIndex={active ? 0 : -1}
                   disabled={disabled}
                   onClick={() => onLanguageChange(option.id)}
                   onKeyDown={(event) => handleDirectionKeyDown(event, index)}
-                  className={`studio-btn flex items-center justify-center gap-1.5 rounded-[var(--radius-chip)] border px-2.5 py-1.5 font-mono text-xs font-semibold ${
+                  className={`studio-btn relative z-10 flex items-center justify-center gap-1.5 rounded-[var(--radius-chip)] px-2.5 py-1.5 font-mono text-xs font-semibold ${
                     active
-                      ? "border-line-strong bg-surface-raised text-ink-primary"
-                      : "border-transparent bg-transparent text-ink-secondary hover:text-ink-primary"
+                      ? "text-ink-primary"
+                      : "text-ink-secondary hover:text-ink-primary"
                   } disabled:opacity-50`}
                 >
                   {active && (
@@ -497,14 +517,18 @@ export function SpeechControls({
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-ink-secondary">Konuşma Hızı</span>
             <span className="font-mono text-[11px] tabular-nums text-ink-muted">
-              {activeSpeedPreset.label} · {activeSpeedPreset.targetWpm} kelime/dk
+              {isSimple
+                ? activeSpeedPreset.label
+                : `${activeSpeedPreset.label} · ${activeSpeedPreset.targetWpm} kelime/dk`}
             </span>
           </div>
           <div
-            className="grid grid-cols-2 gap-1 rounded-[var(--radius-control)] border border-line-subtle bg-surface-input p-1 xl:grid-cols-4"
+            ref={speedTrayRef}
+            className="relative grid grid-cols-2 gap-1 rounded-[var(--radius-control)] bg-surface-input p-1 xl:grid-cols-4"
             role="radiogroup"
             aria-label="Konuşma hızı"
           >
+            <SlidingThumb containerRef={speedTrayRef} activeKey={speed} />
             {SPEED_PRESETS.map((preset, index) => {
               const active = speed === preset.id;
               return (
@@ -514,6 +538,7 @@ export function SpeechControls({
                     speedRefs.current[preset.id] = node;
                   }}
                   type="button"
+                  data-segment-key={preset.id}
                   role="radio"
                   aria-checked={active}
                   aria-label={`${preset.label}, ${preset.targetWpm} kelime/dk`}
@@ -521,25 +546,27 @@ export function SpeechControls({
                   disabled={disabled}
                   onClick={() => onSpeedChange(preset.id)}
                   onKeyDown={(event) => handleSpeedKeyDown(event, index)}
-                  className={`studio-btn flex min-w-0 flex-col items-center justify-center rounded-[var(--radius-chip)] border px-1.5 py-1.5 text-center ${
+                  className={`studio-btn relative z-10 flex min-w-0 flex-col items-center justify-center rounded-[var(--radius-chip)] px-1.5 py-1.5 text-center ${
                     active
-                      ? "border-line-strong bg-surface-raised text-ink-primary"
-                      : "border-transparent bg-transparent text-ink-secondary hover:text-ink-primary"
+                      ? "text-ink-primary"
+                      : "text-ink-secondary hover:text-ink-primary"
                   } disabled:opacity-50`}
                 >
                   <span className="w-full truncate text-[11px] font-medium leading-tight">
                     {SPEED_SHORT_LABELS[preset.id]}
                   </span>
-                  <span
-                    className={`mt-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums ${
-                      active ? "text-accent-amber" : "text-ink-muted"
-                    }`}
-                  >
-                    {preset.targetWpm}
-                    <span className="ml-0.5 text-[9px] font-normal text-ink-muted xl:hidden">
-                      kelime/dk
+                  {!isSimple && (
+                    <span
+                      className={`mt-0.5 font-mono text-[11px] font-semibold leading-tight tabular-nums ${
+                        active ? "text-accent-amber" : "text-ink-muted"
+                      }`}
+                    >
+                      {preset.targetWpm}
+                      <span className="ml-0.5 text-[9px] font-normal text-ink-muted xl:hidden">
+                        kelime/dk
+                      </span>
                     </span>
-                  </span>
+                  )}
                 </button>
               );
             })}
@@ -547,14 +574,16 @@ export function SpeechControls({
         </div>
       </div>
 
-      <div className="space-y-2.5 px-3.5 py-3.5 xl:px-4">
-        <div
-          ref={(node) => {
-            pickerContainerRefs.current.profile = node;
-          }}
-          onBlur={(event) => handlePickerContainerBlur(event, "profile")}
-          className="relative"
-        >
+      {(!isSimple || isGeminiMissingKey) && (
+        <div className="space-y-2.5 px-3.5 py-3.5 xl:px-4">
+          {!isSimple && (
+            <div
+              ref={(node) => {
+                pickerContainerRefs.current.profile = node;
+              }}
+              onBlur={(event) => handlePickerContainerBlur(event, "profile")}
+              className="relative"
+            >
           <button
             ref={(node) => {
               pickerTriggerRefs.current.profile = node;
@@ -571,7 +600,7 @@ export function SpeechControls({
             className={`studio-btn flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border px-3 py-2 text-left disabled:cursor-not-allowed disabled:opacity-55 ${
               openPicker === "profile"
                 ? "border-line-strong bg-surface-raised"
-                : "border-line-default bg-surface-input hover:border-line-strong hover:bg-surface-raised"
+                : "border-line-subtle bg-surface-input hover:border-line-default hover:bg-surface-raised"
             }`}
           >
             <span className="min-w-0">
@@ -584,15 +613,12 @@ export function SpeechControls({
                 {currentProfileLabel}
               </span>
             </span>
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-chip)] border border-line-subtle bg-surface-card px-2 py-1 text-[11px] font-medium text-ink-secondary">
-              <span>Seç</span>
-              <ChevronDown
-                className={`h-3.5 w-3.5 transition-transform duration-150 ${
-                  openPicker === "profile" ? "rotate-180 text-accent-amber" : "text-ink-muted"
-                }`}
-                aria-hidden="true"
-              />
-            </span>
+            <ChevronDown
+              className={`studio-chevron h-3.5 w-3.5 shrink-0 ${
+                openPicker === "profile" ? "rotate-180 text-accent-amber" : "text-ink-muted"
+              }`}
+              aria-hidden="true"
+            />
           </button>
 
           {openPicker === "profile" && (
@@ -601,7 +627,7 @@ export function SpeechControls({
                 pickerPopoverRefs.current.profile = node;
               }}
               onKeyDown={(event) => handlePopoverListKeyDown(event, "profile")}
-              className="studio-tooltip-panel absolute left-0 right-0 top-full z-40 mt-1.5 rounded-[var(--radius-panel)] border border-line-default bg-surface-card p-2"
+              className="studio-tooltip-panel studio-popover-enter origin-top absolute left-0 right-0 top-full z-40 mt-1.5 rounded-[var(--radius-panel)] border border-line-default bg-surface-card p-2"
             >
               {isEdgeSelected && (
                 <div className="mb-2 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-line-subtle bg-surface-input px-2.5 py-2 text-[11px] text-ink-secondary">
@@ -659,7 +685,7 @@ export function SpeechControls({
                       }}
                       className={`studio-btn flex w-full items-start justify-between gap-2 rounded-[var(--radius-control)] border px-2.5 py-2 text-left disabled:cursor-not-allowed ${
                         active
-                          ? "border-line-strong bg-surface-raised text-ink-primary"
+                          ? "border-line-subtle bg-surface-raised text-ink-primary"
                           : "border-transparent bg-transparent text-ink-secondary hover:bg-surface-input hover:text-ink-primary"
                       }`}
                     >
@@ -679,44 +705,48 @@ export function SpeechControls({
                 })}
               </div>
 
-              <div className="mt-2 border-t border-line-subtle pt-2">
-                <label htmlFor="custom-tone-input" className="mb-1 block text-[11px] font-medium text-ink-muted">
-                  Özel Profil
-                </label>
-                <input
-                  id="custom-tone-input"
-                  type="text"
-                  value={customTone}
-                  onChange={(event) => onCustomToneChange(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.nativeEvent.isComposing || event.keyCode === 229) {
-                      return;
+              {isDetailed && (
+                <div className="mt-2 border-t border-line-subtle pt-2">
+                  <label htmlFor="custom-tone-input" className="mb-1 block text-[11px] font-medium text-ink-muted">
+                    Özel Profil
+                  </label>
+                  <input
+                    id="custom-tone-input"
+                    type="text"
+                    value={customTone}
+                    onChange={(event) => onCustomToneChange(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                        return;
+                      }
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        closePickerAndReturnFocus("profile");
+                      }
+                    }}
+                    disabled={disabled || isEdgeSelected}
+                    placeholder={
+                      isEdgeSelected
+                        ? "Gemini motorlarında etkinleşir"
+                        : "Örn. sakin büyükelçi, tempolu moderatör"
                     }
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      closePickerAndReturnFocus("profile");
-                    }
-                  }}
-                  disabled={disabled || isEdgeSelected}
-                  placeholder={
-                    isEdgeSelected
-                      ? "Gemini motorlarında etkinleşir"
-                      : "Örn. sakin büyükelçi, tempolu moderatör"
-                  }
-                  className="studio-input w-full px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted disabled:cursor-not-allowed disabled:opacity-55"
-                />
-              </div>
+                    className="studio-input w-full px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted disabled:cursor-not-allowed disabled:opacity-55"
+                  />
+                </div>
+              )}
             </div>
           )}
-        </div>
+            </div>
+          )}
 
-        <div
-          ref={(node) => {
-            pickerContainerRefs.current.engine = node;
-          }}
-          onBlur={(event) => handlePickerContainerBlur(event, "engine")}
-          className="relative"
-        >
+          {!isSimple && (
+            <div
+              ref={(node) => {
+                pickerContainerRefs.current.engine = node;
+              }}
+              onBlur={(event) => handlePickerContainerBlur(event, "engine")}
+              className="relative"
+            >
           <button
             ref={(node) => {
               pickerTriggerRefs.current.engine = node;
@@ -733,7 +763,7 @@ export function SpeechControls({
             className={`studio-btn flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border px-3 py-2 text-left disabled:cursor-not-allowed disabled:opacity-55 ${
               openPicker === "engine"
                 ? "border-line-strong bg-surface-raised"
-                : "border-line-default bg-surface-input hover:border-line-strong hover:bg-surface-raised"
+                : "border-line-subtle bg-surface-input hover:border-line-default hover:bg-surface-raised"
             }`}
           >
             <span className="min-w-0">
@@ -742,15 +772,12 @@ export function SpeechControls({
                 {activeEngineOption.title}
               </span>
             </span>
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-chip)] border border-line-subtle bg-surface-card px-2 py-1 text-[11px] font-medium text-ink-secondary">
-              <span>Seç</span>
-              <ChevronDown
-                className={`h-3.5 w-3.5 transition-transform duration-150 ${
-                  openPicker === "engine" ? "rotate-180 text-accent-amber" : "text-ink-muted"
-                }`}
-                aria-hidden="true"
-              />
-            </span>
+            <ChevronDown
+              className={`studio-chevron h-3.5 w-3.5 shrink-0 ${
+                openPicker === "engine" ? "rotate-180 text-accent-amber" : "text-ink-muted"
+              }`}
+              aria-hidden="true"
+            />
           </button>
 
           {openPicker === "engine" && (
@@ -759,7 +786,7 @@ export function SpeechControls({
                 pickerPopoverRefs.current.engine = node;
               }}
               onKeyDown={(event) => handlePopoverListKeyDown(event, "engine")}
-              className="studio-tooltip-panel absolute left-0 right-0 top-full z-40 mt-1.5 rounded-[var(--radius-panel)] border border-line-default bg-surface-card p-2"
+              className="studio-tooltip-panel studio-popover-enter origin-top absolute left-0 right-0 top-full z-40 mt-1.5 rounded-[var(--radius-panel)] border border-line-default bg-surface-card p-2"
             >
               <div
                 id="engine-picker-popover"
@@ -783,7 +810,7 @@ export function SpeechControls({
                       }}
                       className={`studio-btn flex w-full items-start justify-between gap-2 rounded-[var(--radius-control)] border px-2.5 py-2 text-left disabled:opacity-50 ${
                         active
-                          ? "border-line-strong bg-surface-raised text-ink-primary"
+                          ? "border-line-subtle bg-surface-raised text-ink-primary"
                           : "border-transparent bg-transparent text-ink-secondary hover:bg-surface-input hover:text-ink-primary"
                       }`}
                     >
@@ -803,7 +830,7 @@ export function SpeechControls({
                 })}
               </div>
 
-              {showUsageStrip && dailyUsage && (
+              {isDetailed && showUsageStrip && dailyUsage && (
                 <div className="mt-2 space-y-1 border-t border-line-subtle px-1 pt-2 text-[11px]">
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <span className="inline-flex items-center gap-1.5 font-mono tabular-nums text-ink-secondary">
@@ -829,7 +856,7 @@ export function SpeechControls({
                 </div>
               )}
 
-              {onOpenVoiceSettings && (
+              {isDetailed && onOpenVoiceSettings && (
                 <div className="mt-2 border-t border-line-subtle pt-2">
                   <button
                     type="button"
@@ -850,9 +877,10 @@ export function SpeechControls({
               )}
             </div>
           )}
-        </div>
+            </div>
+          )}
 
-        {showAccentPicker && edgeVoiceOptions && onEdgeVoiceChange && (
+          {!isSimple && showAccentPicker && edgeVoiceOptions && onEdgeVoiceChange && (
           <div
             ref={(node) => {
               pickerContainerRefs.current.accent = node;
@@ -876,7 +904,7 @@ export function SpeechControls({
               className={`studio-btn flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border px-3 py-2 text-left disabled:cursor-not-allowed disabled:opacity-55 ${
                 openPicker === "accent"
                   ? "border-line-strong bg-surface-raised"
-                  : "border-line-default bg-surface-input hover:border-line-strong hover:bg-surface-raised"
+                  : "border-line-subtle bg-surface-input hover:border-line-default hover:bg-surface-raised"
               }`}
             >
               <span className="min-w-0">
@@ -888,15 +916,12 @@ export function SpeechControls({
                   {activeAccentOption?.label ?? "Varsayılan Edge sesi"}
                 </span>
               </span>
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-chip)] border border-line-subtle bg-surface-card px-2 py-1 text-[11px] font-medium text-ink-secondary">
-                <span>Seç</span>
-                <ChevronDown
-                  className={`h-3.5 w-3.5 transition-transform duration-150 ${
-                    openPicker === "accent" ? "rotate-180 text-accent-amber" : "text-ink-muted"
-                  }`}
-                  aria-hidden="true"
-                />
-              </span>
+              <ChevronDown
+                className={`studio-chevron h-3.5 w-3.5 shrink-0 ${
+                  openPicker === "accent" ? "rotate-180 text-accent-amber" : "text-ink-muted"
+                }`}
+                aria-hidden="true"
+              />
             </button>
 
             {openPicker === "accent" && (
@@ -905,7 +930,7 @@ export function SpeechControls({
                   pickerPopoverRefs.current.accent = node;
                 }}
                 onKeyDown={(event) => handlePopoverListKeyDown(event, "accent")}
-                className="studio-tooltip-panel studio-scrollbar overscroll-contain absolute left-0 right-0 top-full z-40 mt-1.5 max-h-60 overflow-y-auto rounded-[var(--radius-panel)] border border-line-default bg-surface-card p-2"
+                className="studio-tooltip-panel studio-popover-enter studio-scrollbar origin-top overscroll-contain absolute left-0 right-0 top-full z-40 mt-1.5 max-h-60 overflow-y-auto rounded-[var(--radius-panel)] border border-line-default bg-surface-card p-2"
               >
                 <div
                   id="accent-picker-popover"
@@ -929,7 +954,7 @@ export function SpeechControls({
                         }}
                         className={`studio-btn flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border px-2.5 py-2 text-left disabled:opacity-50 ${
                           active
-                            ? "border-line-strong bg-surface-raised text-ink-primary"
+                            ? "border-line-subtle bg-surface-raised text-ink-primary"
                             : "border-transparent bg-transparent text-ink-secondary hover:bg-surface-input hover:text-ink-primary"
                         }`}
                       >
@@ -969,7 +994,8 @@ export function SpeechControls({
             <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           </button>
         )}
-      </div>
+        </div>
+      )}
 
       <button
         type="button"
@@ -983,14 +1009,14 @@ export function SpeechControls({
           <span className="truncate text-xs font-medium text-ink-primary">
             Pratikte metni gizle
           </span>
-          <kbd className="studio-kbd shrink-0">T</kbd>
+          {!isSimple && <kbd className="studio-kbd shrink-0">T</kbd>}
         </span>
         <span
           aria-hidden="true"
           className={`studio-switch-track relative inline-flex h-5 w-9 shrink-0 items-center rounded-[var(--radius-pill)] border ${
             hideTextDuringPractice
               ? "border-accent-amber bg-accent-amber"
-              : "border-line-default bg-surface-raised"
+              : "border-line-strong bg-surface-raised"
           }`}
         >
           <span
@@ -1038,14 +1064,14 @@ export function SpeechControls({
                 className={`studio-btn flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border px-2.5 py-2 text-left disabled:cursor-not-allowed disabled:opacity-55 ${
                   openPicker === "mic"
                     ? "border-line-strong bg-surface-raised"
-                    : "border-line-default bg-surface-input hover:border-line-strong hover:bg-surface-raised"
+                    : "border-line-subtle bg-surface-input hover:border-line-default hover:bg-surface-raised"
                 }`}
               >
                 <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink-primary">
                   {activeMicLabel}
                 </span>
                 <ChevronDown
-                  className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
+                  className={`studio-chevron h-3.5 w-3.5 shrink-0 ${
                     openPicker === "mic" ? "rotate-180 text-accent-amber" : "text-ink-muted"
                   }`}
                   aria-hidden="true"
@@ -1058,7 +1084,7 @@ export function SpeechControls({
                     pickerPopoverRefs.current.mic = node;
                   }}
                   onKeyDown={(event) => handlePopoverListKeyDown(event, "mic")}
-                  className="studio-tooltip-panel studio-scrollbar overscroll-contain absolute left-0 right-0 top-full z-40 mt-1.5 max-h-56 overflow-y-auto rounded-[var(--radius-panel)] border border-line-default bg-surface-card p-2"
+                  className="studio-tooltip-panel studio-popover-enter studio-scrollbar origin-top overscroll-contain absolute left-0 right-0 top-full z-40 mt-1.5 max-h-56 overflow-y-auto rounded-[var(--radius-panel)] border border-line-default bg-surface-card p-2"
                 >
                   <div
                     id="mic-picker-popover"
@@ -1083,7 +1109,7 @@ export function SpeechControls({
                           }}
                           className={`studio-btn flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border px-2.5 py-2 text-left disabled:opacity-50 ${
                             active
-                              ? "border-line-strong bg-surface-raised text-ink-primary"
+                              ? "border-line-subtle bg-surface-raised text-ink-primary"
                               : "border-transparent bg-transparent text-ink-secondary hover:bg-surface-input hover:text-ink-primary"
                           }`}
                         >
@@ -1116,22 +1142,24 @@ export function SpeechControls({
             </button>
           </div>
 
-          <button
-            type="button"
-            aria-pressed={isLoopbackEnabled}
-            disabled={disabled || !isMicMonitoring}
-            onClick={() => onToggleLoopback(!isLoopbackEnabled)}
-            className={`studio-btn flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
-              isLoopbackEnabled
-                ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber hover:bg-accent-amber-soft-hover"
-                : "border-line-default bg-surface-input text-ink-primary hover:border-line-strong hover:bg-surface-raised"
-            }`}
-          >
-            <Headphones className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{isLoopbackEnabled ? "Dinleme Açık" : "Kendini Dinle"}</span>
-          </button>
+          {!isSimple && (
+            <button
+              type="button"
+              aria-pressed={isLoopbackEnabled}
+              disabled={disabled || !isMicMonitoring}
+              onClick={() => onToggleLoopback(!isLoopbackEnabled)}
+              className={`studio-btn flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] border px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
+                isLoopbackEnabled
+                  ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber hover:bg-accent-amber-soft-hover"
+                  : "border-line-default bg-surface-input text-ink-primary hover:border-line-strong hover:bg-surface-raised"
+              }`}
+            >
+              <Headphones className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{isLoopbackEnabled ? "Dinleme Açık" : "Kendini Dinle"}</span>
+            </button>
+          )}
 
-          {isLoopbackEnabled && (
+          {!isSimple && isLoopbackEnabled && (
             <p
               role="status"
               className="rounded-[var(--radius-control)] border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1.5 text-[11px] leading-snug text-ink-primary"
@@ -1171,21 +1199,22 @@ export function SpeechControls({
           compact
         />
 
-        <div className="space-y-1.5 pt-0.5">
+        {isDetailed && (
+          <div className="space-y-1.5 pt-0.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-ink-secondary">Mikrofon Filtreleri</span>
             <span
-              className={`rounded-[var(--radius-chip)] border px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+              className={`rounded-[var(--radius-chip)] px-1.5 py-0.5 font-mono text-[10px] font-medium ${
                 activeFilterCount > 0
-                  ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber"
-                  : "border-line-subtle bg-surface-input text-ink-muted"
+                  ? "border border-accent-amber-border bg-accent-amber-soft text-accent-amber"
+                  : "bg-surface-input text-ink-muted"
               }`}
             >
               {activeFilterCount === 0 ? "Ham ses" : `${activeFilterCount} aktif`}
             </span>
           </div>
 
-          <div className="divide-y divide-line-subtle rounded-[var(--radius-control)] border border-line-subtle bg-surface-input">
+          <div className="divide-y divide-line-subtle rounded-[var(--radius-control)] bg-surface-input">
             {MIC_FILTERS.map((filter) => {
               const checked = filterValues[filter.key];
               const tooltipId = `mic-filter-tip-${filter.key}`;
@@ -1242,7 +1271,7 @@ export function SpeechControls({
                           className={`studio-switch-track relative inline-flex h-4 w-7 shrink-0 items-center rounded-[var(--radius-pill)] border ${
                             checked
                               ? "border-accent-amber bg-accent-amber"
-                              : "border-line-default bg-surface-raised"
+                              : "border-line-strong bg-surface-raised"
                           }`}
                         >
                           <span
@@ -1274,7 +1303,7 @@ export function SpeechControls({
                       role="tooltip"
                       className="absolute bottom-full right-0 z-40 pb-2"
                     >
-                      <div className="studio-tooltip-panel w-60 max-w-[calc(100vw-2rem)] rounded-[var(--radius-control)] border border-line-default bg-surface-card p-3 text-left">
+                      <div className="studio-tooltip-panel studio-tooltip-up-enter origin-bottom-right w-60 max-w-[calc(100vw-2rem)] rounded-[var(--radius-control)] border border-line-default bg-surface-card p-3 text-left">
                         <p className="text-xs font-semibold text-ink-primary">{filter.title}</p>
                         <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">
                           {filter.description}
@@ -1287,6 +1316,7 @@ export function SpeechControls({
             })}
           </div>
         </div>
+        )}
       </div>
     </section>
   );

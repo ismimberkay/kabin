@@ -149,7 +149,31 @@ pub struct SessionMetadata {
     pub chunks: Option<Vec<TextChunkMeta>>,
 }
 
+pub const VALID_THEMES: &[&str] = &[
+    "booth-dark",
+    "daylight",
+    "parlamento",
+    "warm-booth",
+    "high-contrast",
+];
+pub const DEFAULT_THEME: &str = "booth-dark";
+
+pub const VALID_UI_MODES: &[&str] = &["simple", "balanced", "detailed"];
+pub const DEFAULT_UI_MODE: &str = "detailed";
+
 fn default_hide_text() -> bool {
+    true
+}
+
+fn default_theme() -> String {
+    DEFAULT_THEME.to_string()
+}
+
+fn default_ui_mode() -> String {
+    DEFAULT_UI_MODE.to_string()
+}
+
+fn default_animations_enabled() -> bool {
     true
 }
 
@@ -173,6 +197,12 @@ pub struct AppSettings {
     pub onboarding_completed: bool,
     #[serde(default = "default_hide_text")]
     pub hide_text_during_practice: bool,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_ui_mode")]
+    pub ui_mode: String,
+    #[serde(default = "default_animations_enabled")]
+    pub animations_enabled: bool,
     #[serde(default)]
     pub api_key_in_keyring: bool,
     #[serde(default)]
@@ -200,6 +230,9 @@ impl std::fmt::Debug for AppSettings {
             .field("output_dir", &self.output_dir)
             .field("onboarding_completed", &self.onboarding_completed)
             .field("hide_text_during_practice", &self.hide_text_during_practice)
+            .field("theme", &self.theme)
+            .field("ui_mode", &self.ui_mode)
+            .field("animations_enabled", &self.animations_enabled)
             .field("api_key_in_keyring", &self.api_key_in_keyring)
             .field("has_api_key", &self.has_api_key)
             .field("api_key_hint", &self.api_key_hint)
@@ -225,6 +258,9 @@ impl Default for AppSettings {
             output_dir: None,
             onboarding_completed: false,
             hide_text_during_practice: true,
+            theme: default_theme(),
+            ui_mode: default_ui_mode(),
+            animations_enabled: true,
             api_key_in_keyring: false,
             has_api_key: false,
             api_key_hint: None,
@@ -399,5 +435,37 @@ mod tests {
             partial.hide_text_during_practice,
             defaults.hide_text_during_practice
         );
+        assert_eq!(partial.theme, "booth-dark");
+        assert_eq!(partial.ui_mode, "detailed");
+        assert!(partial.animations_enabled);
+    }
+
+    #[test]
+    fn legacy_json_without_theme_and_ui_mode_falls_back_to_defaults() {
+        let legacy_json = r#"{
+            "defaultGeminiModel": "gemini-3.8-flash-lite-tts",
+            "preferredMicId": "mic-1",
+            "onboardingCompleted": true
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.theme, "booth-dark");
+        assert_eq!(parsed.ui_mode, "detailed");
+        assert!(parsed.animations_enabled);
+
+        let explicit_json = r#"{"theme":"parlamento","uiMode":"simple","animationsEnabled":false}"#;
+        let explicit: AppSettings = serde_json::from_str(explicit_json).unwrap();
+        assert_eq!(explicit.theme, "parlamento");
+        assert_eq!(explicit.ui_mode, "simple");
+        assert!(!explicit.animations_enabled);
+
+        let serialized = serde_json::to_string(&explicit).unwrap();
+        assert!(serialized.contains(r#""theme":"parlamento""#));
+        assert!(serialized.contains(r#""uiMode":"simple""#));
+        assert!(serialized.contains(r#""animationsEnabled":false"#));
+
+        let debug_output = format!("{explicit:?}");
+        assert!(debug_output.contains("theme: \"parlamento\""));
+        assert!(debug_output.contains("ui_mode: \"simple\""));
+        assert!(debug_output.contains("animations_enabled: false"));
     }
 }

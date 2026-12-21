@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
-  ChevronDown,
   ChevronRight,
   Clock,
   Disc3,
@@ -18,7 +17,8 @@ import {
   X,
 } from "lucide-react";
 import { SPEED_PRESETS } from "../types/app";
-import type { CacheStats, SessionMetadata } from "../types/app";
+import type { CacheStats, SessionMetadata, UiMode } from "../types/app";
+import { SlidingThumb } from "./SlidingIndicator";
 
 export type AppViewMode = "studio" | "archive";
 type ArchiveLanguageFilter = "all" | "en-tr" | "tr-en";
@@ -37,6 +37,7 @@ export interface SessionArchiveProps {
   onOpenShortcuts: () => void;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
+  uiMode?: UiMode;
 }
 
 interface SpeechSessionGroup {
@@ -141,7 +142,10 @@ export function SessionArchive({
   onOpenShortcuts,
   collapsed = false,
   onToggleCollapse,
+  uiMode = "detailed",
 }: SessionArchiveProps) {
+  const isSimple = uiMode === "simple";
+  const isDetailed = uiMode === "detailed";
   const [searchQuery, setSearchQuery] = useState("");
   const [langFilter, setLangFilter] = useState<ArchiveLanguageFilter>("all");
   const [confirmTrashId, setConfirmTrashId] = useState<string | null>(null);
@@ -152,6 +156,9 @@ export function SessionArchive({
   const trashTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const sessionButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const archiveNavButtonRef = useRef<HTMLButtonElement | null>(null);
+  const expandedNavRef = useRef<HTMLElement | null>(null);
+  const collapsedNavRef = useRef<HTMLElement | null>(null);
+  const langFilterRef = useRef<HTMLDivElement | null>(null);
   const restoreTrashTriggerIdRef = useRef<string | null>(null);
   const pendingPostTrashFocusRef = useRef<string | null>(null);
 
@@ -226,12 +233,15 @@ export function SessionArchive({
     };
   }, [sessions]);
 
+  const effectiveSearchQuery = isSimple ? "" : searchQuery;
+  const effectiveLangFilter: ArchiveLanguageFilter = isDetailed ? langFilter : "all";
+
   const filteredSessions = useMemo(() => {
-    const rawQuery = searchQuery.trim();
+    const rawQuery = effectiveSearchQuery.trim();
     const queryTr = rawQuery.toLocaleLowerCase("tr");
     const queryFolded = rawQuery ? foldArchiveSearchText(rawQuery) : "";
     return sessions.filter((session) => {
-      if (langFilter !== "all" && session.language !== langFilter) {
+      if (effectiveLangFilter !== "all" && session.language !== effectiveLangFilter) {
         return false;
       }
       if (!rawQuery) {
@@ -243,7 +253,15 @@ export function SessionArchive({
         matchesArchiveSearch(session.sourceText, queryTr, queryFolded)
       );
     });
-  }, [langFilter, searchQuery, sessions]);
+  }, [effectiveLangFilter, effectiveSearchQuery, sessions]);
+
+  const simpleSessions = useMemo(
+    () =>
+      [...sessions].sort(
+        (a, b) => parseCreatedAtMs(b.createdAt) - parseCreatedAtMs(a.createdAt),
+      ),
+    [sessions],
+  );
 
   const groupedSessions = useMemo<SpeechSessionGroup[]>(() => {
     const groupMap = new Map<string, SpeechSessionGroup>();
@@ -283,7 +301,7 @@ export function SessionArchive({
     return groups;
   }, [filteredSessions]);
 
-  const hasActiveFilter = searchQuery.trim().length > 0 || langFilter !== "all";
+  const hasActiveFilter = effectiveSearchQuery.trim().length > 0 || effectiveLangFilter !== "all";
 
   const toggleGroup = (key: string, currentExpanded: boolean) => {
     setExpandedGroups((prev) => ({
@@ -301,7 +319,9 @@ export function SessionArchive({
     if (navLocked || trashingId !== null) {
       return;
     }
-    const visibleIds = groupedSessions.flatMap((group) => group.sessions.map((item) => item.id));
+    const visibleIds = isSimple
+      ? simpleSessions.map((item) => item.id)
+      : groupedSessions.flatMap((group) => group.sessions.map((item) => item.id));
     const idx = visibleIds.indexOf(sessionId);
     const nextFocusId =
       idx >= 0 ? visibleIds[idx + 1] ?? visibleIds[idx - 1] ?? null : null;
@@ -368,11 +388,13 @@ export function SessionArchive({
             cancelTrashConfirm(session.id);
           }
         }}
-        className={`studio-btn group relative rounded-[10px] border ${
+        className={`group relative rounded-[10px] border transition-[background-color,border-color] duration-[var(--dur-fast)] ease-[var(--ease-out)] ${
           isSelected
-            ? "border-line-strong border-l-2 border-l-accent-amber bg-surface-raised"
+            ? compactInGroup
+              ? "border-transparent border-l-2 border-l-accent-amber bg-surface-raised"
+              : "border-line-subtle border-l-2 border-l-accent-amber bg-surface-raised"
             : compactInGroup
-              ? "border-line-subtle bg-surface-input/70 hover:border-line-default hover:bg-surface-raised"
+              ? "border-transparent hover:bg-surface-raised"
               : "border-line-subtle bg-surface-card hover:border-line-default hover:bg-surface-raised"
         }`}
       >
@@ -395,13 +417,15 @@ export function SessionArchive({
                 <span className="rounded bg-accent-amber-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-accent-amber">
                   #{session.attemptNumber}
                 </span>
-                <span
-                  className={`truncate ${
-                    isSelected ? "text-ink-primary" : "text-ink-secondary"
-                  }`}
-                >
-                  {metaSpeedLabel}
-                </span>
+                {isDetailed && (
+                  <span
+                    className={`truncate ${
+                      isSelected ? "text-ink-primary" : "text-ink-secondary"
+                    }`}
+                  >
+                    {metaSpeedLabel}
+                  </span>
+                )}
               </div>
               <span
                 className={`shrink-0 font-mono text-[11px] tabular-nums ${
@@ -413,7 +437,7 @@ export function SessionArchive({
             </div>
           ) : (
             <>
-              <div className="flex items-start justify-between gap-2">
+              <div className={`flex justify-between gap-2 ${isSimple ? "items-center" : "items-start"}`}>
                 <span className="line-clamp-1 text-xs font-medium text-ink-primary">
                   {session.sourceTitle}
                 </span>
@@ -425,19 +449,25 @@ export function SessionArchive({
                   {formatDuration(session.durationSec)}
                 </span>
               </div>
-              <div
-                className={`mt-1 flex items-center gap-1.5 text-[11px] ${
-                  isSelected ? "text-ink-secondary" : "text-ink-muted"
-                }`}
-              >
-                <span className="font-mono font-medium tabular-nums text-accent-amber">
-                  #{session.attemptNumber}
-                </span>
-                <span>·</span>
-                <span className="font-mono">{formatLanguageShort(session.language)}</span>
-                <span>·</span>
-                <span className="truncate">{metaSpeedLabel}</span>
-              </div>
+              {!isSimple && (
+                <div
+                  className={`mt-1 flex items-center gap-1.5 text-[11px] ${
+                    isSelected ? "text-ink-secondary" : "text-ink-muted"
+                  }`}
+                >
+                  <span className="font-mono font-medium tabular-nums text-accent-amber">
+                    #{session.attemptNumber}
+                  </span>
+                  <span>·</span>
+                  <span className="font-mono">{formatLanguageShort(session.language)}</span>
+                  {isDetailed && (
+                    <>
+                      <span>·</span>
+                      <span className="truncate">{metaSpeedLabel}</span>
+                    </>
+                  )}
+                </div>
+              )}
             </>
           )}
         </button>
@@ -474,7 +504,7 @@ export function SessionArchive({
                 type="button"
                 disabled={isTrashing}
                 onClick={() => void handleConfirmTrash(session.id)}
-                className="studio-btn inline-flex items-center gap-1 rounded-md border border-studio-crimson-border bg-studio-crimson-fill px-2 py-0.5 text-[11px] font-semibold text-ink-primary hover:bg-studio-crimson-fill-hover disabled:opacity-60"
+                className="studio-btn inline-flex items-center gap-1 rounded-md border border-studio-crimson-border bg-studio-crimson-fill px-2 py-0.5 text-[11px] font-semibold text-ink-on-crimson hover:bg-studio-crimson-fill-hover disabled:opacity-60"
               >
                 {isTrashing && (
                   <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
@@ -497,464 +527,509 @@ export function SessionArchive({
     );
   };
 
-  if (collapsed) {
-    return (
-      <aside
-        aria-label="Daraltılmış gezinme çubuğu"
-        className="flex h-full w-[56px] shrink-0 flex-col items-center justify-between border-r border-line-subtle bg-surface-sidebar py-3"
-      >
-        <div className="flex flex-col items-center gap-2">
-          <div
-            title={isRecording ? "Kabin — Kayıt Sürüyor" : "Kabin — Hazır"}
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-accent-amber-border bg-accent-amber-soft text-accent-amber"
-          >
-            <Disc3 className="h-4 w-4" aria-hidden="true" />
-          </div>
-
-          {onToggleCollapse && (
-            <button
-              type="button"
-              onClick={onToggleCollapse}
-              aria-label="Kenar çubuğunu genişlet"
-              title="Kenar çubuğunu genişlet"
-              className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg border border-line-subtle bg-surface-card text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary"
-            >
-              <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
-            </button>
-          )}
-
-          <div className="my-1 h-px w-6 bg-line-subtle" />
-
-          <button
-            type="button"
-            disabled={navLocked}
-            aria-current={activeView === "studio" ? "page" : undefined}
-            title={lockedTitle ?? "Stüdyo"}
-            aria-label="Stüdyo"
-            onClick={() => onSelectView("studio")}
-            className={`studio-btn flex h-9 w-9 items-center justify-center rounded-[10px] border disabled:cursor-not-allowed disabled:opacity-45 ${
-              activeView === "studio"
-                ? "border-line-strong bg-surface-raised text-accent-amber"
-                : "border-transparent text-ink-secondary hover:bg-surface-card hover:text-ink-primary"
-            }`}
-          >
-            <Mic className="h-4 w-4" aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            disabled={navLocked}
-            aria-current={activeView === "archive" ? "page" : undefined}
-            title={lockedTitle ?? `Miks & Arşiv (${sessions.length})`}
-            aria-label="Miks ve Arşiv"
-            onClick={() => onSelectView("archive")}
-            className={`studio-btn relative flex h-9 w-9 items-center justify-center rounded-[10px] border disabled:cursor-not-allowed disabled:opacity-45 ${
-              activeView === "archive"
-                ? "border-line-strong bg-surface-raised text-accent-amber"
-                : "border-transparent text-ink-secondary hover:bg-surface-card hover:text-ink-primary"
-            }`}
-          >
-            <Sliders className="h-4 w-4" aria-hidden="true" />
-            {sessions.length > 0 && (
-              <span className="absolute -right-0.5 -top-0.5 rounded-full bg-surface-card px-1 font-mono text-[9px] font-semibold tabular-nums text-ink-secondary ring-1 ring-line-subtle">
-                {sessions.length > 99 ? "99+" : sessions.length}
-              </span>
-            )}
-          </button>
-        </div>
-
-        <div className="flex flex-col items-center gap-1.5">
-          <button
-            type="button"
-            disabled={navLocked}
-            title={lockedTitle ?? "Ayarlar"}
-            aria-label="Ayarlar"
-            onClick={onOpenSettings}
-            className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg border border-line-subtle bg-surface-card text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <Settings className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            disabled={navLocked}
-            title={lockedTitle ?? "Kısayollar"}
-            aria-label="Kısayollar"
-            onClick={onOpenShortcuts}
-            className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg border border-line-subtle bg-surface-card text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      </aside>
-    );
-  }
-
   return (
     <aside
-      aria-label="Ana gezinme ve oturum arşivi"
-      className="flex h-full w-[228px] shrink-0 flex-col border-r border-line-subtle bg-surface-sidebar xl:w-[252px]"
+      aria-label={collapsed ? "Daraltılmış gezinme çubuğu" : "Ana gezinme ve oturum arşivi"}
+      className={`flex h-full shrink-0 flex-col overflow-hidden border-r border-line-subtle bg-surface-sidebar transition-[width] duration-[var(--dur-panel)] ease-[var(--ease-out)] ${
+        collapsed ? "w-[56px]" : "w-[228px] xl:w-[252px]"
+      }`}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-line-subtle px-3.5 py-3.5">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-accent-amber-border bg-accent-amber-soft text-accent-amber">
-            <Disc3 className="h-4 w-4" aria-hidden="true" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span translate="no" className="text-sm font-semibold tracking-tight text-ink-primary">
-                Kabin
-              </span>
-              <span
-                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
-                  isRecording
-                    ? "bg-studio-crimson-soft text-studio-crimson"
-                    : "bg-studio-emerald-soft text-studio-emerald"
+      {collapsed ? (
+        <div
+          key="collapsed"
+          className="studio-sidebar-fade-in flex h-full w-full flex-col items-center justify-between py-3"
+        >
+          <div className="flex flex-col items-center gap-2">
+            <div
+              title={isRecording ? "Kabin — Kayıt Sürüyor" : "Kabin — Hazır"}
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-accent-amber-border bg-accent-amber-soft text-accent-amber"
+            >
+              <Disc3 className="h-4 w-4" aria-hidden="true" />
+            </div>
+
+            {onToggleCollapse && (
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                aria-label="Kenar çubuğunu genişlet"
+                title="Kenar çubuğunu genişlet"
+                className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+              >
+                <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+
+            <div className="my-1 h-px w-6 bg-line-subtle" />
+
+            <nav
+              ref={collapsedNavRef}
+              aria-label="Görünüm seçimi"
+              className="relative flex flex-col items-center gap-2"
+            >
+              <SlidingThumb
+                containerRef={collapsedNavRef}
+                activeKey={activeView}
+                className="rounded-[10px] border border-line-subtle bg-surface-raised shadow-[var(--shadow-thumb)]"
+              />
+
+              <button
+                type="button"
+                data-segment-key="studio"
+                disabled={navLocked}
+                aria-current={activeView === "studio" ? "page" : undefined}
+                title={lockedTitle ?? "Stüdyo"}
+                aria-label="Stüdyo"
+                onClick={() => onSelectView("studio")}
+                className={`studio-btn relative z-10 flex h-9 w-9 items-center justify-center rounded-[10px] border border-transparent disabled:cursor-not-allowed disabled:opacity-45 ${
+                  activeView === "studio"
+                    ? "text-accent-amber"
+                    : "text-ink-secondary hover:bg-surface-card hover:text-ink-primary"
                 }`}
               >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    isRecording ? "bg-studio-crimson" : "bg-studio-emerald"
-                  }`}
-                />
-                {isRecording ? "KAYIT" : "HAZIR"}
-              </span>
-            </div>
-            <p className="truncate text-[11px] text-ink-muted">Simültane Çeviri Stüdyosu</p>
+                <Mic className="h-4 w-4" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                data-segment-key="archive"
+                disabled={navLocked}
+                aria-current={activeView === "archive" ? "page" : undefined}
+                title={lockedTitle ?? `Miks & Arşiv (${sessions.length})`}
+                aria-label="Miks ve Arşiv"
+                onClick={() => onSelectView("archive")}
+                className={`studio-btn relative z-10 flex h-9 w-9 items-center justify-center rounded-[10px] border border-transparent disabled:cursor-not-allowed disabled:opacity-45 ${
+                  activeView === "archive"
+                    ? "text-accent-amber"
+                    : "text-ink-secondary hover:bg-surface-card hover:text-ink-primary"
+                }`}
+              >
+                <Sliders className="h-4 w-4" aria-hidden="true" />
+                {sessions.length > 0 && (
+                  <span className="absolute -right-0.5 -top-0.5 rounded-full bg-surface-card px-1 font-mono text-[9px] font-semibold tabular-nums text-ink-secondary ring-1 ring-line-subtle">
+                    {sessions.length > 99 ? "99+" : sessions.length}
+                  </span>
+                )}
+              </button>
+            </nav>
+          </div>
+
+          <div className="flex flex-col items-center gap-1.5">
+            <button
+              type="button"
+              disabled={navLocked}
+              title={lockedTitle ?? "Ayarlar"}
+              aria-label="Ayarlar"
+              onClick={onOpenSettings}
+              className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            {!isSimple && (
+              <button
+                type="button"
+                disabled={navLocked}
+                title={lockedTitle ?? "Kısayollar"}
+                aria-label="Kısayollar"
+                onClick={onOpenShortcuts}
+                className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
         </div>
-
-        {onToggleCollapse && (
-          <button
-            type="button"
-            onClick={onToggleCollapse}
-            aria-label="Kenar çubuğunu daralt"
-            title="Kenar çubuğunu daralt"
-            className="studio-btn flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
-          >
-            <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        )}
-      </div>
-
-      <nav aria-label="Görünüm seçimi" className="space-y-1 p-2.5">
-        <button
-          type="button"
-          disabled={navLocked}
-          aria-current={activeView === "studio" ? "page" : undefined}
-          title={lockedTitle}
-          onClick={() => onSelectView("studio")}
-          className={`studio-btn flex w-full items-center justify-between rounded-[10px] border px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
-            activeView === "studio"
-              ? "border-line-strong bg-surface-raised text-ink-primary"
-              : "border-transparent text-ink-secondary hover:bg-surface-card hover:text-ink-primary"
-          }`}
+      ) : (
+        <div
+          key="expanded"
+          className="studio-sidebar-fade-in flex h-full min-h-0 w-full flex-col"
         >
-          <span className="flex items-center gap-2">
-            <Mic
-              className={`h-3.5 w-3.5 ${activeView === "studio" ? "text-accent-amber" : "text-ink-muted"}`}
-              aria-hidden="true"
-            />
-            Stüdyo
-          </span>
-          {activeView === "studio" && (
-            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
-          )}
-        </button>
-
-        <button
-          ref={archiveNavButtonRef}
-          type="button"
-          disabled={navLocked}
-          aria-current={activeView === "archive" ? "page" : undefined}
-          title={lockedTitle}
-          onClick={() => onSelectView("archive")}
-          className={`studio-btn flex w-full items-center justify-between rounded-[10px] border px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
-            activeView === "archive"
-              ? "border-line-strong bg-surface-raised text-ink-primary"
-              : "border-transparent text-ink-secondary hover:bg-surface-card hover:text-ink-primary"
-          }`}
-        >
-          <span className="flex items-center gap-2">
-            <Sliders
-              className={`h-3.5 w-3.5 ${activeView === "archive" ? "text-accent-amber" : "text-ink-muted"}`}
-              aria-hidden="true"
-            />
-            Miks &amp; Arşiv
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            {activeView === "archive" && (
-              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
-            )}
-            <span className="rounded bg-surface-card px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-secondary">
-              {sessions.length}
-            </span>
-          </span>
-        </button>
-      </nav>
-
-      <div className="flex min-h-0 flex-1 flex-col border-t border-line-subtle">
-        <div className="flex items-center justify-between px-4 pb-2 pt-3">
-          <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-            <Archive className="h-3.5 w-3.5" aria-hidden="true" />
-            Son Oturumlar
-          </span>
-        </div>
-
-        {sessions.length > 0 && (
-          <div className="space-y-2 px-2.5 pb-2.5">
-            <div className="space-y-1.5 rounded-lg border border-line-subtle bg-surface-input px-2.5 py-2 text-[11px]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1 text-ink-muted">
-                  <Clock className="h-3 w-3 text-accent-amber" aria-hidden="true" />
-                  Son 7 Gün
-                </span>
-                <span className="font-mono font-semibold tabular-nums text-ink-primary">
-                  {formatWeeklyMinutes(weeklySummary.weeklyDurationSec)} kabin
-                </span>
+          <div className="flex items-center justify-between gap-2 border-b border-line-subtle px-3.5 py-3.5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-accent-amber-border bg-accent-amber-soft text-accent-amber">
+                <Disc3 className="h-4 w-4" aria-hidden="true" />
               </div>
-              {weeklySummary.totalCount > 0 && (
-                <div className="space-y-1">
-                  <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-surface-raised">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span translate="no" className="text-sm font-semibold tracking-tight text-ink-primary">
+                    Kabin
+                  </span>
+                  {!isSimple && (
                     <span
-                      style={{
-                        width: `${weeklySummary.enTrPercent}%`,
-                        backgroundColor: "var(--color-accent-amber)",
-                      }}
-                    />
-                    <span
-                      style={{
-                        width: `${100 - weeklySummary.enTrPercent}%`,
-                        backgroundColor: "var(--color-studio-emerald)",
-                      }}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between font-mono text-[10px] tabular-nums text-ink-muted">
-                    <span>EN → TR: {weeklySummary.enTrCount}</span>
-                    {!weeklySummary.useWeeklyCounts && (
-                      <span className="font-sans text-[9px] text-ink-muted">Tüm zamanlar</span>
-                    )}
-                    <span>TR → EN: {weeklySummary.trEnCount}</span>
-                  </div>
+                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                        isRecording
+                          ? "bg-studio-crimson-soft text-studio-crimson"
+                          : "bg-studio-emerald-soft text-studio-emerald"
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          isRecording ? "bg-studio-crimson" : "bg-studio-emerald"
+                        }`}
+                      />
+                      {isRecording ? "KAYIT" : "HAZIR"}
+                    </span>
+                  )}
                 </div>
-              )}
+                {!isSimple && (
+                  <p className="truncate text-[11px] text-ink-muted">Simültane Çeviri Stüdyosu</p>
+                )}
+              </div>
             </div>
 
-            <div className="relative flex items-center">
-              <Search
-                className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-ink-muted"
-                aria-hidden="true"
-              />
-              <label htmlFor="archive-search-input" className="sr-only">
-                Oturum ara
-              </label>
-              <input
-                id="archive-search-input"
-                type="text"
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="Oturum ara…"
-                className="studio-input w-full py-1.5 pl-8 pr-7 text-xs text-ink-primary placeholder:text-ink-muted"
-              />
-              {searchQuery.length > 0 && (
+            {onToggleCollapse && (
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                aria-label="Kenar çubuğunu daralt"
+                title="Kenar çubuğunu daralt"
+                className="studio-btn flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
+              >
+                <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <nav ref={expandedNavRef} aria-label="Görünüm seçimi" className="relative space-y-1 p-2.5">
+            <SlidingThumb
+              containerRef={expandedNavRef}
+              activeKey={activeView}
+              className="rounded-[10px] border border-line-subtle bg-surface-raised shadow-[var(--shadow-thumb)]"
+            />
+
+            <button
+              type="button"
+              data-segment-key="studio"
+              disabled={navLocked}
+              aria-current={activeView === "studio" ? "page" : undefined}
+              title={lockedTitle}
+              onClick={() => onSelectView("studio")}
+              className={`studio-btn relative z-10 flex w-full items-center justify-between rounded-[10px] border border-transparent px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
+                activeView === "studio"
+                  ? "text-ink-primary"
+                  : "text-ink-secondary hover:bg-surface-card hover:text-ink-primary"
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <Mic
+                  className={`h-3.5 w-3.5 ${activeView === "studio" ? "text-accent-amber" : "text-ink-muted"}`}
+                  aria-hidden="true"
+                />
+                Stüdyo
+              </span>
+              {activeView === "studio" && (
+                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
+              )}
+            </button>
+
+            <button
+              ref={archiveNavButtonRef}
+              type="button"
+              data-segment-key="archive"
+              disabled={navLocked}
+              aria-current={activeView === "archive" ? "page" : undefined}
+              title={lockedTitle}
+              onClick={() => onSelectView("archive")}
+              className={`studio-btn relative z-10 flex w-full items-center justify-between rounded-[10px] border border-transparent px-3 py-2 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
+                activeView === "archive"
+                  ? "text-ink-primary"
+                  : "text-ink-secondary hover:bg-surface-card hover:text-ink-primary"
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <Sliders
+                  className={`h-3.5 w-3.5 ${activeView === "archive" ? "text-accent-amber" : "text-ink-muted"}`}
+                  aria-hidden="true"
+                />
+                Miks &amp; Arşiv
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                {activeView === "archive" && (
+                  <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
+                )}
+                <span className="rounded bg-surface-card px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-secondary">
+                  {sessions.length}
+                </span>
+              </span>
+            </button>
+          </nav>
+
+          <div className="flex min-h-0 flex-1 flex-col border-t border-line-subtle">
+            <div className="flex items-center justify-between px-4 pb-2 pt-3">
+              <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+                Son Oturumlar
+              </span>
+            </div>
+
+            {sessions.length > 0 && !isSimple && (
+              <div className="space-y-2 px-2.5 pb-2.5">
+                {isDetailed && (
+                  <div className="space-y-1.5 rounded-lg bg-surface-input px-2.5 py-2 text-[11px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1 text-ink-muted">
+                        <Clock className="h-3 w-3 text-accent-amber" aria-hidden="true" />
+                        Son 7 Gün
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums text-ink-primary">
+                        {formatWeeklyMinutes(weeklySummary.weeklyDurationSec)} kabin
+                      </span>
+                    </div>
+                    {weeklySummary.totalCount > 0 && (
+                      <div className="space-y-1">
+                        <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-surface-raised">
+                          <span
+                            style={{
+                              width: `${weeklySummary.enTrPercent}%`,
+                              backgroundColor: "var(--color-accent-amber)",
+                            }}
+                          />
+                          <span
+                            style={{
+                              width: `${100 - weeklySummary.enTrPercent}%`,
+                              backgroundColor: "var(--color-studio-emerald)",
+                            }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between font-mono text-[10px] tabular-nums text-ink-muted">
+                          <span>EN → TR: {weeklySummary.enTrCount}</span>
+                          {!weeklySummary.useWeeklyCounts && (
+                            <span className="font-sans text-[9px] text-ink-muted">Tüm zamanlar</span>
+                          )}
+                          <span>TR → EN: {weeklySummary.trEnCount}</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="relative flex items-center">
+                  <Search
+                    className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-ink-muted"
+                    aria-hidden="true"
+                  />
+                  <label htmlFor="archive-search-input" className="sr-only">
+                    Oturum ara
+                  </label>
+                  <input
+                    id="archive-search-input"
+                    type="text"
+                    value={searchQuery}
+                    onChange={(event) => setSearchQuery(event.target.value)}
+                    placeholder="Oturum ara…"
+                    className="studio-input w-full py-1.5 pl-8 pr-7 text-xs text-ink-primary placeholder:text-ink-muted"
+                  />
+                  {searchQuery.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery("")}
+                      aria-label="Aramayı temizle"
+                      className="studio-btn absolute right-1 flex h-6 w-6 items-center justify-center rounded-md text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+
+                {isDetailed && (
+                  <div
+                    ref={langFilterRef}
+                    role="group"
+                    aria-label="Dil yönü filtresi"
+                    className="relative grid grid-cols-3 gap-1 rounded-lg bg-surface-input p-0.5"
+                  >
+                    <SlidingThumb containerRef={langFilterRef} activeKey={langFilter} />
+                    {(
+                      [
+                        { id: "all", label: "Tümü" },
+                        { id: "en-tr", label: "EN → TR" },
+                        { id: "tr-en", label: "TR → EN" },
+                      ] as const
+                    ).map((option) => {
+                      const active = langFilter === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          data-segment-key={option.id}
+                          aria-pressed={active}
+                          onClick={() => setLangFilter(option.id)}
+                          className={`studio-btn relative z-10 rounded-md px-1.5 py-1 text-[10px] font-medium ${
+                            active
+                              ? "text-ink-primary"
+                              : "text-ink-muted hover:text-ink-primary"
+                          }`}
+                        >
+                          {option.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {trashError && (
+              <div
+                role="alert"
+                className="mx-2.5 mb-2 flex items-start justify-between gap-2 rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-2.5 py-2 text-[11px] text-ink-primary"
+              >
+                <span className="leading-snug">{trashError}</span>
                 <button
                   type="button"
-                  onClick={() => setSearchQuery("")}
-                  aria-label="Aramayı temizle"
-                  className="studio-btn absolute right-1 flex h-6 w-6 items-center justify-center rounded-md text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
+                  onClick={() => setTrashError(null)}
+                  aria-label="Hata mesajını kapat"
+                  className="studio-btn flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
                 >
                   <X className="h-3 w-3" aria-hidden="true" />
                 </button>
+              </div>
+            )}
+
+            <div className="studio-scrollbar flex-1 space-y-1.5 overflow-y-auto px-2.5 pb-3">
+              {sessions.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-line-subtle px-3 py-4 text-center">
+                  <p className="text-xs leading-relaxed text-ink-muted">
+                    Henüz kayıtlı deneme yok. İlk pratiğini tamamlayınca oturumların burada listelenir.
+                  </p>
+                </div>
+              ) : isSimple ? (
+                simpleSessions.map((session) => renderSessionCard(session, false))
+              ) : groupedSessions.length === 0 ? (
+                <div className="space-y-2 rounded-lg border border-dashed border-line-subtle px-3 py-4 text-center">
+                  <p className="text-xs leading-relaxed text-ink-muted">
+                    Aramana uyan kayıt bulunamadı
+                  </p>
+                  {hasActiveFilter && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery("");
+                        setLangFilter("all");
+                      }}
+                      className="studio-btn rounded-lg border border-line-default bg-surface-raised px-2.5 py-1 text-[11px] font-medium text-ink-primary hover:border-line-strong"
+                    >
+                      Filtreyi Temizle
+                    </button>
+                  )}
+                </div>
+              ) : (
+                groupedSessions.map((group) => {
+                  if (group.sessions.length === 1) {
+                    return renderSessionCard(group.sessions[0], false);
+                  }
+
+                  const containsSelected =
+                    activeView === "archive" &&
+                    selectedSessionId !== null &&
+                    group.sessions.some((item) => item.id === selectedSessionId);
+                  const isSearchForcingOpen = effectiveSearchQuery.trim().length > 0;
+                  const isExpanded = isSearchForcingOpen
+                    ? true
+                    : expandedGroups[group.key] !== undefined
+                      ? expandedGroups[group.key]
+                      : containsSelected;
+
+                  return (
+                    <div
+                      key={group.key}
+                      className={`rounded-[10px] border ${
+                        containsSelected
+                          ? "border-line-subtle border-l-2 border-l-accent-amber bg-surface-raised"
+                          : "border-line-subtle bg-surface-card"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        disabled={isSearchForcingOpen}
+                        onClick={() => {
+                          if (!isSearchForcingOpen) {
+                            toggleGroup(group.key, isExpanded);
+                          }
+                        }}
+                        aria-expanded={isExpanded}
+                        className="studio-btn flex w-full items-start gap-1.5 rounded-[10px] px-2.5 py-2 text-left hover:bg-surface-raised disabled:cursor-default disabled:hover:bg-transparent"
+                      >
+                        <span className="mt-0.5 shrink-0 text-ink-muted">
+                          <ChevronRight
+                            className={`studio-chevron h-3.5 w-3.5 ${isExpanded ? "rotate-90" : ""}`}
+                            aria-hidden="true"
+                          />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <span className="line-clamp-1 block text-xs font-medium text-ink-primary">
+                            {group.title}
+                          </span>
+                          <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-ink-muted">
+                            <span className="rounded bg-accent-amber-soft px-1.5 py-0.5 font-semibold tabular-nums text-accent-amber">
+                              {group.sessions.length} deneme
+                            </span>
+                            <span>·</span>
+                            <span>{formatLanguageShort(group.language)}</span>
+                          </div>
+                        </div>
+                      </button>
+
+                      {isExpanded && (
+                        <div className="space-y-1 rounded-b-[10px] border-t border-line-subtle bg-surface-card/50 p-1.5">
+                          {group.sessions.map((session) => renderSessionCard(session, true))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
               )}
             </div>
-
-            <div
-              role="group"
-              aria-label="Dil yönü filtresi"
-              className="grid grid-cols-3 gap-1 rounded-lg border border-line-subtle bg-surface-input p-0.5"
-            >
-              {(
-                [
-                  { id: "all", label: "Tümü" },
-                  { id: "en-tr", label: "EN → TR" },
-                  { id: "tr-en", label: "TR → EN" },
-                ] as const
-              ).map((option) => {
-                const active = langFilter === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setLangFilter(option.id)}
-                    className={`studio-btn rounded-md border px-1.5 py-1 text-[10px] font-medium ${
-                      active
-                        ? "border-line-strong bg-surface-raised text-ink-primary"
-                        : "border-transparent text-ink-muted hover:text-ink-primary"
-                    }`}
-                  >
-                    {option.label}
-                  </button>
-                );
-              })}
-            </div>
           </div>
-        )}
 
-        {trashError && (
-          <div
-            role="alert"
-            className="mx-2.5 mb-2 flex items-start justify-between gap-2 rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-2.5 py-2 text-[11px] text-ink-primary"
-          >
-            <span className="leading-snug">{trashError}</span>
-            <button
-              type="button"
-              onClick={() => setTrashError(null)}
-              aria-label="Hata mesajını kapat"
-              className="studio-btn flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
-            >
-              <X className="h-3 w-3" aria-hidden="true" />
-            </button>
-          </div>
-        )}
+          <div className="space-y-2 border-t border-line-subtle p-2.5">
+            {isDetailed && cacheStats && (
+              <div className="flex items-center justify-between rounded-lg bg-surface-input px-3 py-1.5 text-[11px] text-ink-muted">
+                <span className="flex items-center gap-1.5">
+                  <HardDrive className="h-3 w-3" aria-hidden="true" />
+                  Ses Önbelleği
+                </span>
+                <span className="font-mono tabular-nums text-ink-secondary">
+                  {formatCacheSize(cacheStats.totalBytes)}
+                </span>
+              </div>
+            )}
 
-        <div className="studio-scrollbar flex-1 space-y-1.5 overflow-y-auto px-2.5 pb-3">
-          {sessions.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-line-subtle px-3 py-4 text-center">
-              <p className="text-xs leading-relaxed text-ink-muted">
-                Henüz kayıtlı deneme yok. İlk pratiğini tamamlayınca oturumların burada listelenir.
-              </p>
-            </div>
-          ) : groupedSessions.length === 0 ? (
-            <div className="space-y-2 rounded-lg border border-dashed border-line-subtle px-3 py-4 text-center">
-              <p className="text-xs leading-relaxed text-ink-muted">
-                Aramana uyan kayıt bulunamadı
-              </p>
-              {hasActiveFilter && (
+            <div className="flex flex-col gap-1">
+              <button
+                type="button"
+                disabled={navLocked}
+                title={lockedTitle}
+                onClick={onOpenSettings}
+                className="studio-btn flex w-full items-center justify-between gap-2 rounded-lg border border-transparent px-3 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <span className="flex items-center gap-2">
+                  <Settings className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+                  Ayarlar
+                </span>
+                {isDetailed && (
+                  <kbd className="studio-kbd shrink-0">{isApple ? "⌘," : "Ctrl+,"}</kbd>
+                )}
+              </button>
+
+              {!isSimple && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setSearchQuery("");
-                    setLangFilter("all");
-                  }}
-                  className="studio-btn rounded-lg border border-line-default bg-surface-raised px-2.5 py-1 text-[11px] font-medium text-ink-primary hover:border-line-strong"
+                  disabled={navLocked}
+                  title={lockedTitle}
+                  onClick={onOpenShortcuts}
+                  className="studio-btn flex w-full items-center justify-between gap-2 rounded-lg border border-transparent px-3 py-2 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
                 >
-                  Filtreyi Temizle
+                  <span className="flex items-center gap-2">
+                    <Keyboard className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+                    Kısayollar
+                  </span>
+                  {isDetailed && <kbd className="studio-kbd shrink-0">?</kbd>}
                 </button>
               )}
             </div>
-          ) : (
-            groupedSessions.map((group) => {
-              if (group.sessions.length === 1) {
-                return renderSessionCard(group.sessions[0], false);
-              }
-
-              const containsSelected =
-                activeView === "archive" &&
-                selectedSessionId !== null &&
-                group.sessions.some((item) => item.id === selectedSessionId);
-              const isSearchForcingOpen = searchQuery.trim().length > 0;
-              const isExpanded = isSearchForcingOpen
-                ? true
-                : expandedGroups[group.key] !== undefined
-                  ? expandedGroups[group.key]
-                  : containsSelected;
-
-              return (
-                <div
-                  key={group.key}
-                  className={`rounded-[10px] border ${
-                    containsSelected
-                      ? "border-line-strong bg-surface-card"
-                      : "border-line-subtle bg-surface-card"
-                  }`}
-                >
-                  <button
-                    type="button"
-                    disabled={isSearchForcingOpen}
-                    onClick={() => {
-                      if (!isSearchForcingOpen) {
-                        toggleGroup(group.key, isExpanded);
-                      }
-                    }}
-                    aria-expanded={isExpanded}
-                    className="studio-btn flex w-full items-start gap-1.5 rounded-[10px] px-2.5 py-2 text-left hover:bg-surface-raised disabled:cursor-default disabled:hover:bg-transparent"
-                  >
-                    <span className="mt-0.5 shrink-0 text-ink-muted">
-                      {isExpanded ? (
-                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                      ) : (
-                        <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <span className="line-clamp-1 block text-xs font-medium text-ink-primary">
-                        {group.title}
-                      </span>
-                      <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-ink-muted">
-                        <span className="rounded bg-accent-amber-soft px-1.5 py-0.5 font-semibold tabular-nums text-accent-amber">
-                          {group.sessions.length} deneme
-                        </span>
-                        <span>·</span>
-                        <span>{formatLanguageShort(group.language)}</span>
-                      </div>
-                    </div>
-                  </button>
-
-                  {isExpanded && (
-                    <div className="space-y-1 border-t border-line-subtle p-1.5">
-                      {group.sessions.map((session) => renderSessionCard(session, true))}
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          )}
-        </div>
-      </div>
-
-      <div className="space-y-2 border-t border-line-subtle p-2.5">
-        {cacheStats && (
-          <div className="flex items-center justify-between rounded-lg border border-line-subtle bg-surface-input px-3 py-1.5 text-[11px] text-ink-muted">
-            <span className="flex items-center gap-1.5">
-              <HardDrive className="h-3 w-3" aria-hidden="true" />
-              Ses Önbelleği
-            </span>
-            <span className="font-mono tabular-nums text-ink-secondary">
-              {formatCacheSize(cacheStats.totalBytes)}
-            </span>
           </div>
-        )}
-
-        <div className="flex flex-col gap-1.5">
-          <button
-            type="button"
-            disabled={navLocked}
-            title={lockedTitle}
-            onClick={onOpenSettings}
-            className="studio-btn flex w-full items-center justify-between gap-2 rounded-lg border border-line-subtle bg-surface-card px-3 py-2 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <span className="flex items-center gap-2">
-              <Settings className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-              Ayarlar
-            </span>
-            <kbd className="studio-kbd shrink-0">{isApple ? "⌘," : "Ctrl+,"}</kbd>
-          </button>
-
-          <button
-            type="button"
-            disabled={navLocked}
-            title={lockedTitle}
-            onClick={onOpenShortcuts}
-            className="studio-btn flex w-full items-center justify-between gap-2 rounded-lg border border-line-subtle bg-surface-card px-3 py-2 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <span className="flex items-center gap-2">
-              <Keyboard className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-              Kısayollar
-            </span>
-            <kbd className="studio-kbd shrink-0">?</kbd>
-          </button>
         </div>
-      </div>
+      )}
     </aside>
   );
 }
