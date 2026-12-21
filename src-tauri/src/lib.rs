@@ -8,6 +8,14 @@ pub mod updater;
 use std::time::Duration;
 use tauri::Manager;
 
+pub fn window_title_for_language(lang: &str) -> &'static str {
+    if lang == "en" {
+        "Kabin — Simultaneous Interpreting Studio"
+    } else {
+        "Kabin — Simültane Çeviri Stüdyosu"
+    }
+}
+
 fn matches_origin_prefix(uri: &str, origin: &str) -> bool {
     let Some(prefix) = uri.get(..origin.len()) else {
         return false;
@@ -96,14 +104,19 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            let mut ui_language = models::DEFAULT_UI_LANGUAGE.to_string();
             if let Ok(config_dir) = app.path().app_data_dir() {
                 let app_settings = storage::settings::load_settings_without_secret(&config_dir);
+                ui_language = app_settings.ui_language.clone();
                 if let Some(ref output_dir) = app_settings.output_dir {
                     if let Ok(validated) = storage::settings::validate_output_dir(output_dir) {
                         let authorized = app.state::<commands::AuthorizedPaths>();
                         authorized.authorize_dir(validated);
                     }
                 }
+            }
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_title(window_title_for_language(&ui_language));
             }
             #[cfg(target_os = "linux")]
             configure_linux_webview_media(app);
@@ -190,5 +203,21 @@ mod tests {
             assert!(!is_trusted_app_origin("http://localhost:1420"));
             assert!(!is_trusted_app_origin("http://127.0.0.1:1420/"));
         }
+    }
+
+    #[test]
+    fn window_title_for_language_maps_en_and_defaults_to_tr() {
+        assert_eq!(
+            window_title_for_language("en"),
+            "Kabin — Simultaneous Interpreting Studio"
+        );
+        assert_eq!(
+            window_title_for_language("tr"),
+            "Kabin — Simültane Çeviri Stüdyosu"
+        );
+        assert_eq!(
+            window_title_for_language("unknown"),
+            "Kabin — Simültane Çeviri Stüdyosu"
+        );
     }
 }

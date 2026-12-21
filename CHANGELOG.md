@@ -2,6 +2,17 @@
 
 All notable changes to Kabin are documented in this file.
 
+## [1.1.0] - 2026-12-21
+
+### Added
+- **Full English & Turkish UI Localization (`Türkçe` / `English`):** Zero-dependency, compile-time-typed i18n engine (`src/i18n/`) with 100% key parity across every view, modal, preset, shortcut, audio engine error, and Rust backend notice.
+- **Instant Language Switchers:** Switch between `Türkçe` and `English` live from **Settings → Appearance**, the **Welcome Onboarding** header (for first-launch selection), or the header **Theme & Language** popover; persisted in `AppSettings.uiLanguage` and `kabin.lang.v1` with zero-flash CSP-safe hydration (`public/theme-init.js`).
+- **Locale-Aware Formatting & OS Integration:** `Intl.DateTimeFormat`, `Intl.NumberFormat` (Turkish `%30` / decimal comma vs. English `30%` / decimal dot), `Intl.PluralRules`, dynamic native Tauri window titles, and localized OS file picker dialog filters (`Documents` / `Audio Files` vs. `Belgeler` / `Ses Dosyaları`).
+- **Cross-Locale Session & Sliding Indicator Safety:** Canonical `tonePresetId` persistence with backward-compatible display resolution for legacy Turkish session records, stable storage-key hashing so booth notes and glossaries survive language switches, and `ResizeObserver` tracking on active segmented pills so `SlidingThumb` resizes smoothly on `TR ↔ EN` changes.
+
+### Changed
+- **Turkish UI Copy & Terminology Polish:** Unified the entire Turkish UI on a consistent `sen` register; eliminated the `Metni Temizle` vs. `Metin temizlendi` ambiguity (`Metni Düzenle` / `Metin silindi`); standardized archive naming to `Miks ve Arşiv`; refined interpreting booth terminology (`Mikrofonu Sustur`, `Sınav Kilidi`, `Metne göz atma`, `Atlama`, `Kırpılma`, `çift kanallı miks`, `not alanı`, sync offset direction labels `-500 ms (öne)` / `+500 ms (geriye)`); fixed the spoken Turkish TTS preview spelling (`simültane`), TDK orthography (`Resmî`, `söz dizimi`, `veri tabanları`), and localized previously leaked English backend warnings/audio errors.
+
 ## [1.0.0] - 2026-12-21
 
 ### Added

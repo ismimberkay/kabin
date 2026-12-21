@@ -21,13 +21,16 @@ import "@fontsource/jetbrains-mono/latin-ext-500.css";
 import "@fontsource/jetbrains-mono/latin-600.css";
 import "@fontsource/jetbrains-mono/latin-ext-600.css";
 import { App } from "./App";
+import { I18nProvider } from "./i18n";
 import "./index.css";
 
 const rootEl = document.getElementById("root");
 if (rootEl) {
   createRoot(rootEl).render(
     <StrictMode>
-      <App />
+      <I18nProvider>
+        <App />
+      </I18nProvider>
     </StrictMode>,
   );
 }

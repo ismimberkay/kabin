@@ -14,6 +14,8 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import type { AppliedMicConstraints } from "../audio/types";
+import { useI18n } from "../i18n";
+import type { TonePresetId } from "../i18n";
 import { SPEED_PRESETS, TONE_PRESETS } from "../types/app";
 import type {
   AudioInputDevice,
@@ -81,67 +83,14 @@ export interface SpeechControlsProps {
 }
 
 type PickerKey = "profile" | "engine" | "accent" | "mic";
+type FilterKey = "echoCancellation" | "autoGainControl" | "noiseSuppression";
 
-const LANGUAGE_OPTIONS: ReadonlyArray<{ id: LanguageDirection; label: string }> = [
-  { id: "en-tr", label: "EN → TR" },
-  { id: "tr-en", label: "TR → EN" },
-];
-
-const SPEED_SHORT_LABELS: Readonly<Record<SpeedLevel, string>> = {
-  beginner: "Başlangıç",
-  intermediate: "Orta",
-  conversational: "Gündelik",
-  fast: "Hızlı",
-};
-
-const ENGINE_OPTIONS: ReadonlyArray<{ id: TtsEngine; title: string; subtitle: string }> = [
-  {
-    id: "gemini-lite",
-    title: "Gemini Flash-Lite",
-    subtitle: "Hızlı ve tonlu seslendirme",
-  },
-  {
-    id: "gemini-flash",
-    title: "Gemini Flash",
-    subtitle: "En yüksek ifade gücü",
-  },
-  {
-    id: "edge",
-    title: "Edge Seslendirme",
-    subtitle: "Hesap ve anahtar gerekmez",
-  },
-];
-
-interface FilterItemConfig {
-  key: "echoCancellation" | "autoGainControl" | "noiseSuppression";
-  label: string;
-  title: string;
-  description: string;
-}
-
-const MIC_FILTERS: readonly FilterItemConfig[] = [
-  {
-    key: "echoCancellation",
-    label: "Yankı Engelleme",
-    title: "Yankı Engelleme",
-    description:
-      "Hoparlörden çıkan sesi analiz edip mikrofona geri sızmasını bastırır. Kulaklık kullanırken kapalı tutman çeviri sesinde kesilme ve boğulma olmasını önler.",
-  },
-  {
-    key: "autoGainControl",
-    label: "Otomatik Kazanç",
-    title: "Otomatik Kazanç",
-    description:
-      "Mikrofon ses düzeyini anlık olarak yükseltip alçaltır. Simültane çeviride nefes aralarında oda gürültüsünü şişirebileceği için kulaklıkla kapalı kalması daha dengeli kayıt verir.",
-  },
-  {
-    key: "noiseSuppression",
-    label: "Gürültü Bastırma",
-    title: "Gürültü Bastırma",
-    description:
-      "Fan ve arka plan uğultusunu dijital filtreyle azaltır. Hızlı konuşmada sessiz harfleri yutabildiği için sessiz ortamda ve kulaklıkla kapalı tutman daha net diksiyon sağlar.",
-  },
-];
+const ENGINE_IDS: readonly TtsEngine[] = ["gemini-lite", "gemini-flash", "edge"] as const;
+const MIC_FILTER_KEYS: readonly FilterKey[] = [
+  "echoCancellation",
+  "autoGainControl",
+  "noiseSuppression",
+] as const;
 
 export function SpeechControls({
   language,
@@ -189,6 +138,7 @@ export function SpeechControls({
   disabled = false,
   uiMode = "detailed",
 }: SpeechControlsProps) {
+  const { messages, t, format } = useI18n();
   const isSimple = uiMode === "simple";
   const isDetailed = uiMode === "detailed";
   const [openPicker, setOpenPicker] = useState<PickerKey | null>(null);
@@ -364,6 +314,11 @@ export function SpeechControls({
     }
   };
 
+  const languageOptions: ReadonlyArray<{ id: LanguageDirection; label: string }> = [
+    { id: "en-tr", label: messages.common.directions.enTr },
+    { id: "tr-en", label: messages.common.directions.trEn },
+  ];
+
   const handleDirectionKeyDown = (
     event: React.KeyboardEvent<HTMLButtonElement>,
     currentIndex: number,
@@ -373,17 +328,17 @@ export function SpeechControls({
     }
     let nextIndex = -1;
     if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-      nextIndex = (currentIndex + 1) % LANGUAGE_OPTIONS.length;
+      nextIndex = (currentIndex + 1) % languageOptions.length;
     } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-      nextIndex = (currentIndex - 1 + LANGUAGE_OPTIONS.length) % LANGUAGE_OPTIONS.length;
+      nextIndex = (currentIndex - 1 + languageOptions.length) % languageOptions.length;
     } else if (event.key === "Home") {
       nextIndex = 0;
     } else if (event.key === "End") {
-      nextIndex = LANGUAGE_OPTIONS.length - 1;
+      nextIndex = languageOptions.length - 1;
     }
     if (nextIndex >= 0) {
       event.preventDefault();
-      const nextOption = LANGUAGE_OPTIONS[nextIndex];
+      const nextOption = languageOptions[nextIndex];
       onLanguageChange(nextOption.id);
       directionRefs.current[nextOption.id]?.focus();
     }
@@ -419,19 +374,64 @@ export function SpeechControls({
   const showUsageStrip = Boolean(dailyUsage) && (hasGeminiApiKey || !isEdgeSelected);
   const activeSpeedPreset = SPEED_PRESETS.find((item) => item.id === speed) ?? SPEED_PRESETS[1];
   const activeTonePreset = TONE_PRESETS.find((item) => item.id === tonePresetId) ?? TONE_PRESETS[0];
-  const engineOptions = ENGINE_OPTIONS.map((option) =>
-    option.id === "gemini-lite" && defaultGeminiModel === "gemini-2.5-flash-preview-tts"
-      ? { ...option, title: "Gemini 2.5 Flash (Eski)" }
-      : option,
-  );
+
+  const getTonePresetCopy = (presetId: string) => {
+    if (Object.prototype.hasOwnProperty.call(messages.tones, presetId)) {
+      return messages.tones[presetId as TonePresetId];
+    }
+    const fallback = TONE_PRESETS.find((item) => item.id === presetId) ?? TONE_PRESETS[0];
+    return { label: fallback.label, description: fallback.description };
+  };
+
+  const getEdgeVoiceLabel = (option: EdgeVoiceOption): string => {
+    if (Object.prototype.hasOwnProperty.call(messages.settings.edgeVoices, option.id)) {
+      return messages.settings.edgeVoices[
+        option.id as keyof typeof messages.settings.edgeVoices
+      ];
+    }
+    return option.label;
+  };
+
+  const getEdgeVoiceAccent = (option: EdgeVoiceOption): string | undefined => {
+    if (!option.accent) {
+      return undefined;
+    }
+    if (option.id.startsWith("en-US-")) {
+      return messages.settings.edgeEnGroups.usMultilingual;
+    }
+    if (option.id.startsWith("en-GB-")) {
+      return messages.settings.edgeEnGroups.uk;
+    }
+    if (option.id.startsWith("en-IN-")) {
+      return messages.settings.edgeEnGroups.india;
+    }
+    if (option.id.startsWith("en-AU-")) {
+      return messages.settings.edgeEnGroups.australia;
+    }
+    if (option.id.startsWith("en-IE-") || option.id.startsWith("en-CA-")) {
+      return messages.settings.edgeEnGroups.irelandCanada;
+    }
+    if (option.id.startsWith("tr-TR-")) {
+      return messages.settings.edgeTrGroup;
+    }
+    return option.accent;
+  };
+
+  const engineOptions = ENGINE_IDS.map((id) => {
+    const base = messages.controls.engineOptions[id];
+    if (id === "gemini-lite" && defaultGeminiModel === "gemini-2.5-flash-preview-tts") {
+      return { id, title: messages.common.engines.geminiLegacy, subtitle: base.subtitle };
+    }
+    return { id, title: base.title, subtitle: base.subtitle };
+  });
   const activeEngineOption = engineOptions.find((item) => item.id === engine) ?? engineOptions[0];
   const activeFilterCount = [echoCancellation, autoGainControl, noiseSuppression].filter(Boolean).length;
 
   const currentProfileLabel = isEdgeSelected
-    ? "Yalnızca Gemini'de aktif"
+    ? messages.controls.profileGeminiOnly
     : customTone.trim().length > 0
       ? customTone.trim()
-      : activeTonePreset.label;
+      : getTonePresetCopy(activeTonePreset.id).label;
 
   const showAccentPicker =
     isEdgeSelected && Boolean(edgeVoiceOptions && edgeVoiceOptions.length > 0 && onEdgeVoiceChange);
@@ -440,45 +440,54 @@ export function SpeechControls({
   const micOptions: AudioInputDevice[] =
     devices.length > 0
       ? devices
-      : [{ deviceId: "", label: "Varsayılan sistem mikrofonu" }];
+      : [{ deviceId: "", label: messages.controls.defaultSystemMic }];
 
   const activeMicDevice =
     micOptions.find((device) => device.deviceId === selectedMicId) ?? micOptions[0];
-  const activeMicLabel = activeMicDevice?.label || "Varsayılan sistem mikrofonu";
+  const activeMicLabel = activeMicDevice?.label || messages.controls.defaultSystemMic;
 
-  const filterValues: Record<FilterItemConfig["key"], boolean> = {
+  const filterValues: Record<FilterKey, boolean> = {
     echoCancellation,
     autoGainControl,
     noiseSuppression,
   };
 
-  const filterHandlers: Record<FilterItemConfig["key"], (enabled: boolean) => void> = {
+  const filterHandlers: Record<FilterKey, (enabled: boolean) => void> = {
     echoCancellation: onToggleEchoCancellation,
     autoGainControl: onToggleAutoGainControl,
     noiseSuppression: onToggleNoiseSuppression,
   };
 
+  const micFilters = MIC_FILTER_KEYS.map((key) => ({
+    key,
+    ...messages.controls.micFilters[key],
+  }));
+
   return (
     <section
       className="studio-card divide-y divide-line-subtle overflow-visible"
-      aria-label="Konuşma ve mikrofon ayarları"
+      aria-label={messages.controls.sectionAria}
     >
       <div className="space-y-3 px-3.5 py-3.5 xl:px-4">
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-ink-secondary">Çeviri Yönü</span>
+            <span className="text-xs font-medium text-ink-secondary">
+              {messages.controls.directionLabel}
+            </span>
             <span className="text-[11px] text-ink-muted">
-              {language === "en-tr" ? "İngilizce → Türkçe" : "Türkçe → İngilizce"}
+              {language === "en-tr"
+                ? messages.common.directions.enTrFull
+                : messages.common.directions.trEnFull}
             </span>
           </div>
           <div
             ref={directionTrayRef}
             className="relative grid grid-cols-2 gap-1 rounded-[var(--radius-control)] bg-surface-input p-1"
             role="radiogroup"
-            aria-label="Çeviri yönü"
+            aria-label={messages.controls.directionAria}
           >
             <SlidingThumb containerRef={directionTrayRef} activeKey={language} />
-            {LANGUAGE_OPTIONS.map((option, index) => {
+            {languageOptions.map((option, index) => {
               const active = language === option.id;
               return (
                 <button
@@ -515,22 +524,25 @@ export function SpeechControls({
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-ink-secondary">Konuşma Hızı</span>
+            <span className="text-xs font-medium text-ink-secondary">
+              {messages.controls.speedLabel}
+            </span>
             <span className="font-mono text-[11px] tabular-nums text-ink-muted">
               {isSimple
-                ? activeSpeedPreset.label
-                : `${activeSpeedPreset.label} · ${activeSpeedPreset.targetWpm} kelime/dk`}
+                ? messages.speeds[activeSpeedPreset.id].label
+                : `${messages.speeds[activeSpeedPreset.id].label} · ${format.wpm(activeSpeedPreset.targetWpm)}`}
             </span>
           </div>
           <div
             ref={speedTrayRef}
             className="relative grid grid-cols-2 gap-1 rounded-[var(--radius-control)] bg-surface-input p-1 xl:grid-cols-4"
             role="radiogroup"
-            aria-label="Konuşma hızı"
+            aria-label={messages.controls.speedAria}
           >
             <SlidingThumb containerRef={speedTrayRef} activeKey={speed} />
             {SPEED_PRESETS.map((preset, index) => {
               const active = speed === preset.id;
+              const speedCopy = messages.speeds[preset.id];
               return (
                 <button
                   key={preset.id}
@@ -541,7 +553,11 @@ export function SpeechControls({
                   data-segment-key={preset.id}
                   role="radio"
                   aria-checked={active}
-                  aria-label={`${preset.label}, ${preset.targetWpm} kelime/dk`}
+                  aria-label={t(messages.controls.speedOptionAria, {
+                    label: speedCopy.label,
+                    wpm: preset.targetWpm,
+                  })}
+                  title={`${speedCopy.label} · ${format.wpm(preset.targetWpm)}`}
                   tabIndex={active ? 0 : -1}
                   disabled={disabled}
                   onClick={() => onSpeedChange(preset.id)}
@@ -553,7 +569,7 @@ export function SpeechControls({
                   } disabled:opacity-50`}
                 >
                   <span className="w-full truncate text-[11px] font-medium leading-tight">
-                    {SPEED_SHORT_LABELS[preset.id]}
+                    {speedCopy.shortLabel}
                   </span>
                   {!isSimple && (
                     <span
@@ -563,7 +579,7 @@ export function SpeechControls({
                     >
                       {preset.targetWpm}
                       <span className="ml-0.5 text-[9px] font-normal text-ink-muted xl:hidden">
-                        kelime/dk
+                        {messages.controls.speedWpmUnit}
                       </span>
                     </span>
                   )}
@@ -604,7 +620,9 @@ export function SpeechControls({
             }`}
           >
             <span className="min-w-0">
-              <span className="block text-[11px] font-medium text-ink-muted">Konuşmacı Profili</span>
+              <span className="block text-[11px] font-medium text-ink-muted">
+                {messages.controls.profileLabel}
+              </span>
               <span
                 className={`mt-0.5 block truncate text-xs font-semibold ${
                   isEdgeSelected ? "text-ink-muted" : "text-ink-primary"
@@ -631,7 +649,7 @@ export function SpeechControls({
             >
               {isEdgeSelected && (
                 <div className="mb-2 flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-line-subtle bg-surface-input px-2.5 py-2 text-[11px] text-ink-secondary">
-                  <span>Konuşmacı profilleri yalnızca Gemini motorlarında çalışır.</span>
+                  <span>{messages.controls.profileGeminiOnlyNotice}</span>
                   <button
                     type="button"
                     disabled={disabled}
@@ -658,7 +676,7 @@ export function SpeechControls({
                     }}
                     className="studio-btn shrink-0 rounded-[var(--radius-chip)] border border-accent-amber-border bg-accent-amber-soft px-2 py-0.5 font-semibold text-accent-amber hover:bg-accent-amber-soft-hover disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    Gemini&apos;ye Geç
+                    {messages.controls.switchToGemini}
                   </button>
                 </div>
               )}
@@ -667,10 +685,11 @@ export function SpeechControls({
                 id="profile-picker-popover"
                 className={`space-y-1 ${isEdgeSelected ? "opacity-55" : ""}`}
                 role="listbox"
-                aria-label="Konuşmacı profilleri"
+                aria-label={messages.controls.profilesListAria}
               >
                 {TONE_PRESETS.map((preset) => {
                   const active = !isEdgeSelected && customTone.trim() === "" && tonePresetId === preset.id;
+                  const presetCopy = getTonePresetCopy(preset.id);
                   return (
                     <button
                       key={preset.id}
@@ -691,10 +710,10 @@ export function SpeechControls({
                     >
                       <span className="min-w-0">
                         <span className="block text-xs font-semibold text-ink-primary">
-                          {preset.label}
+                          {presetCopy.label}
                         </span>
                         <span className="mt-0.5 block text-[11px] leading-snug text-ink-muted">
-                          {preset.description}
+                          {presetCopy.description}
                         </span>
                       </span>
                       {active && (
@@ -708,7 +727,7 @@ export function SpeechControls({
               {isDetailed && (
                 <div className="mt-2 border-t border-line-subtle pt-2">
                   <label htmlFor="custom-tone-input" className="mb-1 block text-[11px] font-medium text-ink-muted">
-                    Özel Profil
+                    {messages.controls.customProfileLabel}
                   </label>
                   <input
                     id="custom-tone-input"
@@ -727,8 +746,8 @@ export function SpeechControls({
                     disabled={disabled || isEdgeSelected}
                     placeholder={
                       isEdgeSelected
-                        ? "Gemini motorlarında etkinleşir"
-                        : "Örn. sakin büyükelçi, tempolu moderatör"
+                        ? messages.controls.customProfilePlaceholderEdge
+                        : messages.controls.customProfilePlaceholder
                     }
                     className="studio-input w-full px-2.5 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted disabled:cursor-not-allowed disabled:opacity-55"
                   />
@@ -767,7 +786,9 @@ export function SpeechControls({
             }`}
           >
             <span className="min-w-0">
-              <span className="block text-[11px] font-medium text-ink-muted">Seslendirme Motoru</span>
+              <span className="block text-[11px] font-medium text-ink-muted">
+                {messages.controls.engineLabel}
+              </span>
               <span className="mt-0.5 block truncate text-xs font-semibold text-ink-primary">
                 {activeEngineOption.title}
               </span>
@@ -792,7 +813,7 @@ export function SpeechControls({
                 id="engine-picker-popover"
                 className="space-y-1"
                 role="listbox"
-                aria-label="Seslendirme motorları"
+                aria-label={messages.controls.enginesListAria}
               >
                 {engineOptions.map((option) => {
                   const active = engine === option.id;
@@ -836,11 +857,11 @@ export function SpeechControls({
                     <span className="inline-flex items-center gap-1.5 font-mono tabular-nums text-ink-secondary">
                       <Activity className="h-3 w-3 shrink-0 text-accent-amber" aria-hidden="true" />
                       <span>
-                        Bugünkü <span translate="no">Gemini</span>:{" "}
+                        {messages.controls.todayGemini} <span translate="no">Gemini</span>:{" "}
                         <strong className="font-semibold text-ink-primary">
                           {dailyUsage.geminiTtsCalls}
                         </strong>{" "}
-                        · Önbellek:{" "}
+                        · {messages.controls.cacheSaved}{" "}
                         <strong className="font-semibold text-studio-emerald">
                           {dailyUsage.cacheHitsSaved}
                         </strong>
@@ -849,7 +870,7 @@ export function SpeechControls({
                     {dailyUsage.rateLimitedToday && (
                       <span className="inline-flex items-center gap-1 rounded-[var(--radius-chip)] border border-accent-amber-border bg-accent-amber-soft px-1.5 py-0.5 text-[10px] font-semibold text-accent-amber">
                         <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                        Edge yedeği aktif
+                        {messages.controls.edgeFallbackActive}
                       </span>
                     )}
                   </div>
@@ -869,7 +890,7 @@ export function SpeechControls({
                   >
                     <span className="inline-flex items-center gap-1.5">
                       <SlidersHorizontal className="h-3 w-3 text-accent-amber" aria-hidden="true" />
-                      <span>Ses ve aksanları ayarlarda önizle</span>
+                      <span>{messages.controls.previewVoicesInSettings}</span>
                     </span>
                     <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
                   </button>
@@ -910,10 +931,12 @@ export function SpeechControls({
               <span className="min-w-0">
                 <span className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted">
                   <Globe className="h-3 w-3 text-accent-amber" aria-hidden="true" />
-                  <span>Konuşmacı Aksanı / Sesi</span>
+                  <span>{messages.controls.accentLabel}</span>
                 </span>
                 <span className="mt-0.5 block truncate text-xs font-semibold text-ink-primary">
-                  {activeAccentOption?.label ?? "Varsayılan Edge sesi"}
+                  {activeAccentOption
+                    ? getEdgeVoiceLabel(activeAccentOption)
+                    : messages.controls.defaultEdgeVoice}
                 </span>
               </span>
               <ChevronDown
@@ -936,10 +959,11 @@ export function SpeechControls({
                   id="accent-picker-popover"
                   className="space-y-1"
                   role="listbox"
-                  aria-label="Edge konuşmacı sesleri"
+                  aria-label={messages.controls.edgeVoicesListAria}
                 >
                   {edgeVoiceOptions.map((option) => {
                     const active = option.id === activeAccentOption?.id;
+                    const localizedAccent = getEdgeVoiceAccent(option);
                     return (
                       <button
                         key={option.id}
@@ -960,11 +984,11 @@ export function SpeechControls({
                       >
                         <span className="min-w-0">
                           <span className="block truncate text-xs font-semibold text-ink-primary">
-                            {option.label}
+                            {getEdgeVoiceLabel(option)}
                           </span>
-                          {option.accent && (
+                          {localizedAccent && (
                             <span className="mt-0.5 block text-[11px] text-ink-muted">
-                              {option.accent}
+                              {localizedAccent}
                             </span>
                           )}
                         </span>
@@ -989,7 +1013,7 @@ export function SpeechControls({
           >
             <span className="inline-flex items-center gap-1.5">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>Gemini anahtarı kayıtlı değil — 1 dk&apos;da ücretsiz kur</span>
+              <span>{messages.controls.missingGeminiKeyCta}</span>
             </span>
             <ArrowRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           </button>
@@ -1007,7 +1031,7 @@ export function SpeechControls({
       >
         <span className="flex min-w-0 items-center gap-2">
           <span className="truncate text-xs font-medium text-ink-primary">
-            Pratikte metni gizle
+            {messages.controls.hideTextDuringPractice}
           </span>
           {!isSimple && <kbd className="studio-kbd shrink-0">T</kbd>}
         </span>
@@ -1034,9 +1058,11 @@ export function SpeechControls({
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary">
               <Mic className="h-3.5 w-3.5 text-studio-emerald" aria-hidden="true" />
-              <span>Mikrofon Seçimi</span>
+              <span>{messages.controls.micSectionLabel}</span>
             </span>
-            <span className="text-[11px] text-ink-muted">Kulaklık önerilir</span>
+            <span className="text-[11px] text-ink-muted">
+              {messages.controls.headphonesRecommended}
+            </span>
           </div>
 
           <div className="flex items-stretch gap-1.5">
@@ -1056,7 +1082,7 @@ export function SpeechControls({
                 aria-expanded={openPicker === "mic"}
                 aria-haspopup="listbox"
                 aria-controls="mic-picker-popover"
-                aria-label={`Mikrofon seçimi: ${activeMicLabel}`}
+                aria-label={t(messages.controls.micPickerAria, { label: activeMicLabel })}
                 onClick={() => {
                   setActiveTooltipKey(null);
                   setOpenPicker((prev) => (prev === "mic" ? null : "mic"));
@@ -1090,11 +1116,11 @@ export function SpeechControls({
                     id="mic-picker-popover"
                     className="space-y-1"
                     role="listbox"
-                    aria-label="Kullanılabilir mikrofonlar"
+                    aria-label={messages.controls.availableMicsAria}
                   >
                     {micOptions.map((device) => {
                       const active = device.deviceId === activeMicDevice?.deviceId;
-                      const label = device.label || "Varsayılan sistem mikrofonu";
+                      const label = device.label || messages.controls.defaultSystemMic;
                       return (
                         <button
                           key={device.deviceId || "default-mic"}
@@ -1131,8 +1157,8 @@ export function SpeechControls({
               type="button"
               onClick={onRefreshDevices}
               disabled={disabled || isRefreshingDevices}
-              aria-label="Mikrofon listesini yenile"
-              title="Mikrofon listesini yenile"
+              aria-label={messages.controls.refreshMicsAria}
+              title={messages.controls.refreshMicsAria}
               className="studio-btn inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-line-default bg-surface-raised text-ink-secondary hover:border-line-strong hover:text-ink-primary disabled:opacity-50"
             >
               <RefreshCw
@@ -1155,7 +1181,11 @@ export function SpeechControls({
               }`}
             >
               <Headphones className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isLoopbackEnabled ? "Dinleme Açık" : "Kendini Dinle"}</span>
+              <span>
+                {isLoopbackEnabled
+                  ? messages.controls.monitorActive
+                  : messages.controls.listenToSelf}
+              </span>
             </button>
           )}
 
@@ -1164,7 +1194,7 @@ export function SpeechControls({
               role="status"
               className="rounded-[var(--radius-control)] border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1.5 text-[11px] leading-snug text-ink-primary"
             >
-              Kulaklıkla test et — hoparlör yankı yapabilir. Pratiğe geçerken otomatik kapanır.
+              {messages.controls.monitorWarning}
             </p>
           )}
 
@@ -1175,7 +1205,7 @@ export function SpeechControls({
             >
               <div className="flex items-start gap-1.5">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-crimson" aria-hidden="true" />
-                <span>{micError}</span>
+                <span>{format.backendMessage(micError)}</span>
               </div>
               <button
                 type="button"
@@ -1183,7 +1213,7 @@ export function SpeechControls({
                 className="studio-btn inline-flex items-center gap-1 rounded-[var(--radius-chip)] border border-line-default bg-surface-card px-2 py-1 text-[11px] font-medium text-ink-primary hover:bg-surface-raised"
               >
                 <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                Tekrar Dene
+                {messages.common.retry}
               </button>
             </div>
           )}
@@ -1195,14 +1225,16 @@ export function SpeechControls({
           clipping={vuClipping}
           subscribeLevels={subscribeVuLevels}
           isActive={isMicMonitoring}
-          label="Giriş Seviyesi"
+          label={messages.vuMeter.defaultLabel}
           compact
         />
 
         {isDetailed && (
           <div className="space-y-1.5 pt-0.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-ink-secondary">Mikrofon Filtreleri</span>
+            <span className="text-xs font-medium text-ink-secondary">
+              {messages.controls.micFiltersLabel}
+            </span>
             <span
               className={`rounded-[var(--radius-chip)] px-1.5 py-0.5 font-mono text-[10px] font-medium ${
                 activeFilterCount > 0
@@ -1210,12 +1242,14 @@ export function SpeechControls({
                   : "bg-surface-input text-ink-muted"
               }`}
             >
-              {activeFilterCount === 0 ? "Ham ses" : `${activeFilterCount} aktif`}
+              {activeFilterCount === 0
+                ? messages.controls.rawAudio
+                : t(messages.controls.activeFiltersCount, { count: activeFilterCount })}
             </span>
           </div>
 
           <div className="divide-y divide-line-subtle rounded-[var(--radius-control)] bg-surface-input">
-            {MIC_FILTERS.map((filter) => {
+            {micFilters.map((filter) => {
               const checked = filterValues[filter.key];
               const tooltipId = `mic-filter-tip-${filter.key}`;
               const isTooltipOpen = activeTooltipKey === filter.key;
@@ -1264,7 +1298,7 @@ export function SpeechControls({
                             checked ? "text-accent-amber" : "text-ink-muted"
                           }`}
                         >
-                          {checked ? "Aktif" : "Kapalı"}
+                          {checked ? messages.common.active : messages.common.off}
                         </span>
                         <span
                           aria-hidden="true"
@@ -1290,8 +1324,8 @@ export function SpeechControls({
                         <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
                         <span>
                           {checked
-                            ? "Sistem bu filtreyi uygulamadı (kapalı kaldı)"
-                            : "Sistem bu filtreyi açık tuttu"}
+                            ? messages.controls.filterIgnoredOff
+                            : messages.controls.filterIgnoredOn}
                         </span>
                       </span>
                     )}

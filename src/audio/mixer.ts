@@ -1,3 +1,4 @@
+import { getCatalog } from "../i18n/runtime";
 import type { MixSettings } from "../types/app";
 import type { MixWorkerRequest, MixWorkerResponse } from "./mixWorker";
 import type { AudioWorkerOptions, MixRenderResult } from "./types";
@@ -29,19 +30,20 @@ export interface MixedPcmResult {
 }
 
 function createAbortError(): Error {
-  const err = new Error("Ses miksaj işlemi iptal edildi.");
+  const err = new Error(getCatalog().audio.mixAborted);
   err.name = "AbortError";
   return err;
 }
 
 function createTimeoutError(): Error {
-  const err = new Error("WAV miksaj zaman aşımına uğradı.");
+  const err = new Error(getCatalog().audio.mixTimeout);
   err.name = "TimeoutError";
   return err;
 }
 
 function createWorkerBootstrapError(cause: unknown): Error {
-  const message = cause instanceof Error ? cause.message : "Worker başlatılamadı.";
+  const message =
+    cause instanceof Error ? cause.message : getCatalog().audio.mixEngineInitFailed;
   const err = new Error(message);
   err.name = "WorkerBootstrapError";
   return err;
@@ -495,10 +497,14 @@ function runMixWorker(
       settled = true;
       cleanup();
       if (!receivedMessage) {
-        reject(createWorkerBootstrapError(event.error ?? new Error(event.message || "WAV miksaj worker hatası.")));
+        reject(
+          createWorkerBootstrapError(
+            event.error ?? new Error(event.message || getCatalog().audio.mixEngineError)
+          )
+        );
         return;
       }
-      reject(new Error(event.message || "WAV miksaj worker hatası."));
+      reject(new Error(event.message || getCatalog().audio.mixEngineError));
     };
 
     worker.onmessageerror = () => {
@@ -507,7 +513,7 @@ function runMixWorker(
       }
       settled = true;
       cleanup();
-      reject(new Error("WAV miksaj yanıtı okunamadı."));
+      reject(new Error(getCatalog().audio.mixResponseUnreadable));
     };
 
     try {
@@ -516,7 +522,7 @@ function runMixWorker(
       if (!settled) {
         settled = true;
         cleanup();
-        reject(err instanceof Error ? err : new Error("WAV miksaj isteği gönderilemedi."));
+        reject(err instanceof Error ? err : new Error(getCatalog().audio.mixRequestFailed));
       }
     }
   });
@@ -579,7 +585,7 @@ export async function mixAndEncodeWavAsync(
   }
 
   if (response.kind !== "mix-wav") {
-    throw new Error("Beklenmeyen WAV miksaj yanıtı.");
+    throw new Error(getCatalog().audio.mixUnexpectedResponse);
   }
 
   return {

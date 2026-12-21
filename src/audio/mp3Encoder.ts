@@ -1,3 +1,4 @@
+import { getCatalog } from "../i18n/runtime";
 import type { MixSettings } from "../types/app";
 import type { MixMp3RenderResult, MonoMp3RenderResult } from "./mp3Codec";
 import type { Mp3WorkerRequest, Mp3WorkerResponse } from "./mp3Worker";
@@ -11,19 +12,20 @@ const DEFAULT_KBPS = 128;
 const DEFAULT_MP3_WORKER_TIMEOUT_MS = 120000;
 
 function createAbortError(): Error {
-  const err = new Error("MP3 kodlama işlemi iptal edildi.");
+  const err = new Error(getCatalog().audio.mp3Aborted);
   err.name = "AbortError";
   return err;
 }
 
 function createTimeoutError(): Error {
-  const err = new Error("MP3 kodlama zaman aşımına uğradı.");
+  const err = new Error(getCatalog().audio.mp3Timeout);
   err.name = "TimeoutError";
   return err;
 }
 
 function createWorkerBootstrapError(cause: unknown): Error {
-  const message = cause instanceof Error ? cause.message : "Worker başlatılamadı.";
+  const message =
+    cause instanceof Error ? cause.message : getCatalog().audio.mp3EngineInitFailed;
   const err = new Error(message);
   err.name = "WorkerBootstrapError";
   return err;
@@ -112,10 +114,14 @@ function runMp3Worker(
       settled = true;
       cleanup();
       if (!receivedMessage) {
-        reject(createWorkerBootstrapError(event.error ?? new Error(event.message || "MP3 kodlayıcı worker hatası.")));
+        reject(
+          createWorkerBootstrapError(
+            event.error ?? new Error(event.message || getCatalog().audio.mp3EngineError)
+          )
+        );
         return;
       }
-      reject(new Error(event.message || "MP3 kodlayıcı worker hatası."));
+      reject(new Error(event.message || getCatalog().audio.mp3EngineError));
     };
 
     worker.onmessageerror = () => {
@@ -124,7 +130,7 @@ function runMp3Worker(
       }
       settled = true;
       cleanup();
-      reject(new Error("MP3 kodlayıcı yanıtı okunamadı."));
+      reject(new Error(getCatalog().audio.mp3ResponseUnreadable));
     };
 
     try {
@@ -133,7 +139,7 @@ function runMp3Worker(
       if (!settled) {
         settled = true;
         cleanup();
-        reject(err instanceof Error ? err : new Error("MP3 kodlama isteği gönderilemedi."));
+        reject(err instanceof Error ? err : new Error(getCatalog().audio.mp3RequestFailed));
       }
     }
   });
@@ -198,7 +204,7 @@ export async function encodeMixToMp3Async(
   }
 
   if (response.kind !== "mix") {
-    throw new Error("Beklenmeyen MP3 kodlayıcı yanıtı.");
+    throw new Error(getCatalog().audio.mp3UnexpectedResponse);
   }
 
   return {
@@ -253,7 +259,7 @@ export async function encodeMonoMp3Base64Async(
   }
 
   if (response.kind !== "mono") {
-    throw new Error("Beklenmeyen MP3 kodlayıcı yanıtı.");
+    throw new Error(getCatalog().audio.mp3UnexpectedResponse);
   }
 
   return {

@@ -3,7 +3,10 @@ use std::fs;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::{Mutex, OnceLock};
 
-use crate::models::{AppSettings, DEFAULT_THEME, DEFAULT_UI_MODE, VALID_THEMES, VALID_UI_MODES};
+use crate::models::{
+    AppSettings, DEFAULT_THEME, DEFAULT_UI_LANGUAGE, DEFAULT_UI_MODE, VALID_THEMES,
+    VALID_UI_LANGUAGES, VALID_UI_MODES,
+};
 use crate::storage::keyring_store::{OsKeyringStore, SecretStore};
 use crate::storage::{
     atomic_write, atomic_write_with_mode, reject_unc_and_device_paths,
@@ -44,6 +47,9 @@ fn normalize_theme_and_ui_mode(settings: &mut AppSettings) {
     if !VALID_UI_MODES.contains(&settings.ui_mode.as_str()) {
         settings.ui_mode = DEFAULT_UI_MODE.to_string();
     }
+    if !VALID_UI_LANGUAGES.contains(&settings.ui_language.as_str()) {
+        settings.ui_language = DEFAULT_UI_LANGUAGE.to_string();
+    }
 }
 
 fn validate_app_settings_bounds(settings: &AppSettings) -> Result<(), String> {
@@ -70,6 +76,12 @@ fn validate_app_settings_bounds(settings: &AppSettings) -> Result<(), String> {
         return Err(format!(
             "Geçersiz arayüz modu ayarı: '{}'.",
             settings.ui_mode
+        ));
+    }
+    if !VALID_UI_LANGUAGES.contains(&settings.ui_language.as_str()) {
+        return Err(format!(
+            "Geçersiz arayüz dili ayarı: '{}'.",
+            settings.ui_language
         ));
     }
     for (label, value) in [
@@ -1775,18 +1787,40 @@ mod tests {
             assert!(save_settings_with_store(&config_dir, &bad, &store).is_err());
         }
 
+        for &ui_language in VALID_UI_LANGUAGES {
+            let candidate = AppSettings {
+                ui_language: ui_language.to_string(),
+                ..Default::default()
+            };
+            let saved = save_settings_with_store(&config_dir, &candidate, &store).unwrap();
+            assert_eq!(saved.ui_language, ui_language);
+
+            let reloaded = load_settings_with_store(&config_dir, &store);
+            assert_eq!(reloaded.ui_language, ui_language);
+        }
+
+        for bad_lang in ["", "TR", "EN", "fr", "en-US"] {
+            let bad = AppSettings {
+                ui_language: bad_lang.to_string(),
+                ..Default::default()
+            };
+            assert!(save_settings_with_store(&config_dir, &bad, &store).is_err());
+        }
+
         fs::write(
             config_dir.join("settings.json"),
-            r#"{"theme":"unknown-theme","uiMode":"unknown-mode","preferredMicId":"mic-x"}"#,
+            r#"{"theme":"unknown-theme","uiMode":"unknown-mode","uiLanguage":"unknown-lang","preferredMicId":"mic-x"}"#,
         )
         .unwrap();
         let normalized = load_settings_with_store(&config_dir, &store);
         assert_eq!(normalized.theme, DEFAULT_THEME);
         assert_eq!(normalized.ui_mode, DEFAULT_UI_MODE);
+        assert_eq!(normalized.ui_language, DEFAULT_UI_LANGUAGE);
         assert_eq!(normalized.preferred_mic_id, "mic-x");
 
         let normalized_no_secret = load_settings_without_secret(&config_dir);
         assert_eq!(normalized_no_secret.theme, DEFAULT_THEME);
         assert_eq!(normalized_no_secret.ui_mode, DEFAULT_UI_MODE);
+        assert_eq!(normalized_no_secret.ui_language, DEFAULT_UI_LANGUAGE);
     }
 }

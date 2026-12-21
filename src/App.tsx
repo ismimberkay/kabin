@@ -27,6 +27,17 @@ import { SpeechControls } from "./components/SpeechControls";
 import type { VuMeterLevels } from "./components/VuMeter";
 import { WelcomeOnboardingModal } from "./components/WelcomeOnboardingModal";
 import {
+  applyUiLanguage,
+  getCatalog,
+  getStoredUiLanguage,
+  interpolate,
+  localizeBackendMessage,
+  resolveToneLabel,
+  resolveTonePresetId,
+  UI_LANGUAGES,
+  useI18n,
+} from "./i18n";
+import {
   clearGeminiApiKey,
   clearTtsCache,
   generateSpeechTitle,
@@ -73,6 +84,7 @@ import type {
   ThemeId,
   TtsEngine,
   TtsResult,
+  UiLanguage,
   UiMode,
 } from "./types/app";
 
@@ -88,9 +100,6 @@ interface PreparedAudioState {
   bytes: Uint8Array;
   durationSec: number;
 }
-
-const KEYLESS_POLISH_NOTICE =
-  "Anahtarsız temizlik yalnızca temel paragraf ve biçim düzenlemesi yapar; konuşmacı profiline uygun en iyi sonuç için 1 dakikada ücretsiz Gemini anahtarını gir.";
 
 function hasStoredGeminiKey(appSettings: AppSettings): boolean {
   return Boolean(appSettings.hasApiKey || appSettings.geminiApiKey.trim().length > 0);
@@ -407,16 +416,10 @@ function resolveToneRequestKey(presetId: string, customTone: string): string {
   return presetId;
 }
 
-function resolveToneDisplayLabel(presetId: string, customTone: string): string {
-  const trimmed = customTone.trim();
-  if (trimmed.length > 0) {
-    return trimmed;
-  }
-  const found = TONE_PRESETS.find((item) => item.id === presetId);
-  return found ? found.label : presetId;
-}
-
 export function App() {
+  const { lang, setLang, messages, t, format } = useI18n();
+  const langRef = useRef<UiLanguage>(lang);
+  langRef.current = lang;
   const [activeView, setActiveView] = useState<AppViewMode>("studio");
   const [studioStage, setStudioStage] = useState<StudioStage>("setup");
 
@@ -424,6 +427,7 @@ export function App() {
     ...DEFAULT_APP_SETTINGS,
     theme: getStoredTheme(),
     uiMode: getStoredUiMode(),
+    uiLanguage: getStoredUiLanguage(),
     animationsEnabled: getStoredAnimationsEnabled(),
   }));
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
@@ -630,14 +634,18 @@ export function App() {
         return;
       }
 
+      let resolvedLang: UiLanguage = getStoredUiLanguage();
       if (settingsRes.status === "fulfilled") {
         settingsLoadedOkRef.current = true;
         const normalizedSettings: AppSettings = {
           ...DEFAULT_APP_SETTINGS,
           ...settingsRes.value,
         };
+        resolvedLang = normalizedSettings.uiLanguage;
         applyTheme(normalizedSettings.theme);
         saveStoredUiMode(normalizedSettings.uiMode);
+        applyUiLanguage(normalizedSettings.uiLanguage);
+        setLang(normalizedSettings.uiLanguage);
         applyAnimationsEnabled(normalizedSettings.animationsEnabled);
         const hasKey = hasStoredGeminiKey(normalizedSettings);
         settingsRef.current = normalizedSettings;
@@ -663,8 +671,12 @@ export function App() {
           ...DEFAULT_APP_SETTINGS,
           theme: getStoredTheme(),
           uiMode: getStoredUiMode(),
+          uiLanguage: getStoredUiLanguage(),
           animationsEnabled: getStoredAnimationsEnabled(),
         };
+        resolvedLang = fallbackSettings.uiLanguage;
+        applyUiLanguage(fallbackSettings.uiLanguage);
+        setLang(fallbackSettings.uiLanguage);
         applyAnimationsEnabled(fallbackSettings.animationsEnabled);
         settingsRef.current = fallbackSettings;
         setSettings(fallbackSettings);
@@ -679,10 +691,13 @@ export function App() {
           setSelectedSessionId(sessionsRes.value[0].id);
         }
       } else if (isTauriRuntime()) {
+        const bootCatalog = getCatalog(resolvedLang);
         const msg =
           sessionsRes.reason instanceof Error
-            ? `Oturum arşivi yüklenemedi: ${sessionsRes.reason.message}`
-            : "Oturum arşivi yüklenemedi.";
+            ? interpolate(bootCatalog.app.errors.archiveLoadFailedWithReason, {
+                reason: localizeBackendMessage(sessionsRes.reason.message, resolvedLang),
+              })
+            : bootCatalog.app.errors.archiveLoadFailed;
         pendingRetryPrepareErrorRef.current = msg;
         setPrepareError(msg);
       }
@@ -705,7 +720,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [refreshDevices]);
+  }, [refreshDevices, setLang]);
 
   useEffect(() => {
     const handleWindowFocus = () => {
@@ -764,7 +779,7 @@ export function App() {
                 loopbackRef.current = false;
                 setIsLoopbackEnabled(false);
                 emitVuLevels({ rms: 0, peak: 0, clipped: false });
-                setMicError("Mikrofon bağlantısı kesildi. Cihazı kontrol edip yeniden deneyin.");
+                setMicError(getCatalog(langRef.current).app.errors.micDisconnected);
               }
             },
           },
@@ -794,8 +809,8 @@ export function App() {
           setIsLoopbackEnabled(false);
           setMicError(
             err instanceof Error
-              ? err.message
-              : "Mikrofona erişilemedi. Sistem izinlerini kontrol et.",
+              ? localizeBackendMessage(err.message, langRef.current)
+              : getCatalog(langRef.current).app.errors.micAccessFailed,
           );
         }
       }
@@ -1078,10 +1093,21 @@ export function App() {
         studioStageRef.current === "setup" &&
         activeViewRef.current === "studio"
       ) {
-        setPrepareError(err instanceof Error ? err.message : "Ses dosyası yüklenemedi.");
+        setPrepareError(
+          err instanceof Error
+            ? format.backendMessage(err.message)
+            : messages.app.errors.externalAudioLoadFailed,
+        );
       }
     }
-  }, [isLoadingExternalAudio, isPolishing, isPreparingTts, isStartingPractice]);
+  }, [
+    format,
+    isLoadingExternalAudio,
+    isPolishing,
+    isPreparingTts,
+    isStartingPractice,
+    messages.app.errors.externalAudioLoadFailed,
+  ]);
 
   const handleExternalAudioFileSelected = useCallback(
     async (file: File) => {
@@ -1093,9 +1119,7 @@ export function App() {
       const reqId = ++retryExternalReqIdRef.current;
       setIsLoadingExternalAudio(false);
       if (isTauriRuntime()) {
-        setPrepareError(
-          "Masaüstü uygulamasında sürükle-bırak ile ses dosyası yüklenemez; lütfen \"Ses Dosyası\" düğmesini kullan.",
-        );
+        setPrepareError(messages.app.errors.externalAudioDropDesktop);
         return;
       }
       setPrepareError(null);
@@ -1127,7 +1151,11 @@ export function App() {
           studioStageRef.current === "setup" &&
           activeViewRef.current === "studio"
         ) {
-          setPrepareError(err instanceof Error ? err.message : "Ses dosyası okunamadı.");
+          setPrepareError(
+            err instanceof Error
+              ? format.backendMessage(err.message)
+              : messages.app.errors.externalAudioReadFailed,
+          );
         }
       } finally {
         if (retryExternalReqIdRef.current === reqId) {
@@ -1135,7 +1163,15 @@ export function App() {
         }
       }
     },
-    [isLoadingExternalAudio, isPolishing, isPreparingTts, isStartingPractice],
+    [
+      format,
+      isLoadingExternalAudio,
+      isPolishing,
+      isPreparingTts,
+      isStartingPractice,
+      messages.app.errors.externalAudioDropDesktop,
+      messages.app.errors.externalAudioReadFailed,
+    ],
   );
 
   const handleClearExternalAudio = useCallback(() => {
@@ -1179,7 +1215,9 @@ export function App() {
     setIsPolishing(false);
     const sample = language === "tr-en" ? SAMPLE_SPEECH_TR : SAMPLE_SPEECH;
     setExternalAudio(null);
-    setSourceTitle(sample.title);
+    setSourceTitle(
+      language === "tr-en" ? messages.samples.warmupTrTitle : messages.samples.warmupEnTitle,
+    );
     setSourceText(sample.text);
     setLanguage(sample.language);
     setSpeed(sample.speed);
@@ -1189,7 +1227,7 @@ export function App() {
     setInlineChanges([]);
     setPolishFeedback(null);
     setPolishError(null);
-  }, [language]);
+  }, [language, messages.samples.warmupEnTitle, messages.samples.warmupTrTitle]);
 
   const handlePolishSpeech = useCallback(async () => {
     if (
@@ -1221,7 +1259,7 @@ export function App() {
         setInlineChanges(changes);
         setPolishFeedback({
           mode: "local",
-          notice: KEYLESS_POLISH_NOTICE,
+          notice: messages.app.keylessPolishNotice,
           unchanged: !didChange,
         });
         if (cleaned.trim().length > 0) {
@@ -1247,7 +1285,7 @@ export function App() {
       setInlineChanges(changes);
       setPolishFeedback({
         mode: result.mode,
-        notice: result.notice,
+        notice: result.notice ? format.backendMessage(result.notice) : null,
         unchanged: !didChange,
       });
       if (result.text.trim().length > 0) {
@@ -1256,7 +1294,11 @@ export function App() {
       await refreshDailyUsage();
     } catch (err) {
       if (polishReqIdRef.current === reqId) {
-        setPolishError(err instanceof Error ? err.message : "Konuşma metni düzenlenemedi.");
+        setPolishError(
+          err instanceof Error
+            ? format.backendMessage(err.message)
+            : messages.app.errors.polishFailed,
+        );
       }
     } finally {
       if (polishReqIdRef.current === reqId) {
@@ -1265,11 +1307,14 @@ export function App() {
     }
   }, [
     customTone,
+    format,
     isLoadingExternalAudio,
     isLoadingSourceFile,
     isPolishing,
     isPreparingTts,
     language,
+    messages.app.errors.polishFailed,
+    messages.app.keylessPolishNotice,
     refreshDailyUsage,
     sourceText,
     tonePresetId,
@@ -1313,7 +1358,7 @@ export function App() {
 
   const handlePrepareSpeech = useCallback(async (): Promise<PreparedAudioState | null> => {
     if (sourceText.trim().length === 0) {
-      setPrepareError("Önce seslendirilecek konuşma metnini gir veya bir dosya yükle.");
+      setPrepareError(messages.app.errors.prepareEmptyText);
       return null;
     }
     if (isPreparingTts || isPolishing || isLoadingSourceFile || isLoadingExternalAudio) {
@@ -1381,7 +1426,11 @@ export function App() {
       return nextPrepared;
     } catch (err) {
       if (prepareReqIdRef.current === reqId) {
-        setPrepareError(err instanceof Error ? err.message : "Konuşma sesi hazırlanamadı.");
+        setPrepareError(
+          err instanceof Error
+            ? format.backendMessage(err.message)
+            : messages.app.errors.prepareFailed,
+        );
       }
       await refreshDailyUsage();
       return null;
@@ -1393,11 +1442,14 @@ export function App() {
   }, [
     customTone,
     engine,
+    format,
     isLoadingExternalAudio,
     isLoadingSourceFile,
     isPolishing,
     isPreparingTts,
     language,
+    messages.app.errors.prepareEmptyText,
+    messages.app.errors.prepareFailed,
     refreshDailyUsage,
     settings.defaultEdgeVoiceEn,
     settings.defaultEdgeVoiceTr,
@@ -1422,9 +1474,7 @@ export function App() {
     }
 
     if (externalAudio !== null && isTauriRuntime() && !/[\\/]/.test(externalAudio.path)) {
-      setPrepareError(
-        "Harici ses dosyasının disk yolu doğrulanamadı. Lütfen \"Ses Dosyası\" düğmesiyle dosyayı yeniden seç.",
-      );
+      setPrepareError(messages.app.errors.externalAudioPathInvalid);
       return;
     }
 
@@ -1487,6 +1537,7 @@ export function App() {
     isPolishing,
     isPreparingTts,
     isStartingPractice,
+    messages.app.errors.externalAudioPathInvalid,
     preparedAudio,
     sourceText,
   ]);
@@ -1808,6 +1859,7 @@ export function App() {
       ...next,
       theme: settingsRef.current.theme,
       uiMode: settingsRef.current.uiMode,
+      uiLanguage: settingsRef.current.uiLanguage,
       animationsEnabled: settingsRef.current.animationsEnabled,
       geminiApiKey: "",
       onboardingCompleted: true,
@@ -1816,6 +1868,8 @@ export function App() {
     let normalized: AppSettings = { ...DEFAULT_APP_SETTINGS, ...saved };
     applyTheme(normalized.theme);
     saveStoredUiMode(normalized.uiMode);
+    applyUiLanguage(normalized.uiLanguage);
+    setLang(normalized.uiLanguage);
     applyAnimationsEnabled(normalized.animationsEnabled);
     settingsLoadedOkRef.current = true;
     settingsRef.current = normalized;
@@ -1831,8 +1885,7 @@ export function App() {
       setIsLoadingExternalAudio(false);
       setExternalAudio(null);
       setPreparedAudio(null);
-      const notice =
-        "Kayıt klasörü değiştiği için seçili harici ses temizlendi; gerekirse yeniden seçebilirsin.";
+      const notice = messages.app.errors.externalAudioClearedDirChange;
       pendingRetryPrepareErrorRef.current = notice;
       setPrepareError(notice);
     }
@@ -1896,6 +1949,18 @@ export function App() {
     [],
   );
 
+  const handleSelectLanguage = useCallback(
+    (uiLanguage: UiLanguage) => {
+      applyUiLanguage(uiLanguage);
+      setLang(uiLanguage);
+      const next: AppSettings = { ...settingsRef.current, uiLanguage };
+      settingsRef.current = next;
+      setSettings(next);
+      void saveSettings({ ...next, geminiApiKey: "" }).catch(() => undefined);
+    },
+    [setLang],
+  );
+
   const handleSelectTheme = useCallback((theme: ThemeId) => {
     applyTheme(theme);
     const next: AppSettings = { ...settingsRef.current, theme };
@@ -1934,9 +1999,7 @@ export function App() {
       isLoadingExternalAudio ||
       isExportingMix
     ) {
-      throw new Error(
-        "Aktif kayıt, ses hazırlama veya dışa aktarma sürerken önbellek temizlenemez.",
-      );
+      throw new Error(messages.app.errors.clearCacheBusy);
     }
     prepareReqIdRef.current += 1;
     const nextStats = await clearTtsCache();
@@ -1951,6 +2014,7 @@ export function App() {
     isPreparingTts,
     isRecording,
     isStartingPractice,
+    messages.app.errors.clearCacheBusy,
     studioStage,
   ]);
 
@@ -2005,11 +2069,9 @@ export function App() {
         setSpeed(session.speed);
       }
       const trimmedTone = session.tone.trim();
-      const matchedPreset = TONE_PRESETS.find(
-        (preset) => preset.id === trimmedTone || preset.label === trimmedTone,
-      );
-      if (matchedPreset) {
-        setTonePresetId(matchedPreset.id);
+      const matchedPresetId = resolveTonePresetId(trimmedTone);
+      if (matchedPresetId) {
+        setTonePresetId(matchedPresetId);
         setCustomTone("");
       } else if (trimmedTone.length > 0) {
         setCustomTone(trimmedTone);
@@ -2055,8 +2117,7 @@ export function App() {
       if (session.engineUsed.trim().toLowerCase() === "external") {
         const audioPath = session.originalAudioPath?.trim();
         if (!audioPath) {
-          const missingMsg =
-            "Önceki oturumun harici ses dosyası bulunamadı. Dosyayı yeniden seçebilirsin.";
+          const missingMsg = messages.app.errors.externalAudioMissingOnRetry;
           pendingRetryPrepareErrorRef.current = missingMsg;
           setPrepareError(missingMsg);
           return;
@@ -2091,8 +2152,10 @@ export function App() {
             }
             const msg =
               err instanceof Error
-                ? `Harici ses dosyası yeniden yüklenemedi: ${err.message}`
-                : "Önceki oturumun harici ses dosyası yeniden yüklenemedi.";
+                ? t(messages.app.errors.externalAudioReloadFailedWithReason, {
+                    reason: format.backendMessage(err.message),
+                  })
+                : messages.app.errors.externalAudioReloadFailed;
             if (awaitingRetryEffectFlushRef.current) {
               pendingRetryPrepareErrorRef.current = msg;
             }
@@ -2105,7 +2168,14 @@ export function App() {
         })();
       }
     },
-    [persistAudioPref],
+    [
+      format,
+      messages.app.errors.externalAudioMissingOnRetry,
+      messages.app.errors.externalAudioReloadFailed,
+      messages.app.errors.externalAudioReloadFailedWithReason,
+      persistAudioPref,
+      t,
+    ],
   );
 
   const handleSelectSession = (session: SessionMetadata) => {
@@ -2204,13 +2274,15 @@ export function App() {
     applyNavigation({ type: "view", view });
   };
 
-  const toneDisplayLabel = resolveToneDisplayLabel(tonePresetId, customTone);
+  const toneDisplayLabel = customTone.trim() || resolveToneLabel(tonePresetId, lang);
   const preparedSummary = preparedAudio
     ? {
         fromCache: preparedAudio.result.fromCache,
         engineUsed: preparedAudio.result.engineUsed,
         durationSec: preparedAudio.durationSec,
-        fallbackNotice: preparedAudio.result.fallbackNotice,
+        fallbackNotice: preparedAudio.result.fallbackNotice
+          ? format.backendMessage(preparedAudio.result.fallbackNotice)
+          : null,
       }
     : null;
 
@@ -2306,12 +2378,12 @@ export function App() {
             <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line-subtle pb-3">
               <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
                 <h1 className="text-base font-semibold tracking-tight text-ink-primary">
-                  {activeView === "archive" ? "Miks ve Kayıt Arşivi" : "Simültane Çeviri Stüdyosu"}
+                  {activeView === "archive" ? messages.app.archiveTitle : messages.app.studioTitle}
                 </h1>
 
                 {settings.uiMode !== "simple" && (
                   <nav
-                    aria-label="Çalışma akışı"
+                    aria-label={messages.app.workflowAria}
                     className={`flex items-center font-mono text-ink-muted ${
                       settings.uiMode === "balanced"
                         ? "gap-1.5 text-[10px]"
@@ -2333,7 +2405,9 @@ export function App() {
                         <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
                       )}
                       <span>
-                        {settings.uiMode === "balanced" ? "1 · Hazırla" : "1 · Metin & Ses"}
+                        {settings.uiMode === "balanced"
+                          ? messages.app.workflowSteps.balanced.step1
+                          : messages.app.workflowSteps.detailed.step1}
                       </span>
                     </button>
                     <span aria-hidden="true" className="text-ink-muted/60">
@@ -2349,7 +2423,9 @@ export function App() {
                         <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
                       )}
                       <span>
-                        {settings.uiMode === "balanced" ? "2 · Kabin" : "2 · Canlı Kabin"}
+                        {settings.uiMode === "balanced"
+                          ? messages.app.workflowSteps.balanced.step2
+                          : messages.app.workflowSteps.detailed.step2}
                       </span>
                     </span>
                     <span aria-hidden="true" className="text-ink-muted/60">
@@ -2369,7 +2445,11 @@ export function App() {
                       {activeStep === 3 && (
                         <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
                       )}
-                      <span>3 · Miks</span>
+                      <span>
+                        {settings.uiMode === "balanced"
+                          ? messages.app.workflowSteps.balanced.step3
+                          : messages.app.workflowSteps.detailed.step3}
+                      </span>
                     </button>
                   </nav>
                 )}
@@ -2379,7 +2459,7 @@ export function App() {
                 <div
                   ref={uiModeGroupRef}
                   role="radiogroup"
-                  aria-label="Arayüz modu"
+                  aria-label={messages.app.uiModeAria}
                   className="relative inline-grid grid-cols-3 items-center rounded-[var(--radius-control)] bg-surface-card p-0.5"
                 >
                   <SlidingThumb
@@ -2388,6 +2468,7 @@ export function App() {
                   />
                   {UI_MODE_OPTIONS.map((option) => {
                     const isActive = settings.uiMode === option.id;
+                    const modeCopy = messages.uiModes[option.id];
                     return (
                       <button
                         key={option.id}
@@ -2396,7 +2477,7 @@ export function App() {
                         aria-checked={isActive}
                         data-segment-key={option.id}
                         disabled={isUiModeLocked}
-                        title={option.description}
+                        title={modeCopy.description}
                         onClick={() => handleSelectUiMode(option.id)}
                         className={`studio-btn relative z-10 rounded-[6px] px-2.5 py-1 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
                           isActive
@@ -2404,7 +2485,7 @@ export function App() {
                             : "text-ink-muted hover:text-ink-primary"
                         }`}
                       >
-                        {option.label}
+                        {modeCopy.label}
                       </button>
                     );
                   })}
@@ -2414,11 +2495,13 @@ export function App() {
                   <button
                     ref={themeButtonRef}
                     type="button"
-                    aria-label="Renk teması"
+                    aria-label={messages.app.themeButtonAria}
                     aria-haspopup="menu"
                     aria-expanded={isThemePopoverOpen}
                     aria-controls="header-theme-popover"
-                    title={`Tema: ${activeThemePreset.label}`}
+                    title={t(messages.app.themeButtonTitle, {
+                      theme: messages.themes[activeThemePreset.id].label,
+                    })}
                     onClick={() => setIsThemePopoverOpen((prev) => !prev)}
                     className={`studio-btn inline-flex h-[30px] items-center gap-1.5 rounded-[var(--radius-control)] border px-2 text-xs font-medium ${
                       isThemePopoverOpen
@@ -2438,11 +2521,11 @@ export function App() {
                     <div
                       id="header-theme-popover"
                       role="menu"
-                      aria-label="Renk teması seçimi"
+                      aria-label={messages.app.themeMenuAria}
                       className="studio-tooltip-panel studio-popover-enter origin-top-right absolute right-0 top-full z-40 mt-1.5 w-60 rounded-[var(--radius-panel)] border border-line-default bg-surface-card p-1.5"
                     >
                       <div className="px-2 py-1 text-[10px] font-semibold tracking-wide text-ink-muted">
-                        Renk Teması
+                        {messages.app.themeMenuHeading}
                       </div>
                       <div className="space-y-0.5">
                         {THEME_PRESETS.map((preset) => {
@@ -2477,7 +2560,7 @@ export function App() {
                                 />
                               </span>
                               <span className="min-w-0 flex-1 truncate font-medium">
-                                {preset.label}
+                                {messages.themes[preset.id].label}
                               </span>
                               {isActive && (
                                 <Check
@@ -2488,6 +2571,42 @@ export function App() {
                             </button>
                           );
                         })}
+                      </div>
+                      <div className="mt-1.5 border-t border-line-subtle pt-1.5">
+                        <div className="px-2 py-1 text-[10px] font-semibold tracking-wide text-ink-muted">
+                          {messages.app.langMenuHeading}
+                        </div>
+                        <div
+                          role="group"
+                          aria-label={messages.app.langMenuAria}
+                          className="grid grid-cols-2 gap-1 px-1 pb-0.5"
+                        >
+                          {UI_LANGUAGES.map((code) => {
+                            const isActive = lang === code;
+                            return (
+                              <button
+                                key={code}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={isActive}
+                                onClick={() => {
+                                  handleSelectLanguage(code);
+                                  setIsThemePopoverOpen(false);
+                                }}
+                                className={`studio-btn flex items-center justify-center gap-1.5 rounded-[var(--radius-control)] px-2 py-1.5 text-xs font-medium ${
+                                  isActive
+                                    ? "bg-accent-amber-soft font-semibold text-accent-amber"
+                                    : "text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+                                }`}
+                              >
+                                <span className="font-mono text-[10px] opacity-80">
+                                  {messages.common.languageShort[code]}
+                                </span>
+                                <span>{messages.common.languageNames[code]}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -2705,10 +2824,10 @@ export function App() {
                   </span>
                   <div className="space-y-1.5">
                     <h2 className="text-lg font-semibold text-ink-primary">
-                      Miks Arşivin Henüz Boş
+                      {messages.app.emptyArchiveTitle}
                     </h2>
                     <p className="text-sm leading-relaxed text-ink-secondary">
-                      Stüdyo görünümünde ilk simültane pratiğini tamamladığında temiz kaydın ve simülasyon miksin burada açılacak.
+                      {messages.app.emptyArchiveDesc}
                     </p>
                   </div>
                   <button
@@ -2716,7 +2835,7 @@ export function App() {
                     onClick={() => handleSelectView("studio")}
                     className="studio-btn mt-1 rounded-[10px] bg-accent-amber px-5 py-2.5 text-sm font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
                   >
-                    Stüdyoya Geç
+                    {messages.app.goToStudio}
                   </button>
                 </div>
               )}
@@ -2727,6 +2846,7 @@ export function App() {
 
       <WelcomeOnboardingModal
         isOpen={isWelcomeOpen}
+        onSelectLanguage={handleSelectLanguage}
         onChooseGeminiSetup={handleChooseGeminiSetup}
         onContinueWithEdge={handleContinueWithEdge}
         onDismiss={handleContinueWithEdge}
@@ -2741,6 +2861,7 @@ export function App() {
         isPreparingTts={isPreparingTts || isStartingPractice || isLoadingExternalAudio}
         isUiModeLocked={isUiModeLocked}
         onBusyChange={handleSettingsBusyChange}
+        onSelectLanguage={handleSelectLanguage}
         onSelectTheme={handleSelectTheme}
         onSelectUiMode={handleSelectUiMode}
         onToggleAnimations={handleToggleAnimations}
@@ -2779,10 +2900,10 @@ export function App() {
               </span>
               <div className="space-y-1">
                 <h2 id="unsaved-mix-dialog-title" className="text-sm font-semibold text-ink-primary">
-                  Kaydedilmemiş miks değişiklikleri var
+                  {messages.app.unsavedTitle}
                 </h2>
                 <p className="text-xs leading-relaxed text-ink-secondary">
-                  Miks ayarlarında yaptığın değişiklikleri henüz kaydetmedin. Çıkarsan bu ayarlar kaybolacak.
+                  {messages.app.unsavedDesc}
                 </p>
               </div>
             </div>
@@ -2792,14 +2913,14 @@ export function App() {
                 onClick={() => setPendingNavigation(null)}
                 className="studio-btn rounded-[10px] border border-line-default bg-surface-raised px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-strong"
               >
-                Kal ve Düzenle
+                {messages.app.stayAndEdit}
               </button>
               <button
                 type="button"
                 onClick={() => applyNavigation(pendingNavigation)}
                 className="studio-btn rounded-[10px] border border-studio-crimson-border bg-studio-crimson-fill px-3.5 py-2 text-xs font-semibold text-ink-on-crimson hover:bg-studio-crimson-fill-hover"
               >
-                Kaydetmeden Çık
+                {messages.app.leaveWithoutSaving}
               </button>
             </div>
           </div>

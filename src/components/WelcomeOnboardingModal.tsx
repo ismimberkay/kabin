@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Check, Disc3, Sparkles, Volume2, X } from "lucide-react";
+import { UI_LANGUAGES, useI18n } from "../i18n";
+import type { UiLanguage } from "../types/app";
+import { SlidingThumb } from "./SlidingIndicator";
 
 export interface WelcomeOnboardingModalProps {
   isOpen: boolean;
+  onSelectLanguage?: (lang: UiLanguage) => void;
   onChooseGeminiSetup: () => void;
   onContinueWithEdge: () => void;
   onDismiss?: () => void;
@@ -36,14 +40,17 @@ function canRestoreFocusTo(el: HTMLElement | null): el is HTMLElement {
 
 export function WelcomeOnboardingModal({
   isOpen,
+  onSelectLanguage,
   onChooseGeminiSetup,
   onContinueWithEdge,
   onDismiss,
 }: WelcomeOnboardingModalProps) {
+  const { lang, setLang, messages } = useI18n();
   const [selectedChoice, setSelectedChoice] = useState<OnboardingChoice>("gemini");
   const [escNotice, setEscNotice] = useState(false);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const langGroupRef = useRef<HTMLDivElement | null>(null);
   const geminiCardRef = useRef<HTMLButtonElement | null>(null);
   const edgeCardRef = useRef<HTMLButtonElement | null>(null);
   const edgeSkipButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -195,36 +202,74 @@ export function WelcomeOnboardingModal({
             </span>
             <div>
               <h2 id="welcome-onboarding-title" className="text-base font-semibold text-ink-primary">
-                Kabin&apos;e Hoş Geldin
+                {messages.onboarding.title}
               </h2>
               <p className="text-xs text-ink-muted">
-                Simültane çeviri pratiğin hazır — başlamadan önce konuşmacı sesini seç
+                {messages.onboarding.subtitle}
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleCloseClick}
-            aria-label={
-              onDismiss
-                ? "Karşılama penceresini kapat"
-                : "Pencereyi kapat ve ücretsiz Edge ile devam et"
-            }
-            className="studio-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-control)] text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
-          >
-            <X className="h-4 w-4" aria-hidden="true" />
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <div
+              ref={langGroupRef}
+              role="radiogroup"
+              aria-label={messages.settings.languageAria}
+              className="relative inline-grid grid-cols-2 items-center rounded-[var(--radius-control)] border border-line-subtle bg-surface-input p-0.5"
+            >
+              <SlidingThumb containerRef={langGroupRef} activeKey={lang} />
+              {UI_LANGUAGES.map((code) => {
+                const isActive = lang === code;
+                return (
+                  <button
+                    key={code}
+                    type="button"
+                    role="radio"
+                    aria-checked={isActive}
+                    data-segment-key={code}
+                    title={messages.common.languageNames[code]}
+                    onClick={() => {
+                      if (onSelectLanguage) {
+                        onSelectLanguage(code);
+                      } else {
+                        setLang(code);
+                      }
+                    }}
+                    className={`studio-btn relative z-10 rounded-[6px] px-2 py-1 font-mono text-[11px] font-medium ${
+                      isActive
+                        ? "font-semibold text-accent-amber"
+                        : "text-ink-muted hover:text-ink-primary"
+                    }`}
+                  >
+                    {messages.common.languageShort[code]}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleCloseClick}
+              aria-label={
+                onDismiss
+                  ? messages.onboarding.closeAria
+                  : messages.onboarding.closeFallbackAria
+              }
+              className="studio-btn flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-control)] text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         <div className="studio-scrollbar overscroll-contain flex-1 space-y-4 overflow-y-auto px-5 py-4">
           <p className="text-sm leading-relaxed text-ink-secondary">
-            Kabin, yüklediğin metni gerçek bir konuşmacı gibi seslendirir ve sen çevirirken sesini kaydedip simülasyon miksi hazırlar. Aşağıdan kullanmak istediğin ses motorunu seçip onayla.
+            {messages.onboarding.intro}
           </p>
 
           <div
             role="radiogroup"
-            aria-label="Seslendirme motoru seçimi"
+            aria-label={messages.onboarding.engineChoiceAria}
             className="grid grid-cols-1 gap-3 sm:grid-cols-2"
           >
             <button
@@ -247,11 +292,11 @@ export function WelcomeOnboardingModal({
               <div className="flex w-full items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
                   <Sparkles className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-                  <span>Gemini Seslendirme</span>
+                  <span>{messages.onboarding.geminiTitle}</span>
                 </span>
                 <div className="flex items-center gap-1.5">
                   <span className="rounded-[var(--radius-chip)] bg-accent-amber-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-amber">
-                    Önerilen
+                    {messages.onboarding.recommended}
                   </span>
                   <span
                     aria-hidden="true"
@@ -269,15 +314,15 @@ export function WelcomeOnboardingModal({
               <ul className="space-y-1.5 text-xs leading-relaxed text-ink-secondary">
                 <li className="flex items-start gap-1.5">
                   <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
-                  <span>Daha doğal vurgu, nefes ve konuşma ritmi</span>
+                  <span>{messages.onboarding.geminiBullet1}</span>
                 </li>
                 <li className="flex items-start gap-1.5">
                   <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
-                  <span>6 stüdyo konuşmacı profili (Diplomatik, Zirve, Haber Spikeri…)</span>
+                  <span>{messages.onboarding.geminiBullet2}</span>
                 </li>
                 <li className="flex items-start gap-1.5">
                   <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
-                  <span>Google hesabınla 1 dakikada ücretsiz alınır, kart gerekmez</span>
+                  <span>{messages.onboarding.geminiBullet3}</span>
                 </li>
               </ul>
             </button>
@@ -302,11 +347,11 @@ export function WelcomeOnboardingModal({
               <div className="flex w-full items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
                   <Volume2 className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
-                  <span>Edge Seslendirme</span>
+                  <span>{messages.onboarding.edgeTitle}</span>
                 </span>
                 <div className="flex items-center gap-1.5">
                   <span className="rounded-[var(--radius-chip)] bg-surface-card px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-secondary">
-                    Hesap Gerekmez
+                    {messages.onboarding.noAccount}
                   </span>
                   <span
                     aria-hidden="true"
@@ -324,15 +369,15 @@ export function WelcomeOnboardingModal({
               <ul className="space-y-1.5 text-xs leading-relaxed text-ink-secondary">
                 <li className="flex items-start gap-1.5">
                   <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-emerald" aria-hidden="true" />
-                  <span>Hiç hesap veya kurulum yapmadan anında çalışır</span>
+                  <span>{messages.onboarding.edgeBullet1}</span>
                 </li>
                 <li className="flex items-start gap-1.5">
                   <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-emerald" aria-hidden="true" />
-                  <span>Çoklu İngilizce aksan ve Türkçe sesle sınırsız pratik</span>
+                  <span>{messages.onboarding.edgeBullet2}</span>
                 </li>
                 <li className="flex items-start gap-1.5">
                   <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-emerald" aria-hidden="true" />
-                  <span>İstediğin zaman Ayarlar&apos;dan Gemini&apos;ye geçebilirsin</span>
+                  <span>{messages.onboarding.edgeBullet3}</span>
                 </li>
               </ul>
             </button>
@@ -344,11 +389,11 @@ export function WelcomeOnboardingModal({
               aria-live="polite"
               className="rounded-[var(--radius-control)] border border-line-subtle bg-surface-input px-3 py-2 text-xs text-ink-secondary"
             >
-              Devam etmek için bir ses motoru seçip onayla ya da aşağıdan{" "}
+              {messages.onboarding.escNoticeBefore}{" "}
               <strong className="font-medium text-ink-primary">
-                Şimdilik ücretsiz Edge ile devam et
+                {messages.onboarding.skipWithEdge}
               </strong>{" "}
-              seçeneğini kullan.
+              {messages.onboarding.escNoticeAfter}
             </p>
           )}
         </div>
@@ -360,7 +405,7 @@ export function WelcomeOnboardingModal({
             onClick={onContinueWithEdge}
             className="studio-btn rounded-[var(--radius-control)] px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
           >
-            Şimdilik ücretsiz Edge ile devam et
+            {messages.onboarding.skipWithEdge}
           </button>
 
           <button
@@ -369,7 +414,9 @@ export function WelcomeOnboardingModal({
             className="studio-btn inline-flex items-center justify-center gap-2 rounded-[var(--radius-control)] bg-accent-amber px-4 py-2.5 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
           >
             <span>
-              {selectedChoice === "gemini" ? "Gemini Kurulumuna Geç" : "Edge ile Başla"}
+              {selectedChoice === "gemini"
+                ? messages.onboarding.proceedGemini
+                : messages.onboarding.proceedEdge}
             </span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>

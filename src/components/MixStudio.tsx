@@ -36,6 +36,8 @@ import {
   saveSessionMp3,
   updateSessionMix,
 } from "../lib/tauriApi";
+import { resolveToneLabel, useI18n } from "../i18n";
+import type { Messages } from "../i18n";
 import { SPEED_PRESETS } from "../types/app";
 import type { MixSettings, SessionMetadata, UiMode } from "../types/app";
 import { SlidingThumb } from "./SlidingIndicator";
@@ -82,60 +84,44 @@ type PlaybackSpeedOption = 0.75 | 1 | 1.25 | 1.5;
 
 const PLAYBACK_SPEED_OPTIONS: readonly PlaybackSpeedOption[] = [0.75, 1, 1.25, 1.5];
 
-const ERROR_MARKER_META: ReadonlyArray<{
+const ERROR_MARKER_STYLE: ReadonlyArray<{
   id: ErrorMarkerCategory;
-  label: string;
-  shortLabel: string;
   pillClass: string;
   pinColor: string;
 }> = [
   {
     id: "omission",
-    label: "Atlama / Omission",
-    shortLabel: "Atlama",
     pillClass: "border-studio-crimson-border bg-studio-crimson-soft text-studio-crimson",
     pinColor: "var(--color-studio-crimson)",
   },
   {
     id: "number",
-    label: "Sayı",
-    shortLabel: "Sayı",
     pillClass: "border-accent-amber-border bg-accent-amber-soft text-accent-amber",
     pinColor: "var(--color-accent-amber)",
   },
   {
     id: "terminology",
-    label: "Terminoloji",
-    shortLabel: "Terim",
     pillClass: "border-studio-emerald-border bg-studio-emerald-soft text-studio-emerald",
     pinColor: "var(--color-studio-emerald)",
   },
   {
     id: "filler",
-    label: "Dolgu Ses",
-    shortLabel: "Dolgu",
     pillClass: "border-line-strong bg-surface-raised text-ink-secondary",
     pinColor: "var(--color-ink-secondary)",
   },
   {
     id: "decalage",
-    label: "Décalage",
-    shortLabel: "Décalage",
     pillClass: "border-accent-amber-border bg-surface-card text-accent-amber",
     pinColor: "var(--color-ink-primary)",
   },
 ];
 
-const RUBRIC_CRITERIA: ReadonlyArray<{
-  key: RubricCriterionKey;
-  label: string;
-  hint: string;
-}> = [
-  { key: "meaning", label: "Anlam", hint: "Kaynak mesajın bütünlüğü ve doğruluğu" },
-  { key: "fluency", label: "Akıcılık", hint: "Kesintisiz ritim ve doğal sözdizimi" },
-  { key: "terminology", label: "Terminoloji", hint: "Alan terimleri ve tutarlı karşılıklar" },
-  { key: "diction", label: "Diksiyon", hint: "Net telaffuz, vurgu ve ses kontrolü" },
-  { key: "numbers", label: "Sayılar", hint: "Rakam, yüzde, tarih ve özel isim aktarımı" },
+const RUBRIC_CRITERION_KEYS: readonly RubricCriterionKey[] = [
+  "meaning",
+  "fluency",
+  "terminology",
+  "diction",
+  "numbers",
 ];
 
 const EMPTY_RUBRIC: SessionRubricScores = {
@@ -166,7 +152,7 @@ function readStoredMarkers(sessionId: string): SessionErrorMarker[] {
     if (!Array.isArray(parsed)) {
       return [];
     }
-    const validCategories = new Set<string>(ERROR_MARKER_META.map((m) => m.id));
+    const validCategories = new Set<string>(ERROR_MARKER_STYLE.map((m) => m.id));
     const sanitized: SessionErrorMarker[] = [];
     for (const item of parsed) {
       if (!item || typeof item !== "object") {
@@ -309,25 +295,27 @@ function writeStoredWavBaseline(sessionId: string, baseline: MixSettings | null)
   }
 }
 
-function formatEngineLabel(engineId: string): string {
+function formatEngineLabel(
+  engineId: string,
+  engines: Messages["common"]["engines"],
+): string {
   const normalized = engineId.trim().toLowerCase();
   if (normalized === "external") {
-    return "Harici Ses";
+    return engines.external;
   }
   if (normalized === "gemini-lite" || normalized.includes("flash-lite")) {
-    return "Gemini Flash-Lite";
+    return engines.geminiLite;
+  }
+  if (normalized.includes("2.5")) {
+    return engines.geminiLegacy;
   }
   if (normalized === "gemini-flash" || normalized.includes("gemini")) {
-    return "Gemini Flash";
+    return engines.geminiFlash;
   }
   if (normalized === "edge" || normalized.includes("edge")) {
-    return "Edge Seslendirme";
+    return engines.edge;
   }
   return engineId;
-}
-
-function formatWpmTr(wpmLabel: string): string {
-  return wpmLabel.replace(/WPM/i, "kelime/dk");
 }
 
 function formatTime(seconds: number): string {
@@ -335,20 +323,6 @@ function formatTime(seconds: number): string {
   const mins = Math.floor(safe / 60);
   const secs = safe % 60;
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-}
-
-function formatDateTr(isoString: string): string {
-  const parsed = new Date(isoString);
-  if (Number.isNaN(parsed.getTime())) {
-    return isoString;
-  }
-  return parsed.toLocaleString("tr-TR", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
 }
 
 export function MixStudio({
@@ -365,8 +339,15 @@ export function MixStudio({
   onRubricChange,
   uiMode = "detailed",
 }: MixStudioProps) {
+  const { lang, messages, t, tp, format } = useI18n();
   const isSimple = uiMode === "simple";
   const isDetailed = uiMode === "detailed";
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const formatRef = useRef(format);
+  formatRef.current = format;
+  const tRef = useRef(t);
+  tRef.current = t;
   const [mixSettings, setMixSettings] = useState<MixSettings>(() => extractMixSettings(session));
   const [draftSyncOffsetMs, setDraftSyncOffsetMs] = useState<number>(session.syncOffsetMs);
   const [wavSavedSettings, setWavSavedSettings] = useState<MixSettings>(() =>
@@ -402,7 +383,10 @@ export function MixStudio({
 
   const [isExportingWav, setIsExportingWav] = useState(false);
   const [exportingMp3Target, setExportingMp3Target] = useState<"mix.mp3" | "clean.mp3" | null>(null);
-  const [exportNotice, setExportNotice] = useState<{ fileName: string; detail: string } | null>(null);
+  const [exportNotice, setExportNotice] = useState<{
+    fileName: string;
+    kind: "wav" | "mp3";
+  } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const previewRef = useRef<DualTrackPreview | null>(null);
@@ -600,9 +584,7 @@ export function MixStudio({
         const origPath = targetSession.originalAudioPath.trim();
         const cleanPath = targetSession.cleanAudioPath.trim();
         if (!origPath || !cleanPath) {
-          throw new Error(
-            "Oturum ses dosyaları klasörde bulunamadı. Dosyaları geri yüklediysen Tekrar Dene düğmesine tıkla.",
-          );
+          throw new Error(messagesRef.current.mix.errors.missingSessionAudio);
         }
         const [origBytes, cleanBytes] = await Promise.all([
           readBinaryFile(origPath),
@@ -645,7 +627,9 @@ export function MixStudio({
       } catch (err) {
         if (!cancelled) {
           setLoadError(
-            err instanceof Error ? err.message : "Oturum ses dosyaları yüklenemedi.",
+            err instanceof Error && err.message
+              ? formatRef.current.backendMessage(err.message)
+              : messagesRef.current.mix.errors.loadAudioFailed,
           );
         }
       } finally {
@@ -676,8 +660,8 @@ export function MixStudio({
     reconcileLoopForDuration,
   ]);
 
-  const showToast = useCallback((fileName: string, detail: string) => {
-    setExportNotice({ fileName, detail });
+  const showToast = useCallback((fileName: string, kind: "wav" | "mp3") => {
+    setExportNotice({ fileName, kind });
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
@@ -793,7 +777,11 @@ export function MixStudio({
               return;
             }
             setIsPlaying(false);
-            setActionError(err instanceof Error ? err.message : "Önizleme oynatılamadı.");
+            setActionError(
+              err instanceof Error && err.message
+                ? formatRef.current.backendMessage(err.message)
+                : messagesRef.current.mix.errors.previewFailed,
+            );
           },
         });
       } catch (err) {
@@ -801,7 +789,11 @@ export function MixStudio({
           return;
         }
         setIsPlaying(false);
-        setActionError(err instanceof Error ? err.message : "Önizleme oynatılamadı.");
+        setActionError(
+          err instanceof Error && err.message
+            ? formatRef.current.backendMessage(err.message)
+            : messagesRef.current.mix.errors.previewFailed,
+        );
       }
     },
     [commitCurrentSec, updatePlayheadDom],
@@ -1222,7 +1214,7 @@ export function MixStudio({
       }
       wavSavedSettingsRef.current = settingsSnapshot;
       setWavSavedSettings(settingsSnapshot);
-      showToast("mix.wav", "güncellendi ve oturum klasörüne kaydedildi.");
+      showToast("mix.wav", "wav");
     } catch (err) {
       if (
         controller.signal.aborted ||
@@ -1231,7 +1223,11 @@ export function MixStudio({
       ) {
         return;
       }
-      setActionError(err instanceof Error ? err.message : "Miks yeniden dışa aktarılamadı.");
+      setActionError(
+        err instanceof Error && err.message
+          ? formatRef.current.backendMessage(err.message)
+          : messagesRef.current.mix.errors.exportMixFailed,
+      );
     } finally {
       const isCurrentExport = exportAbortRef.current === controller;
       if (isCurrentExport) {
@@ -1310,7 +1306,7 @@ export function MixStudio({
       if (controller.signal.aborted || activeSessionIdRef.current !== activeSessionId) {
         return;
       }
-      showToast(target, "oturum klasörüne kaydedildi.");
+      showToast(target, "mp3");
     } catch (err) {
       if (
         controller.signal.aborted ||
@@ -1319,7 +1315,11 @@ export function MixStudio({
       ) {
         return;
       }
-      setActionError(err instanceof Error ? err.message : `${target} dışa aktarılamadı.`);
+      setActionError(
+        err instanceof Error && err.message
+          ? formatRef.current.backendMessage(err.message)
+          : tRef.current(messagesRef.current.mix.errors.exportFileFailed, { fileName: target }),
+      );
     } finally {
       const isCurrentExport = exportAbortRef.current === controller;
       if (isCurrentExport) {
@@ -1336,7 +1336,11 @@ export function MixStudio({
     try {
       await openPathInExplorer(session.folderPath);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Klasör açılamadı.");
+      setActionError(
+        err instanceof Error && err.message
+          ? formatRef.current.backendMessage(err.message)
+          : messagesRef.current.mix.errors.openFolderFailed,
+      );
     }
   };
 
@@ -1483,17 +1487,19 @@ export function MixStudio({
             {!isSimple && (
               <>
                 <span className="rounded-md border border-accent-amber-border bg-accent-amber-soft px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-accent-amber">
-                  Deneme #{session.attemptNumber}
+                  {t(messages.mix.attemptBadge, { attempt: session.attemptNumber })}
                 </span>
                 <span className="font-mono text-xs text-ink-muted">
-                  {session.language === "tr-en" ? "TR → EN" : "EN → TR"}
+                  {session.language === "tr-en"
+                    ? messages.common.directions.trEn
+                    : messages.common.directions.enTr}
                 </span>
                 {!isExternalSession && (
                   <>
                     <span className="text-xs text-ink-muted">·</span>
                     <span className="text-xs tabular-nums text-ink-muted">
                       {speedPreset
-                        ? `${speedPreset.label} (${formatWpmTr(speedPreset.wpmLabel)})`
+                        ? `${messages.speeds[speedPreset.id].label} (${format.wpm(speedPreset.targetWpm)})`
                         : session.speed}
                     </span>
                   </>
@@ -1501,13 +1507,15 @@ export function MixStudio({
                 <span className="text-xs text-ink-muted">·</span>
               </>
             )}
-            <span className="text-xs tabular-nums text-ink-muted">{formatDateTr(session.createdAt)}</span>
+            <span className="text-xs tabular-nums text-ink-muted">
+              {format.date(session.createdAt)}
+            </span>
             {isDetailed && session.peekStats && session.peekStats.peekCount > 0 && (
               <span className="inline-flex items-center gap-1 rounded-md border border-line-subtle bg-surface-input px-2 py-0.5 font-mono text-[11px] tabular-nums text-ink-secondary">
                 <Eye className="h-3 w-3 text-accent-amber" aria-hidden="true" />
-                Göz atma: {session.peekStats.peekCount}
+                {t(messages.mix.peeksBadge, { count: session.peekStats.peekCount })}
                 {session.peekStats.totalPeekDurationSec > 0
-                  ? ` (${Math.round(session.peekStats.totalPeekDurationSec)} sn)`
+                  ? ` (${format.secondsShort(session.peekStats.totalPeekDurationSec)})`
                   : ""}
               </span>
             )}
@@ -1517,8 +1525,10 @@ export function MixStudio({
           </h2>
           {isDetailed && (
             <p className="mt-0.5 font-mono text-xs text-ink-muted">
-              Motor: {formatEngineLabel(session.engineUsed)}
-              {!isExternalSession && !isEdgeSession && ` · Profil: ${session.tone || "Standart"}`}
+              {messages.mix.enginePrefix} {formatEngineLabel(session.engineUsed, messages.common.engines)}
+              {!isExternalSession &&
+                !isEdgeSession &&
+                ` · ${messages.mix.profilePrefix} ${resolveToneLabel(session.tone, lang)}`}
             </p>
           )}
         </div>
@@ -1531,7 +1541,7 @@ export function MixStudio({
               className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-subtle bg-surface-card px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-default hover:bg-surface-raised"
             >
               <FolderOpen className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-              Klasörü Aç
+              {messages.mix.openFolder}
             </button>
           )}
 
@@ -1542,7 +1552,7 @@ export function MixStudio({
             className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-accent-amber-border bg-accent-amber-soft px-3.5 py-2 text-xs font-semibold text-accent-amber hover:bg-accent-amber-soft-hover disabled:cursor-not-allowed disabled:opacity-45"
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            Aynı Metinle Yeni Deneme
+            {messages.mix.retrySameText}
           </button>
         </div>
       </div>
@@ -1564,18 +1574,18 @@ export function MixStudio({
               type="button"
               onClick={handleTogglePlay}
               disabled={isLoadingAudio || Boolean(loadError)}
-              aria-label={isPlaying ? "Duraklat (Space)" : "Oynat (Space)"}
+              aria-label={isPlaying ? messages.mix.pauseAria : messages.mix.playAria}
               className="studio-btn inline-flex h-10 items-center gap-2 rounded-[10px] border border-line-default bg-surface-raised px-3.5 text-xs font-semibold text-ink-primary hover:border-line-strong disabled:opacity-45"
             >
               {isPlaying ? (
                 <>
                   <Pause className="h-3.5 w-3.5 fill-current text-accent-amber" aria-hidden="true" />
-                  Duraklat
+                  {messages.mix.pause}
                 </>
               ) : (
                 <>
                   <Play className="h-3.5 w-3.5 fill-current text-accent-amber" aria-hidden="true" />
-                  Oynat
+                  {messages.mix.play}
                 </>
               )}
               <kbd className="studio-kbd">Space</kbd>
@@ -1585,7 +1595,7 @@ export function MixStudio({
               type="button"
               onClick={handleStop}
               disabled={isLoadingAudio || Boolean(loadError) || (!isPlaying && currentSec === 0)}
-              aria-label="Başa sar"
+              aria-label={messages.mix.rewindToStartAria}
               className="studio-btn flex h-10 w-10 items-center justify-center rounded-[10px] border border-line-default bg-surface-raised text-ink-secondary hover:text-ink-primary disabled:opacity-45"
             >
               <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
@@ -1593,7 +1603,7 @@ export function MixStudio({
 
             <div className="ml-1">
               <h3 id="mix-waveform-heading" className="text-sm font-semibold text-ink-primary">
-                Çift Kanallı Miks Önizleme
+                {messages.mix.previewHeading}
               </h3>
               <p className="font-mono text-xs tabular-nums text-ink-secondary">
                 {formatTime(currentSec)} / {formatTime(durationSec)}
@@ -1605,7 +1615,7 @@ export function MixStudio({
             {!isSimple && (
               <div
                 role="group"
-                aria-label="Oynatma hızı"
+                aria-label={messages.mix.playbackRateAria}
                 className="inline-flex items-center gap-0.5 rounded-lg bg-surface-input p-1 text-xs"
               >
                 <Gauge className="mx-1 h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
@@ -1625,7 +1635,7 @@ export function MixStudio({
                           : "text-ink-muted hover:text-ink-secondary"
                       }`}
                     >
-                      {rate === 1 ? "1.0x" : `${rate}x`}
+                      {`${format.decimal(rate, 2, rate === 1 ? 1 : 0)}x`}
                     </button>
                   ))}
                 </div>
@@ -1635,7 +1645,7 @@ export function MixStudio({
             {isDetailed && (
               <div
                 role="group"
-                aria-label="A-B döngü kontrolü"
+                aria-label={messages.mix.abLoopAria}
                 className="inline-flex items-center gap-1 rounded-lg bg-surface-input p-1 text-xs"
               >
                 <button
@@ -1647,7 +1657,7 @@ export function MixStudio({
                       ? "bg-accent-amber-soft text-accent-amber"
                       : "text-ink-muted hover:text-ink-primary"
                   }`}
-                  title="Döngü başlangıç noktası (A)"
+                  title={messages.mix.loopStartTitle}
                 >
                   A{loopA !== null ? ` ${formatTime(loopA)}` : ""}
                 </button>
@@ -1660,7 +1670,7 @@ export function MixStudio({
                       ? "bg-accent-amber-soft text-accent-amber"
                       : "text-ink-muted hover:text-ink-primary"
                   }`}
-                  title="Döngü bitiş noktası (B)"
+                  title={messages.mix.loopEndTitle}
                 >
                   B{loopB !== null ? ` ${formatTime(loopB)}` : ""}
                 </button>
@@ -1676,13 +1686,13 @@ export function MixStudio({
                       }
                     }}
                     aria-pressed={loopEnabled}
-                    aria-label="A-B döngüsünü aç veya kapat"
+                    aria-label={messages.mix.loopToggleAria}
                     title={
                       Math.abs(loopB - loopA) < MIN_LOOP_SPAN_SEC
-                        ? "Döngü aralığı en az 0,25 saniye olmalıdır"
+                        ? messages.mix.loopMinSpanTitle
                         : loopEnabled
-                          ? "A-B döngüsü açık"
-                          : "A-B döngüsü kapalı"
+                          ? messages.mix.loopOnTitle
+                          : messages.mix.loopOffTitle
                     }
                     className={`studio-btn inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
                       loopEnabled
@@ -1697,8 +1707,8 @@ export function MixStudio({
                   <button
                     type="button"
                     onClick={handleClearLoop}
-                    aria-label="A-B döngüsünü temizle"
-                    title="A-B döngüsünü temizle"
+                    aria-label={messages.mix.loopClearAria}
+                    title={messages.mix.loopClearAria}
                     className="studio-btn flex h-6 w-6 items-center justify-center rounded-md text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
                   >
                     <X className="h-3 w-3" aria-hidden="true" />
@@ -1710,7 +1720,7 @@ export function MixStudio({
             <div
               ref={monitorModeGroupRef}
               role="group"
-              aria-label="Dinleme kanalı seçimi"
+              aria-label={messages.mix.monitorChannelAria}
               className="relative inline-flex items-center gap-1 rounded-lg bg-surface-input p-1 text-xs"
             >
               <SlidingThumb
@@ -1729,7 +1739,7 @@ export function MixStudio({
                     : "text-ink-muted hover:text-ink-secondary"
                 }`}
               >
-                Miks
+                {messages.mix.monitorMix}
               </button>
               <button
                 type="button"
@@ -1743,7 +1753,7 @@ export function MixStudio({
                 }`}
               >
                 <span className="h-2 w-2 rounded-sm bg-accent-amber" />
-                Sadece Orijinal
+                {messages.mix.monitorOriginal}
               </button>
               <button
                 type="button"
@@ -1757,7 +1767,7 @@ export function MixStudio({
                 }`}
               >
                 <span className="h-2 w-2 rounded-sm bg-studio-emerald" />
-                Sadece Çeviri
+                {messages.mix.monitorTranslation}
               </button>
             </div>
           </div>
@@ -1766,7 +1776,7 @@ export function MixStudio({
         {isLoadingAudio ? (
           <div className="flex h-40 items-center justify-center gap-2.5 rounded-xl border border-line-subtle bg-surface-input text-xs text-ink-muted">
             <Loader2 className="h-4 w-4 animate-spin text-accent-amber" aria-hidden="true" />
-            Dalga formları hazırlanıyor…
+            {messages.mix.loadingWaveforms}
           </div>
         ) : loadError ? (
           <div
@@ -1786,7 +1796,7 @@ export function MixStudio({
               className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-default bg-surface-card px-3.5 py-2 text-xs font-medium text-ink-primary hover:bg-surface-raised"
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              Tekrar Dene
+              {messages.common.retry}
             </button>
           </div>
         ) : (
@@ -1798,7 +1808,7 @@ export function MixStudio({
               onPointerCancel={handleTimelinePointerCancel}
               role="slider"
               tabIndex={0}
-              aria-label="Miks zaman çizelgesi"
+              aria-label={messages.mix.timelineAria}
               aria-valuemin={0}
               aria-valuemax={Math.round(durationSec)}
               aria-valuenow={Math.round(currentSec)}
@@ -1838,22 +1848,22 @@ export function MixStudio({
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] text-ink-muted">
                     <span className="inline-flex items-center gap-2">
-                      <span>Orijinal Kanal</span>
+                      <span>{messages.mix.originalTrack}</span>
                       <span className="font-mono text-[10px] tabular-nums text-ink-secondary">
                         {formatTime(originalDurationSec)}
                       </span>
                       {monitorMode === "translation" && (
                         <span className="rounded border border-line-subtle bg-surface-card px-1.5 py-0.5 text-[10px] text-ink-muted">
-                          Sessizde
+                          {messages.mix.mutedBadge}
                         </span>
                       )}
                     </span>
                     <span className="font-mono tabular-nums">
                       {monitorMode === "original"
-                        ? "Solo"
+                        ? messages.mix.soloBadge
                         : monitorMode === "translation"
-                          ? "%0"
-                          : `%${Math.round(mixSettings.originalGain * 100)}`}
+                          ? format.percent(0)
+                          : format.percent(Math.round(mixSettings.originalGain * 100))}
                     </span>
                   </div>
                   <div className="flex h-14 items-center gap-[2px]">
@@ -1893,22 +1903,22 @@ export function MixStudio({
                 <div className="space-y-1 border-t border-line-subtle pt-2.5">
                   <div className="flex items-center justify-between text-[11px] text-ink-muted">
                     <span className="inline-flex items-center gap-2">
-                      <span>Çeviri Kanalı</span>
+                      <span>{messages.mix.translationTrack}</span>
                       <span className="font-mono text-[10px] tabular-nums text-ink-secondary">
                         {formatTime(translationDurationSec)}
                       </span>
                       {monitorMode === "original" && (
                         <span className="rounded border border-line-subtle bg-surface-card px-1.5 py-0.5 text-[10px] text-ink-muted">
-                          Sessizde
+                          {messages.mix.mutedBadge}
                         </span>
                       )}
                     </span>
                     <span className="font-mono tabular-nums">
                       {monitorMode === "translation"
-                        ? "Solo"
+                        ? messages.mix.soloBadge
                         : monitorMode === "original"
-                          ? "%0"
-                          : `%${Math.round(mixSettings.translationGain * 100)}`}
+                          ? format.percent(0)
+                          : format.percent(Math.round(mixSettings.translationGain * 100))}
                     </span>
                   </div>
                   <div className="flex h-14 items-center gap-[2px]">
@@ -1948,19 +1958,20 @@ export function MixStudio({
                 {isDetailed &&
                   durationSec > 0 &&
                   markers.map((marker) => {
-                    const meta =
-                      ERROR_MARKER_META.find((item) => item.id === marker.category) ??
-                      ERROR_MARKER_META[0];
+                    const style =
+                      ERROR_MARKER_STYLE.find((item) => item.id === marker.category) ??
+                      ERROR_MARKER_STYLE[0];
+                    const categoryMeta = messages.mix.markerCategories[style.id];
                     const pct = Math.max(0, Math.min(100, (marker.timeSec / durationSec) * 100));
                     return (
                       <span
                         key={marker.id}
                         aria-hidden="true"
-                        title={`${formatTime(marker.timeSec)} · ${meta.label}${marker.note ? `: ${marker.note}` : ""}`}
+                        title={`${formatTime(marker.timeSec)} · ${categoryMeta.label}${marker.note ? `: ${marker.note}` : ""}`}
                         className="pointer-events-none absolute bottom-0 top-0 z-10 w-[2px] opacity-80"
                         style={{
                           left: `clamp(0px, calc(${pct}% - 1px), calc(100% - 2px))`,
-                          backgroundColor: meta.pinColor,
+                          backgroundColor: style.pinColor,
                         }}
                       />
                     );
@@ -1979,10 +1990,10 @@ export function MixStudio({
 
             {!isSimple && (
               <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
-                <span>Dalga formu üzerinde tıklayıp sürükleyerek istediğin ana sarabilirsin.</span>
+                <span>{messages.mix.scrubHint}</span>
                 <span className="font-mono">
                   <kbd className="studio-kbd mr-1">←</kbd>
-                  <kbd className="studio-kbd mr-1">→</kbd> ±5 sn
+                  <kbd className="studio-kbd mr-1">→</kbd> {messages.mix.seekHint}
                 </span>
               </div>
             )}
@@ -1998,22 +2009,20 @@ export function MixStudio({
             </span>
             <div>
               <h3 id="mix-controls-heading" className="text-sm font-semibold text-ink-primary">
-                Miks ve Senkron Konsolu
+                {messages.mix.consoleHeading}
               </h3>
-              <p className="text-xs text-ink-muted">
-                Değişiklikler anlık olarak önizlemeye yansır
-              </p>
+              <p className="text-xs text-ink-muted">{messages.mix.consoleSubtitle}</p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {hasUnsavedMix ? (
               <span className="rounded-md border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-[11px] font-medium text-accent-amber">
-                Kaydedilmemiş miks değişikliği
+                {messages.mix.unsavedMixBadge}
               </span>
             ) : isDetailed && hasUnsavedWav ? (
               <span className="rounded-md border border-line-default bg-surface-raised px-2.5 py-1 text-[11px] font-medium text-ink-secondary">
-                MP3 güncel · WAV eski ayarlarda
+                {messages.mix.wavOutdatedBadge}
               </span>
             ) : null}
             <button
@@ -2023,7 +2032,7 @@ export function MixStudio({
               className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-default bg-surface-raised px-3 py-1.5 text-xs font-medium text-ink-secondary hover:border-line-strong hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              Varsayılana Sıfırla
+              {messages.mix.resetDefaults}
             </button>
           </div>
         </div>
@@ -2032,10 +2041,10 @@ export function MixStudio({
           <div className="space-y-2.5 rounded-xl bg-surface-input p-4">
             <div className="flex items-center justify-between">
               <label htmlFor="mix-orig-slider" className="text-xs font-medium text-ink-secondary">
-                Orijinal Konuşma
+                {messages.mix.originalSpeech}
               </label>
               <span className="font-mono text-sm font-semibold tabular-nums text-accent-amber">
-                %{Math.round(mixSettings.originalGain * 100)}
+                {format.percent(Math.round(mixSettings.originalGain * 100))}
               </span>
             </div>
             <input
@@ -2046,7 +2055,7 @@ export function MixStudio({
               step={1}
               disabled={isLoadingAudio || Boolean(loadError)}
               value={Math.round(mixSettings.originalGain * 100)}
-              aria-valuetext={`Yüzde ${Math.round(mixSettings.originalGain * 100)}`}
+              aria-valuetext={format.percentAria(Math.round(mixSettings.originalGain * 100))}
               onChange={(event) =>
                 updateMixField({ originalGain: Number(event.target.value) / 100 })
               }
@@ -2058,19 +2067,23 @@ export function MixStudio({
               className="studio-range studio-range-amber disabled:cursor-not-allowed disabled:opacity-45"
             />
             <div className="flex justify-between font-mono text-[10px] tabular-nums text-ink-muted">
-              <span>%0</span>
-              <span>Varsayılan %{Math.round(defaultOriginalGain * 100)}</span>
-              <span>%100</span>
+              <span>{format.percent(0)}</span>
+              <span>
+                {t(messages.mix.defaultPercent, {
+                  percent: format.percent(Math.round(defaultOriginalGain * 100)),
+                })}
+              </span>
+              <span>{format.percent(100)}</span>
             </div>
           </div>
 
           <div className="space-y-2.5 rounded-xl bg-surface-input p-4">
             <div className="flex items-center justify-between">
               <label htmlFor="mix-trans-slider" className="text-xs font-medium text-ink-secondary">
-                Çeviri Sesim
+                {messages.mix.myTranslation}
               </label>
               <span className="font-mono text-sm font-semibold tabular-nums text-studio-emerald">
-                %{Math.round(mixSettings.translationGain * 100)}
+                {format.percent(Math.round(mixSettings.translationGain * 100))}
               </span>
             </div>
             <input
@@ -2081,7 +2094,7 @@ export function MixStudio({
               step={1}
               disabled={isLoadingAudio || Boolean(loadError)}
               value={Math.round(mixSettings.translationGain * 100)}
-              aria-valuetext={`Yüzde ${Math.round(mixSettings.translationGain * 100)}`}
+              aria-valuetext={format.percentAria(Math.round(mixSettings.translationGain * 100))}
               onChange={(event) =>
                 updateMixField({ translationGain: Number(event.target.value) / 100 })
               }
@@ -2093,9 +2106,13 @@ export function MixStudio({
               className="studio-range studio-range-emerald disabled:cursor-not-allowed disabled:opacity-45"
             />
             <div className="flex justify-between font-mono text-[10px] tabular-nums text-ink-muted">
-              <span>%0</span>
-              <span>Varsayılan %{Math.round(defaultTranslationGain * 100)}</span>
-              <span>%150</span>
+              <span>{format.percent(0)}</span>
+              <span>
+                {t(messages.mix.defaultPercent, {
+                  percent: format.percent(Math.round(defaultTranslationGain * 100)),
+                })}
+              </span>
+              <span>{format.percent(150)}</span>
             </div>
           </div>
 
@@ -2103,7 +2120,7 @@ export function MixStudio({
             <div className="space-y-2.5 rounded-xl bg-surface-input p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor="mix-sync-slider" className="min-w-0 text-xs font-medium text-ink-secondary">
-                  Senkron İnce Ayarı
+                  {messages.mix.syncOffsetLabel}
                 </label>
                 <div className="flex items-center gap-1.5">
                   {draftSyncOffsetMs !== 0 && (
@@ -2113,11 +2130,11 @@ export function MixStudio({
                       onClick={() => commitSyncOffsetImmediate(0)}
                       className="studio-btn inline-flex min-h-[24px] items-center rounded border border-line-subtle bg-surface-card px-2 py-0.5 font-mono text-[11px] text-ink-secondary hover:border-line-default hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
                     >
-                      Sıfırla
+                      {messages.common.reset}
                     </button>
                   )}
                   <span className="font-mono text-sm font-semibold tabular-nums text-ink-primary">
-                    {draftSyncOffsetMs > 0 ? `+${draftSyncOffsetMs} ms` : `${draftSyncOffsetMs} ms`}
+                    {format.signedMs(draftSyncOffsetMs)}
                   </span>
                 </div>
               </div>
@@ -2129,7 +2146,7 @@ export function MixStudio({
                 step={10}
                 disabled={isLoadingAudio || Boolean(loadError)}
                 value={draftSyncOffsetMs}
-                aria-valuetext={`${draftSyncOffsetMs > 0 ? `+${draftSyncOffsetMs}` : draftSyncOffsetMs} milisaniye`}
+                aria-valuetext={format.signedMsAria(draftSyncOffsetMs)}
                 onChange={(event) => {
                   syncSliderTouchedRef.current = true;
                   scheduleSyncOffsetChange(Number(event.target.value));
@@ -2151,9 +2168,9 @@ export function MixStudio({
                 className="studio-range studio-range-neutral disabled:cursor-not-allowed disabled:opacity-45"
               />
               <div className="flex justify-between font-mono text-[10px] tabular-nums text-ink-muted">
-                <span>-500 ms</span>
-                <span>0 ms</span>
-                <span>+500 ms</span>
+                <span>{messages.mix.syncBoundsStart}</span>
+                <span>{messages.mix.syncBoundsCenter}</span>
+                <span>{messages.mix.syncBoundsEnd}</span>
               </div>
             </div>
           )}
@@ -2171,10 +2188,10 @@ export function MixStudio({
             >
               <div>
                 <span className="block text-xs font-semibold text-ink-primary">
-                  Ses Yüksekliği Dengeleme
+                  {messages.mix.normalizeLabel}
                 </span>
                 <span className="mt-0.5 block text-[11px] text-ink-muted">
-                  İki kanalın ses düzeyini dengeler
+                  {messages.mix.normalizeDesc}
                 </span>
               </div>
               <span
@@ -2205,10 +2222,10 @@ export function MixStudio({
             >
               <div>
                 <span className="block text-xs font-semibold text-ink-primary">
-                  Hafif Stereo Ayrım
+                  {messages.mix.stereoSplitLabel}
                 </span>
                 <span className="mt-0.5 block text-[11px] text-ink-muted">
-                  Orijinal konuşmayı hafif sola, çeviri sesini hafif sağa yerleştirir
+                  {messages.mix.stereoSplitDesc}
                 </span>
               </div>
               <span
@@ -2246,7 +2263,9 @@ export function MixStudio({
                   <FileAudio className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
                 <span>
-                  {exportingMp3Target === "mix.mp3" ? "MP3 Hazırlanıyor…" : "Miks MP3 Kaydet"}
+                  {exportingMp3Target === "mix.mp3"
+                    ? messages.mix.exportingMp3
+                    : messages.mix.exportMixMp3}
                 </span>
               </button>
 
@@ -2257,7 +2276,7 @@ export function MixStudio({
                   className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-subtle bg-surface-raised px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-default"
                 >
                   <FolderOpen className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-                  Klasörü Aç
+                  {messages.mix.openFolder}
                 </button>
               )}
 
@@ -2274,7 +2293,9 @@ export function MixStudio({
                     <FileAudio className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
                   )}
                   <span>
-                    {exportingMp3Target === "clean.mp3" ? "MP3 Hazırlanıyor…" : "Temiz Ses MP3"}
+                    {exportingMp3Target === "clean.mp3"
+                      ? messages.mix.exportingMp3
+                      : messages.mix.exportCleanMp3}
                   </span>
                 </button>
               )}
@@ -2296,7 +2317,9 @@ export function MixStudio({
                 ) : (
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                <span>{isExportingWav ? "Dışa Aktarılıyor…" : "WAV Miksini Güncelle"}</span>
+                <span>
+                  {isExportingWav ? messages.mix.exportingWav : messages.mix.updateMixWav}
+                </span>
               </button>
             )}
           </div>
@@ -2316,7 +2339,9 @@ export function MixStudio({
                   >
                     {exportNotice.fileName}
                   </code>{" "}
-                  {exportNotice.detail}
+                  {exportNotice.kind === "wav"
+                    ? messages.mix.toastMixWavDetail
+                    : messages.mix.toastMp3Detail}
                 </span>
               </span>
               <button
@@ -2325,7 +2350,7 @@ export function MixStudio({
                 className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-studio-emerald-border bg-surface-card px-2.5 py-1 text-xs font-semibold text-studio-emerald hover:bg-surface-raised"
               >
                 <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                Klasörü Aç
+                {messages.mix.openFolder}
               </button>
             </div>
           )}
@@ -2333,11 +2358,15 @@ export function MixStudio({
           <p className="text-xs text-ink-muted">
             {isDetailed ? (
               <>
-                MP3 paylaşım için <span translate="no">128 kbps</span> kaydedilir; güncel ayarları kayıpsız saklamak için WAV miksini ayrıca güncelleyebilirsin.
+                {messages.mix.exportHintDetailedBefore}{" "}
+                <span translate="no">128 kbps</span>{" "}
+                {messages.mix.exportHintDetailedAfter}
               </>
             ) : (
               <>
-                MP3 paylaşım için <span translate="no">128 kbps</span> olarak oturum klasörüne kaydedilir.
+                {messages.mix.exportHintSimpleBefore}{" "}
+                <span translate="no">128 kbps</span>{" "}
+                {messages.mix.exportHintSimpleAfter}
               </>
             )}
           </p>
@@ -2354,34 +2383,34 @@ export function MixStudio({
               </span>
               <div>
                 <h3 id="error-markers-heading" className="text-sm font-semibold text-ink-primary">
-                  Zaman Damgalı Hata İşaretleri
+                  {messages.mix.markersHeading}
                 </h3>
                 <p className="text-[11px] text-ink-muted">
-                  Aktif saniyeyi ({formatTime(currentSec)}) tek tıkla işaretle
+                  {t(messages.mix.markersSubtitle, { time: formatTime(currentSec) })}
                 </p>
               </div>
             </div>
             {markers.length > 0 && (
               <span className="rounded-md bg-surface-raised px-2 py-0.5 font-mono text-[11px] tabular-nums text-ink-secondary">
-                {markers.length} işaret
+                {tp(messages.mix.markersCount, markers.length)}
               </span>
             )}
           </div>
 
           <div className="space-y-2">
             <label htmlFor="marker-note-input" className="sr-only">
-              Hata işareti kısa notu
+              {messages.mix.markerNoteInputLabel}
             </label>
             <input
               id="marker-note-input"
               type="text"
               value={markerNoteDraft}
               onChange={(event) => setMarkerNoteDraft(event.target.value)}
-              placeholder="İsteğe bağlı kısa not (örn. 65 milyar € atlandı)…"
+              placeholder={messages.mix.markerNotePlaceholder}
               className="studio-input w-full px-3 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted"
             />
             <div className="flex flex-wrap gap-1.5">
-              {ERROR_MARKER_META.map((item) => (
+              {ERROR_MARKER_STYLE.map((item) => (
                 <button
                   key={item.id}
                   type="button"
@@ -2389,7 +2418,7 @@ export function MixStudio({
                   onClick={() => handleAddMarker(item.id)}
                   className={`studio-btn inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium hover:brightness-110 disabled:opacity-45 ${item.pillClass}`}
                 >
-                  <span>+ {item.label}</span>
+                  <span>+ {messages.mix.markerCategories[item.id].label}</span>
                 </button>
               ))}
             </div>
@@ -2397,14 +2426,15 @@ export function MixStudio({
 
           {markers.length === 0 ? (
             <div className="rounded-lg border border-dashed border-line-subtle px-4 py-5 text-center text-xs text-ink-muted">
-              Dinlerken takıldığın anları yukarıdan işaretle; tıklayınca doğrudan o saniyeye atlarsın.
+              {messages.mix.markersEmpty}
             </div>
           ) : (
             <ul className="studio-scrollbar max-h-56 divide-y divide-line-subtle overflow-y-auto rounded-lg border border-line-subtle bg-surface-input">
               {markers.map((marker) => {
-                const meta =
-                  ERROR_MARKER_META.find((item) => item.id === marker.category) ??
-                  ERROR_MARKER_META[0];
+                const style =
+                  ERROR_MARKER_STYLE.find((item) => item.id === marker.category) ??
+                  ERROR_MARKER_STYLE[0];
+                const categoryMeta = messages.mix.markerCategories[style.id];
                 return (
                   <li key={marker.id} className="flex items-center gap-2 px-3 py-2 text-xs">
                     <button
@@ -2412,27 +2442,32 @@ export function MixStudio({
                       disabled={isLoadingAudio || Boolean(loadError)}
                       onClick={() => seekToSecond(marker.timeSec, true)}
                       className="studio-btn shrink-0 rounded-md border border-line-default bg-surface-card px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-accent-amber hover:border-accent-amber-border disabled:cursor-not-allowed disabled:opacity-45"
-                      title="Bu saniyeye atla ve oynat"
+                      title={messages.mix.markerSeekTitle}
                     >
                       {formatTime(marker.timeSec)}
                     </button>
                     <span
-                      className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.pillClass}`}
+                      className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold ${style.pillClass}`}
                     >
-                      {meta.shortLabel}
+                      {categoryMeta.shortLabel}
                     </span>
                     <input
                       type="text"
                       value={marker.note}
                       onChange={(event) => handleUpdateMarkerNote(marker.id, event.target.value)}
-                      aria-label={`${formatTime(marker.timeSec)} ${meta.label} notu`}
-                      placeholder="Not ekle…"
+                      aria-label={t(messages.mix.markerNoteAria, {
+                        time: formatTime(marker.timeSec),
+                        category: categoryMeta.label,
+                      })}
+                      placeholder={messages.mix.markerNoteInlinePlaceholder}
                       className="min-w-0 flex-1 rounded bg-transparent px-1 text-xs text-ink-primary placeholder:text-ink-muted focus:border-b focus:border-accent-amber focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)]"
                     />
                     <button
                       type="button"
                       onClick={() => handleRemoveMarker(marker.id)}
-                      aria-label={`${formatTime(marker.timeSec)} işaretini sil`}
+                      aria-label={t(messages.mix.markerDeleteAria, {
+                        time: formatTime(marker.timeSec),
+                      })}
                       className="studio-btn flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-studio-crimson-soft hover:text-studio-crimson"
                     >
                       <Trash2 className="h-3 w-3" aria-hidden="true" />
@@ -2452,18 +2487,16 @@ export function MixStudio({
               </span>
               <div>
                 <h3 id="rubric-heading" className="text-sm font-semibold text-ink-primary">
-                  Öz Değerlendirme Rubriği
+                  {messages.mix.rubricHeading}
                 </h3>
-                <p className="text-[11px] text-ink-muted">
-                  5 ölçütte 1–5 puan ver (oturum bazında saklanır)
-                </p>
+                <p className="text-[11px] text-ink-muted">{messages.mix.rubricSubtitle}</p>
               </div>
             </div>
 
             <div className="flex items-center gap-2">
               <span className="rounded-md border border-studio-emerald-border bg-studio-emerald-soft px-2.5 py-0.5 font-mono text-xs font-semibold tabular-nums text-studio-emerald">
                 {rubricTotal} / 25
-                {rubricRatedCount > 0 ? ` (${rubricAverage.toFixed(1)})` : ""}
+                {rubricRatedCount > 0 ? ` (${format.decimal(rubricAverage, 1, 1)})` : ""}
               </span>
               {rubricTotal > 0 && (
                 <button
@@ -2471,18 +2504,19 @@ export function MixStudio({
                   onClick={handleResetRubric}
                   className="studio-btn rounded-md border border-line-subtle bg-surface-raised px-2 py-0.5 text-[11px] text-ink-muted hover:text-ink-primary"
                 >
-                  Sıfırla
+                  {messages.common.reset}
                 </button>
               )}
             </div>
           </div>
 
           <div className="space-y-2.5">
-            {RUBRIC_CRITERIA.map((criterion) => {
-              const value = rubricScores[criterion.key];
+            {RUBRIC_CRITERION_KEYS.map((key) => {
+              const criterion = messages.mix.rubricCriteria[key];
+              const value = rubricScores[key];
               return (
                 <div
-                  key={criterion.key}
+                  key={key}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface-input px-3 py-2"
                 >
                   <div className="min-w-0">
@@ -2493,7 +2527,7 @@ export function MixStudio({
                   </div>
                   <div
                     role="group"
-                    aria-label={`${criterion.label} puanı`}
+                    aria-label={t(messages.mix.rubricScoreAria, { criterion: criterion.label })}
                     className="inline-flex items-center gap-1"
                   >
                     {[1, 2, 3, 4, 5].map((score) => {
@@ -2503,7 +2537,7 @@ export function MixStudio({
                           key={score}
                           type="button"
                           aria-pressed={active}
-                          onClick={() => handleSetRubricScore(criterion.key, score)}
+                          onClick={() => handleSetRubricScore(key, score)}
                           className={`studio-btn flex h-7 w-7 items-center justify-center rounded-md border font-mono text-xs font-semibold tabular-nums ${
                             active
                               ? "border-accent-amber bg-accent-amber text-ink-on-accent"
@@ -2532,11 +2566,9 @@ export function MixStudio({
               id="archive-source-text-heading"
               className="text-xs font-semibold uppercase tracking-wider text-ink-muted"
             >
-              Senkronize Kaynak Metin
+              {messages.mix.syncedScriptHeading}
             </h3>
-            <span className="text-[11px] text-ink-muted">
-              İstediğin cümleye tıklayarak kaydı doğrudan o saniyeye sarabilirsin
-            </span>
+            <span className="text-[11px] text-ink-muted">{messages.mix.syncedScriptHint}</span>
           </div>
           <div
             ref={transcriptContainerRef}
@@ -2568,7 +2600,9 @@ export function MixStudio({
                               type="button"
                               disabled={isLoadingAudio || Boolean(loadError)}
                               onClick={() => seekToSecond(sentence.startSec, true)}
-                              title={`Bu cümleye git (${formatTime(sentence.startSec)})`}
+                              title={t(messages.mix.seekSentenceTitle, {
+                                time: formatTime(sentence.startSec),
+                              })}
                               className={`inline cursor-pointer rounded px-0.5 text-left transition-colors hover:bg-accent-amber-soft/70 hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-55 ${
                                 isCurrent
                                   ? "bg-accent-amber-soft font-medium text-ink-primary"

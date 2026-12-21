@@ -713,15 +713,32 @@ fn verify_authorized_output_dir_change(
     Ok(())
 }
 
+async fn current_ui_language(app: &AppHandle) -> String {
+    let Ok(config_dir) = resolve_app_data_dir(app) else {
+        return crate::models::DEFAULT_UI_LANGUAGE.to_string();
+    };
+    tokio::task::spawn_blocking(move || {
+        settings::load_settings_without_secret(&config_dir).ui_language
+    })
+    .await
+    .unwrap_or_else(|_| crate::models::DEFAULT_UI_LANGUAGE.to_string())
+}
+
 #[tauri::command]
 pub async fn pick_source_file(
     app: AppHandle,
     authorized: State<'_, AuthorizedPaths>,
 ) -> Result<Option<String>, String> {
+    let ui_lang = current_ui_language(&app).await;
+    let filter_name = if ui_lang == "en" {
+        "Documents"
+    } else {
+        "Belgeler"
+    };
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
-        .add_filter("Belgeler", &["txt", "docx", "pdf"])
+        .add_filter(filter_name, &["txt", "docx", "pdf"])
         .pick_file(move |picked| {
             let _ = tx.send(picked);
         });
@@ -743,10 +760,16 @@ pub async fn pick_external_audio_file(
     app: AppHandle,
     authorized: State<'_, AuthorizedPaths>,
 ) -> Result<Option<String>, String> {
+    let ui_lang = current_ui_language(&app).await;
+    let filter_name = if ui_lang == "en" {
+        "Audio Files"
+    } else {
+        "Ses Dosyaları"
+    };
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
-        .add_filter("Ses Dosyaları", &["mp3", "wav", "m4a", "ogg", "flac"])
+        .add_filter(filter_name, &["mp3", "wav", "m4a", "ogg", "flac"])
         .pick_file(move |picked| {
             let _ = tx.send(picked);
         });
@@ -1014,7 +1037,7 @@ async fn prepare_tts_inner(
             edge_chunks,
             &edge_voice,
             Some(
-                "Gemini API anahtarı kayıtlı değil; anahtarsız Edge TTS kullanıldı (özel karakter tonları uygulanmaz)."
+                "Gemini API anahtarı kayıtlı değil; anahtarsız Edge Seslendirme kullanıldı (konuşmacı profilleri uygulanmaz)."
                     .to_string(),
             ),
         )
@@ -1134,7 +1157,7 @@ fn build_preview_tts_request(
     };
 
     let sample_text = if language.trim().eq_ignore_ascii_case("tr-en") {
-        "Günaydın, simultane çeviri kabinine hoş geldin."
+        "Günaydın, simültane çeviri kabinine hoş geldin."
     } else {
         "Good morning, welcome to the simultaneous interpreting booth."
     };
@@ -1450,7 +1473,7 @@ pub async fn save_settings(
 ) -> Result<AppSettings, String> {
     let config_dir = resolve_app_data_dir(&app)?;
     let authorized_clone = authorized.inner().clone();
-    tokio::task::spawn_blocking(move || {
+    let saved = tokio::task::spawn_blocking(move || {
         let persisted = settings::load_settings_without_secret(&config_dir);
         verify_authorized_output_dir_change(
             settings.output_dir.as_deref(),
@@ -1459,10 +1482,14 @@ pub async fn save_settings(
         )?;
         settings.gemini_api_key = String::new();
         let saved = crate::storage::settings::save_settings(&config_dir, &settings)?;
-        Ok(saved.redacted_for_ui())
+        Ok::<AppSettings, String>(saved.redacted_for_ui())
     })
     .await
-    .map_err(|e| format!("Ayarlar kaydetme görevi başarısız: {e}"))?
+    .map_err(|e| format!("Ayarlar kaydetme görevi başarısız: {e}"))??;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_title(crate::window_title_for_language(&saved.ui_language));
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -1598,7 +1625,7 @@ pub async fn polish_speech_text(
             text: cleaned,
             mode: "local".to_string(),
             notice: Some(
-                "Anahtarsız temizlik yalnızca temel paragraf ve biçim düzenlemesi yapar; konuşmacı profiline uygun en iyi sonuç için 1 dakikada ücretsiz Gemini anahtarınızı girin."
+                "Anahtarsız düzenleme yalnızca temel paragraf ve biçim düzeltmesi yapar; konuşmacı profiline uygun en iyi sonuç için 1 dakikada ücretsiz Gemini anahtarını gir."
                     .to_string(),
             ),
         });

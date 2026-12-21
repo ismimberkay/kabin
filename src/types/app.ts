@@ -30,12 +30,12 @@ export const TONE_PRESETS: readonly TonePreset[] = [
   {
     id: "diplomatic",
     label: "Diplomatik / Parlamento",
-    description: "AB Parlamentosu / BM genel kurul konuşması",
+    description: "Avrupa Parlamentosu / BM Genel Kurul konuşması",
     promptHint: "Measured diplomatic delegate delivering a formal parliamentary floor speech",
   },
   {
     id: "state-address",
-    label: "Resmi Devlet Konuşması",
+    label: "Resmî Devlet Konuşması",
     description: "Zirve / protokol hitabı, dengeli ve otoriter",
     promptHint: "Authoritative head of state delivering a dignified, poised summit address",
   },
@@ -183,7 +183,7 @@ export const SAMPLE_SPEECHES: readonly SampleSpeech[] = [
       "Sayın ev sahipleri, saygıdeğer akademisyenler, iş dünyasının ve kamu kurumlarının değerli temsilcileri, Bölgesel Dijital Ekonomi ve Siber Dayanıklılık Forumu'nun açılış oturumunda sizlere hitap etmekten büyük memnuniyet duyuyorum. Küresel ticaretin ağırlık merkezi hızla fiziksel mal akışından yüksek katma değerli dijital hizmetlere, bulut altyapılarına ve veri odaklı üretim modellerine kayıyor.",
       "Rakamlar bu dönüşümün ölçeğini açıkça ortaya koyuyor. Geçtiğimiz yıl itibarıyla küresel hizmet ihracatının yüzde elli dördünden fazlası dijital ağlar üzerinden teslim edildi; sınır ötesi e-ticaret hacmi ise son dört yılda iki katını aşarak üç trilyon dolar eşiğine yaklaştı. Ancak yüksek hızlı fiber bağlantıya, güvenilir veri merkezlerine ve dijital ödeme sistemlerine erişimde bölgeler arasındaki uçurum kapanmadıkça, bu büyümenin kapsayıcı olmasından söz edemeyiz.",
       "Özellikle küçük ve orta ölçekli işletmelerimizin dijital dönüşümü, ekonomik kalkınmamızın kilit halkasını oluşturuyor. Yapılan saha araştırmaları, işletmelerin yüzde altmış ikisinin bulut tabanlı envanter yönetimi, e-fatura entegrasyonu ve temel veri analitiği araçlarına geçmek istediğini, fakat nitelikli teknik personel eksikliği ve başlangıç maliyetleri nedeniyle bu adımı ertelediğini gösteriyor. Bu nedenle sanayi odaları, üniversiteler ve kalkınma ajansları iş birliğinde bölgesel dijital dönüşüm merkezlerinin sayısını önümüzdeki iki yılda iki katına çıkarmayı hedefliyoruz.",
-      "Öte yandan dijitalleşmenin hızı, kritik altyapılarımızı hiç olmadığı kadar karmaşık siber tehditlere açık hale getiriyor. Enerji dağıtım şebekeleri, liman otomasyon sistemleri, hastane kayıt veritabanları ve bankacılık altyapısı üzerinde gerçekleştirilen fidye yazılımı saldırıları geçen yıl küresel ölçekte yüzde otuz sekiz artış gösterdi. Tek bir kurumun kendi sınırları içinde aldığı güvenlik önlemi artık yeterli değildir; kamu ve özel sektör arasında gerçek zamanlı tehdit istihbaratı paylaşımı, ortak tatbikatlar ve zorunlu minimum siber hijyen standartları hayati önem taşımaktadır.",
+      "Öte yandan dijitalleşmenin hızı, kritik altyapılarımızı hiç olmadığı kadar karmaşık siber tehditlere açık hale getiriyor. Enerji dağıtım şebekeleri, liman otomasyon sistemleri, hastane kayıt veri tabanları ve bankacılık altyapısı üzerinde gerçekleştirilen fidye yazılımı saldırıları geçen yıl küresel ölçekte yüzde otuz sekiz artış gösterdi. Tek bir kurumun kendi sınırları içinde aldığı güvenlik önlemi artık yeterli değildir; kamu ve özel sektör arasında gerçek zamanlı tehdit istihbaratı paylaşımı, ortak tatbikatlar ve zorunlu minimum siber hijyen standartları hayati önem taşımaktadır.",
       "Beşeri sermaye yatırımı olmadan hiçbir teknolojik strateji kalıcı olamaz. Meslek liselerinden mühendislik fakültelerine kadar müfredatlarımızı yazılım güvenliği, veri bilimi ve yapay zekâ okuryazarlığı odağında güncellerken, kadınların ve genç girişimcilerin teknoloji ekosistemindeki temsilini güçlendirecek burs ve kuluçka programlarını yaygınlaştırmak zorundayız.",
       "Sözlerimi tamamlarken şunu vurgulamak isterim: Dijital çağda rekabet gücü, yalnızca en yeni yazılımı satın almakla değil, güvenilir altyapı inşa etmek, şeffaf hukuk zemini oluşturmak ve insan kaynağını sürekli geliştirmekle kazanılır. İki gün boyunca sürecek panellerin somut ortaklıklara ve bölgemiz için kalıcı kalkınma projelerine kapı aralamasını diliyor, hepinizi saygıyla selamlıyorum.",
     ].join("\n\n"),
@@ -340,6 +340,8 @@ export type ThemeId = "booth-dark" | "daylight" | "parlamento" | "warm-booth" | 
 
 export type UiMode = "simple" | "balanced" | "detailed";
 
+export type UiLanguage = "tr" | "en";
+
 export interface AppSettings {
   geminiApiKey: string;
   hasApiKey: boolean;
@@ -359,6 +361,7 @@ export interface AppSettings {
   hideTextDuringPractice: boolean;
   theme: ThemeId;
   uiMode: UiMode;
+  uiLanguage: UiLanguage;
   animationsEnabled: boolean;
   outputDir: string | null;
   onboardingCompleted: boolean;
@@ -383,6 +386,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   hideTextDuringPractice: true,
   theme: "booth-dark",
   uiMode: "detailed",
+  uiLanguage: "tr",
   animationsEnabled: true,
   outputDir: null,
   onboardingCompleted: false,

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useI18n } from "../i18n";
 
 export interface VuMeterLevels {
   rms: number;
@@ -55,10 +56,12 @@ export function VuMeter({
   peak = 0,
   clipping = false,
   subscribeLevels,
-  label = "Giriş Seviyesi",
+  label,
   isActive = true,
   compact = false,
 }: VuMeterProps) {
+  const { messages } = useI18n();
+  const resolvedLabel = label ?? messages.vuMeter.defaultLabel;
   const clipTooltipId = useId();
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
   const [isClipTooltipOpen, setIsClipTooltipOpen] = useState(false);
@@ -361,7 +364,7 @@ export function VuMeter({
   return (
     <div className={compact ? "space-y-1.5" : "space-y-2"}>
       <div className="flex items-center justify-between gap-2 text-xs">
-        <span className="min-w-0 truncate font-medium text-ink-secondary">{label}</span>
+        <span className="min-w-0 truncate font-medium text-ink-secondary">{resolvedLabel}</span>
         <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
           <span ref={dbTextRef} className="min-w-[52px] text-right text-ink-muted">
             {isActive && targetRmsDb > -59.2 ? `${targetRmsDb.toFixed(1)} dB` : "-∞ dB"}
@@ -375,7 +378,7 @@ export function VuMeter({
               ref={clipBadgeRef}
               tabIndex={0}
               aria-describedby={clipTooltipId}
-              aria-label="Kırpılma göstergesi: Ses aşırı yüksek olduğunda yanar"
+              aria-label={messages.vuMeter.clipAriaLabel}
               onFocus={() => setIsClipTooltipOpen(true)}
               onBlur={() => setIsClipTooltipOpen(false)}
               className={`cursor-help rounded-[var(--radius-chip)] px-1.5 py-0.5 text-[10px] font-semibold tracking-wide outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${
@@ -384,7 +387,7 @@ export function VuMeter({
                   : "bg-surface-input text-ink-muted"
               }`}
             >
-              Kırpılma / CLIP
+              {messages.vuMeter.clipBadge}
             </span>
             <span
               className={`absolute bottom-full right-0 z-30 pb-1.5 ${
@@ -401,7 +404,7 @@ export function VuMeter({
                     : "translate-y-1 scale-[0.97] opacity-0"
                 }`}
               >
-                Ses aşırı yüksek — kırpılma oluştu
+                {messages.vuMeter.clipTooltip}
               </span>
             </span>
           </span>
@@ -411,7 +414,7 @@ export function VuMeter({
       <div
         ref={meterRegionRef}
         role="meter"
-        aria-label={label}
+        aria-label={resolvedLabel}
         aria-valuemin={-60}
         aria-valuemax={0}
         aria-valuenow={Math.round(isActive ? targetRmsDb : -60)}

@@ -16,8 +16,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { SPEED_PRESETS } from "../types/app";
-import type { CacheStats, SessionMetadata, UiMode } from "../types/app";
+import { useI18n } from "../i18n";
+import type { CacheStats, SessionMetadata, SpeedLevel, UiMode } from "../types/app";
 import { SlidingThumb } from "./SlidingIndicator";
 
 export type AppViewMode = "studio" | "archive";
@@ -79,35 +79,6 @@ function formatDuration(seconds: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
-function formatWeeklyMinutes(totalSec: number): string {
-  if (totalSec <= 0) {
-    return "0 dk";
-  }
-  if (totalSec < 60) {
-    return "<1 dk";
-  }
-  return `${Math.round(totalSec / 60)} dk`;
-}
-
-function formatCacheSize(bytes: number): string {
-  if (bytes < 1024) {
-    return `${bytes} B`;
-  }
-  if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(0)} KB`;
-  }
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function formatSpeedShort(speedId: string): string {
-  const found = SPEED_PRESETS.find((preset) => preset.id === speedId);
-  return found ? found.label : speedId;
-}
-
-function formatLanguageShort(language: string): string {
-  return language === "tr-en" ? "TR → EN" : "EN → TR";
-}
-
 function parseCreatedAtMs(isoString: string): number {
   const ms = Date.parse(isoString);
   return Number.isFinite(ms) ? ms : 0;
@@ -144,6 +115,7 @@ export function SessionArchive({
   onToggleCollapse,
   uiMode = "detailed",
 }: SessionArchiveProps) {
+  const { messages, t, tp, format } = useI18n();
   const isSimple = uiMode === "simple";
   const isDetailed = uiMode === "detailed";
   const [searchQuery, setSearchQuery] = useState("");
@@ -165,10 +137,23 @@ export function SessionArchive({
   const isApple = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
   const navLocked = isRecording || boothLocked;
   const lockedTitle = isRecording
-    ? "Kayıt sırasında gezinme kilitlidir"
+    ? messages.sidebar.navLockedRecording
     : boothLocked
-      ? "Kabin ekranında gezinme kilitlidir"
+      ? messages.sidebar.navLockedBooth
       : undefined;
+
+  const formatSpeedShort = (speedId: string): string => {
+    if (Object.prototype.hasOwnProperty.call(messages.speeds, speedId)) {
+      return messages.speeds[speedId as SpeedLevel].label;
+    }
+    return speedId;
+  };
+
+  const formatLanguageShort = (language: string): string => {
+    return language === "tr-en"
+      ? messages.common.directions.trEn
+      : messages.common.directions.enTr;
+  };
 
   useEffect(() => {
     if (navLocked) {
@@ -335,7 +320,9 @@ export function SessionArchive({
     } catch (err) {
       restoreCancelFocus = true;
       setTrashError(
-        err instanceof Error ? err.message : "Oturum çöp kutusuna taşınamadı.",
+        err instanceof Error
+          ? format.backendMessage(err.message)
+          : messages.sidebar.trashFailed,
       );
     } finally {
       setTrashingId(null);
@@ -376,7 +363,7 @@ export function SessionArchive({
     const isTrashing = trashingId === session.id;
     const metaSpeedLabel =
       session.engineUsed.trim().toLowerCase() === "external"
-        ? "Harici ses"
+        ? messages.sidebar.externalAudioTag
         : formatSpeedShort(session.speed);
 
     return (
@@ -484,8 +471,11 @@ export function SessionArchive({
               setTrashError(null);
               setConfirmTrashId(session.id);
             }}
-            aria-label={`${session.sourceTitle} #${session.attemptNumber} oturumunu çöp kutusuna taşı`}
-            title="Çöp kutusuna taşı"
+            aria-label={t(messages.sidebar.trashAria, {
+              title: session.sourceTitle,
+              attempt: session.attemptNumber,
+            })}
+            title={messages.sidebar.trashTitle}
             className="studio-btn absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-md text-ink-muted opacity-0 hover:bg-studio-crimson-soft hover:text-studio-crimson focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 disabled:opacity-40"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -495,10 +485,10 @@ export function SessionArchive({
         {!navLocked && isConfirming && (
           <div
             role="group"
-            aria-label="Çöp kutusuna taşıma onayı"
+            aria-label={messages.sidebar.trashConfirmAria}
             className="flex flex-wrap items-center justify-between gap-1.5 border-t border-line-subtle px-2.5 py-2 text-[11px]"
           >
-            <span className="font-medium text-ink-primary">Çöp kutusuna taşı?</span>
+            <span className="font-medium text-ink-primary">{messages.sidebar.trashConfirmPrompt}</span>
             <div className="flex items-center gap-1">
               <button
                 type="button"
@@ -509,7 +499,7 @@ export function SessionArchive({
                 {isTrashing && (
                   <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                 )}
-                Taşı
+                {messages.sidebar.trashMove}
               </button>
               <button
                 ref={cancelTrashButtonRef}
@@ -518,7 +508,7 @@ export function SessionArchive({
                 onClick={() => cancelTrashConfirm(session.id)}
                 className="studio-btn rounded-md border border-line-default bg-surface-card px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:opacity-50"
               >
-                Vazgeç
+                {messages.sidebar.trashCancel}
               </button>
             </div>
           </div>
@@ -529,7 +519,7 @@ export function SessionArchive({
 
   return (
     <aside
-      aria-label={collapsed ? "Daraltılmış gezinme çubuğu" : "Ana gezinme ve oturum arşivi"}
+      aria-label={collapsed ? messages.sidebar.collapsedAsideAria : messages.sidebar.expandedAsideAria}
       className={`flex h-full shrink-0 flex-col overflow-hidden border-r border-line-subtle bg-surface-sidebar transition-[width] duration-[var(--dur-panel)] ease-[var(--ease-out)] ${
         collapsed ? "w-[56px]" : "w-[228px] xl:w-[252px]"
       }`}
@@ -541,7 +531,7 @@ export function SessionArchive({
         >
           <div className="flex flex-col items-center gap-2">
             <div
-              title={isRecording ? "Kabin — Kayıt Sürüyor" : "Kabin — Hazır"}
+              title={isRecording ? messages.sidebar.brandTitleRecording : messages.sidebar.brandTitleReady}
               className="flex h-8 w-8 items-center justify-center rounded-lg border border-accent-amber-border bg-accent-amber-soft text-accent-amber"
             >
               <Disc3 className="h-4 w-4" aria-hidden="true" />
@@ -551,8 +541,8 @@ export function SessionArchive({
               <button
                 type="button"
                 onClick={onToggleCollapse}
-                aria-label="Kenar çubuğunu genişlet"
-                title="Kenar çubuğunu genişlet"
+                aria-label={messages.sidebar.expandSidebar}
+                title={messages.sidebar.expandSidebar}
                 className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
               >
                 <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
@@ -563,7 +553,7 @@ export function SessionArchive({
 
             <nav
               ref={collapsedNavRef}
-              aria-label="Görünüm seçimi"
+              aria-label={messages.sidebar.viewSelectAria}
               className="relative flex flex-col items-center gap-2"
             >
               <SlidingThumb
@@ -577,8 +567,8 @@ export function SessionArchive({
                 data-segment-key="studio"
                 disabled={navLocked}
                 aria-current={activeView === "studio" ? "page" : undefined}
-                title={lockedTitle ?? "Stüdyo"}
-                aria-label="Stüdyo"
+                title={lockedTitle ?? messages.sidebar.studio}
+                aria-label={messages.sidebar.studio}
                 onClick={() => onSelectView("studio")}
                 className={`studio-btn relative z-10 flex h-9 w-9 items-center justify-center rounded-[10px] border border-transparent disabled:cursor-not-allowed disabled:opacity-45 ${
                   activeView === "studio"
@@ -594,8 +584,8 @@ export function SessionArchive({
                 data-segment-key="archive"
                 disabled={navLocked}
                 aria-current={activeView === "archive" ? "page" : undefined}
-                title={lockedTitle ?? `Miks & Arşiv (${sessions.length})`}
-                aria-label="Miks ve Arşiv"
+                title={lockedTitle ?? t(messages.sidebar.archiveWithCount, { count: sessions.length })}
+                aria-label={messages.sidebar.archive}
                 onClick={() => onSelectView("archive")}
                 className={`studio-btn relative z-10 flex h-9 w-9 items-center justify-center rounded-[10px] border border-transparent disabled:cursor-not-allowed disabled:opacity-45 ${
                   activeView === "archive"
@@ -617,8 +607,8 @@ export function SessionArchive({
             <button
               type="button"
               disabled={navLocked}
-              title={lockedTitle ?? "Ayarlar"}
-              aria-label="Ayarlar"
+              title={lockedTitle ?? messages.sidebar.settings}
+              aria-label={messages.sidebar.settings}
               onClick={onOpenSettings}
               className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
             >
@@ -628,8 +618,8 @@ export function SessionArchive({
               <button
                 type="button"
                 disabled={navLocked}
-                title={lockedTitle ?? "Kısayollar"}
-                aria-label="Kısayollar"
+                title={lockedTitle ?? messages.sidebar.shortcuts}
+                aria-label={messages.sidebar.shortcuts}
                 onClick={onOpenShortcuts}
                 className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-45"
               >
@@ -666,12 +656,12 @@ export function SessionArchive({
                           isRecording ? "bg-studio-crimson" : "bg-studio-emerald"
                         }`}
                       />
-                      {isRecording ? "KAYIT" : "HAZIR"}
+                      {isRecording ? messages.sidebar.statusRecording : messages.sidebar.statusReady}
                     </span>
                   )}
                 </div>
                 {!isSimple && (
-                  <p className="truncate text-[11px] text-ink-muted">Simültane Çeviri Stüdyosu</p>
+                  <p className="truncate text-[11px] text-ink-muted">{messages.sidebar.subtitle}</p>
                 )}
               </div>
             </div>
@@ -680,8 +670,8 @@ export function SessionArchive({
               <button
                 type="button"
                 onClick={onToggleCollapse}
-                aria-label="Kenar çubuğunu daralt"
-                title="Kenar çubuğunu daralt"
+                aria-label={messages.sidebar.collapseSidebar}
+                title={messages.sidebar.collapseSidebar}
                 className="studio-btn flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
               >
                 <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
@@ -689,7 +679,7 @@ export function SessionArchive({
             )}
           </div>
 
-          <nav ref={expandedNavRef} aria-label="Görünüm seçimi" className="relative space-y-1 p-2.5">
+          <nav ref={expandedNavRef} aria-label={messages.sidebar.viewSelectAria} className="relative space-y-1 p-2.5">
             <SlidingThumb
               containerRef={expandedNavRef}
               activeKey={activeView}
@@ -714,7 +704,7 @@ export function SessionArchive({
                   className={`h-3.5 w-3.5 ${activeView === "studio" ? "text-accent-amber" : "text-ink-muted"}`}
                   aria-hidden="true"
                 />
-                Stüdyo
+                {messages.sidebar.studio}
               </span>
               {activeView === "studio" && (
                 <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent-amber" />
@@ -740,7 +730,7 @@ export function SessionArchive({
                   className={`h-3.5 w-3.5 ${activeView === "archive" ? "text-accent-amber" : "text-ink-muted"}`}
                   aria-hidden="true"
                 />
-                Miks &amp; Arşiv
+                {messages.sidebar.archive}
               </span>
               <span className="inline-flex items-center gap-1.5">
                 {activeView === "archive" && (
@@ -757,7 +747,7 @@ export function SessionArchive({
             <div className="flex items-center justify-between px-4 pb-2 pt-3">
               <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
                 <Archive className="h-3.5 w-3.5" aria-hidden="true" />
-                Son Oturumlar
+                {messages.sidebar.recentSessions}
               </span>
             </div>
 
@@ -768,10 +758,12 @@ export function SessionArchive({
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1 text-ink-muted">
                         <Clock className="h-3 w-3 text-accent-amber" aria-hidden="true" />
-                        Son 7 Gün
+                        {messages.sidebar.last7Days}
                       </span>
                       <span className="font-mono font-semibold tabular-nums text-ink-primary">
-                        {formatWeeklyMinutes(weeklySummary.weeklyDurationSec)} kabin
+                        {t(messages.sidebar.weeklyPractice, {
+                          duration: format.weeklyDuration(weeklySummary.weeklyDurationSec),
+                        })}
                       </span>
                     </div>
                     {weeklySummary.totalCount > 0 && (
@@ -791,11 +783,17 @@ export function SessionArchive({
                           />
                         </div>
                         <div className="flex items-center justify-between font-mono text-[10px] tabular-nums text-ink-muted">
-                          <span>EN → TR: {weeklySummary.enTrCount}</span>
+                          <span>
+                            {messages.common.directions.enTr}: {weeklySummary.enTrCount}
+                          </span>
                           {!weeklySummary.useWeeklyCounts && (
-                            <span className="font-sans text-[9px] text-ink-muted">Tüm zamanlar</span>
+                            <span className="font-sans text-[9px] text-ink-muted">
+                              {messages.sidebar.allTime}
+                            </span>
                           )}
-                          <span>TR → EN: {weeklySummary.trEnCount}</span>
+                          <span>
+                            {messages.common.directions.trEn}: {weeklySummary.trEnCount}
+                          </span>
                         </div>
                       </div>
                     )}
@@ -808,21 +806,21 @@ export function SessionArchive({
                     aria-hidden="true"
                   />
                   <label htmlFor="archive-search-input" className="sr-only">
-                    Oturum ara
+                    {messages.sidebar.searchLabel}
                   </label>
                   <input
                     id="archive-search-input"
                     type="text"
                     value={searchQuery}
                     onChange={(event) => setSearchQuery(event.target.value)}
-                    placeholder="Oturum ara…"
+                    placeholder={messages.sidebar.searchPlaceholder}
                     className="studio-input w-full py-1.5 pl-8 pr-7 text-xs text-ink-primary placeholder:text-ink-muted"
                   />
                   {searchQuery.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setSearchQuery("")}
-                      aria-label="Aramayı temizle"
+                      aria-label={messages.sidebar.clearSearch}
                       className="studio-btn absolute right-1 flex h-6 w-6 items-center justify-center rounded-md text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
                     >
                       <X className="h-3 w-3" aria-hidden="true" />
@@ -834,15 +832,15 @@ export function SessionArchive({
                   <div
                     ref={langFilterRef}
                     role="group"
-                    aria-label="Dil yönü filtresi"
+                    aria-label={messages.sidebar.langFilterAria}
                     className="relative grid grid-cols-3 gap-1 rounded-lg bg-surface-input p-0.5"
                   >
                     <SlidingThumb containerRef={langFilterRef} activeKey={langFilter} />
                     {(
                       [
-                        { id: "all", label: "Tümü" },
-                        { id: "en-tr", label: "EN → TR" },
-                        { id: "tr-en", label: "TR → EN" },
+                        { id: "all", label: messages.sidebar.filterAll },
+                        { id: "en-tr", label: messages.common.directions.enTr },
+                        { id: "tr-en", label: messages.common.directions.trEn },
                       ] as const
                     ).map((option) => {
                       const active = langFilter === option.id;
@@ -877,7 +875,7 @@ export function SessionArchive({
                 <button
                   type="button"
                   onClick={() => setTrashError(null)}
-                  aria-label="Hata mesajını kapat"
+                  aria-label={messages.sidebar.closeError}
                   className="studio-btn flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
                 >
                   <X className="h-3 w-3" aria-hidden="true" />
@@ -889,7 +887,7 @@ export function SessionArchive({
               {sessions.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-line-subtle px-3 py-4 text-center">
                   <p className="text-xs leading-relaxed text-ink-muted">
-                    Henüz kayıtlı deneme yok. İlk pratiğini tamamlayınca oturumların burada listelenir.
+                    {messages.sidebar.emptyArchive}
                   </p>
                 </div>
               ) : isSimple ? (
@@ -897,7 +895,7 @@ export function SessionArchive({
               ) : groupedSessions.length === 0 ? (
                 <div className="space-y-2 rounded-lg border border-dashed border-line-subtle px-3 py-4 text-center">
                   <p className="text-xs leading-relaxed text-ink-muted">
-                    Aramana uyan kayıt bulunamadı
+                    {messages.sidebar.emptySearch}
                   </p>
                   {hasActiveFilter && (
                     <button
@@ -908,7 +906,7 @@ export function SessionArchive({
                       }}
                       className="studio-btn rounded-lg border border-line-default bg-surface-raised px-2.5 py-1 text-[11px] font-medium text-ink-primary hover:border-line-strong"
                     >
-                      Filtreyi Temizle
+                      {messages.sidebar.clearFilter}
                     </button>
                   )}
                 </div>
@@ -961,7 +959,7 @@ export function SessionArchive({
                           </span>
                           <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-ink-muted">
                             <span className="rounded bg-accent-amber-soft px-1.5 py-0.5 font-semibold tabular-nums text-accent-amber">
-                              {group.sessions.length} deneme
+                              {tp(messages.sidebar.attemptsCount, group.sessions.length)}
                             </span>
                             <span>·</span>
                             <span>{formatLanguageShort(group.language)}</span>
@@ -986,10 +984,10 @@ export function SessionArchive({
               <div className="flex items-center justify-between rounded-lg bg-surface-input px-3 py-1.5 text-[11px] text-ink-muted">
                 <span className="flex items-center gap-1.5">
                   <HardDrive className="h-3 w-3" aria-hidden="true" />
-                  Ses Önbelleği
+                  {messages.sidebar.audioCache}
                 </span>
                 <span className="font-mono tabular-nums text-ink-secondary">
-                  {formatCacheSize(cacheStats.totalBytes)}
+                  {format.bytes(cacheStats.totalBytes, true)}
                 </span>
               </div>
             )}
@@ -1004,7 +1002,7 @@ export function SessionArchive({
               >
                 <span className="flex items-center gap-2">
                   <Settings className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-                  Ayarlar
+                  {messages.sidebar.settings}
                 </span>
                 {isDetailed && (
                   <kbd className="studio-kbd shrink-0">{isApple ? "⌘," : "Ctrl+,"}</kbd>
@@ -1021,7 +1019,7 @@ export function SessionArchive({
                 >
                   <span className="flex items-center gap-2">
                     <Keyboard className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-                    Kısayollar
+                    {messages.sidebar.shortcuts}
                   </span>
                   {isDetailed && <kbd className="studio-kbd shrink-0">?</kbd>}
                 </button>

@@ -161,6 +161,9 @@ pub const DEFAULT_THEME: &str = "booth-dark";
 pub const VALID_UI_MODES: &[&str] = &["simple", "balanced", "detailed"];
 pub const DEFAULT_UI_MODE: &str = "detailed";
 
+pub const VALID_UI_LANGUAGES: &[&str] = &["tr", "en"];
+pub const DEFAULT_UI_LANGUAGE: &str = "tr";
+
 fn default_hide_text() -> bool {
     true
 }
@@ -171,6 +174,10 @@ fn default_theme() -> String {
 
 fn default_ui_mode() -> String {
     DEFAULT_UI_MODE.to_string()
+}
+
+fn default_ui_language() -> String {
+    DEFAULT_UI_LANGUAGE.to_string()
 }
 
 fn default_animations_enabled() -> bool {
@@ -201,6 +208,8 @@ pub struct AppSettings {
     pub theme: String,
     #[serde(default = "default_ui_mode")]
     pub ui_mode: String,
+    #[serde(default = "default_ui_language")]
+    pub ui_language: String,
     #[serde(default = "default_animations_enabled")]
     pub animations_enabled: bool,
     #[serde(default)]
@@ -232,6 +241,7 @@ impl std::fmt::Debug for AppSettings {
             .field("hide_text_during_practice", &self.hide_text_during_practice)
             .field("theme", &self.theme)
             .field("ui_mode", &self.ui_mode)
+            .field("ui_language", &self.ui_language)
             .field("animations_enabled", &self.animations_enabled)
             .field("api_key_in_keyring", &self.api_key_in_keyring)
             .field("has_api_key", &self.has_api_key)
@@ -260,6 +270,7 @@ impl Default for AppSettings {
             hide_text_during_practice: true,
             theme: default_theme(),
             ui_mode: default_ui_mode(),
+            ui_language: default_ui_language(),
             animations_enabled: true,
             api_key_in_keyring: false,
             has_api_key: false,
@@ -437,6 +448,7 @@ mod tests {
         );
         assert_eq!(partial.theme, "booth-dark");
         assert_eq!(partial.ui_mode, "detailed");
+        assert_eq!(partial.ui_language, "tr");
         assert!(partial.animations_enabled);
     }
 
@@ -450,22 +462,26 @@ mod tests {
         let parsed: AppSettings = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(parsed.theme, "booth-dark");
         assert_eq!(parsed.ui_mode, "detailed");
+        assert_eq!(parsed.ui_language, "tr");
         assert!(parsed.animations_enabled);
 
-        let explicit_json = r#"{"theme":"parlamento","uiMode":"simple","animationsEnabled":false}"#;
+        let explicit_json = r#"{"theme":"parlamento","uiMode":"simple","uiLanguage":"en","animationsEnabled":false}"#;
         let explicit: AppSettings = serde_json::from_str(explicit_json).unwrap();
         assert_eq!(explicit.theme, "parlamento");
         assert_eq!(explicit.ui_mode, "simple");
+        assert_eq!(explicit.ui_language, "en");
         assert!(!explicit.animations_enabled);
 
         let serialized = serde_json::to_string(&explicit).unwrap();
         assert!(serialized.contains(r#""theme":"parlamento""#));
         assert!(serialized.contains(r#""uiMode":"simple""#));
+        assert!(serialized.contains(r#""uiLanguage":"en""#));
         assert!(serialized.contains(r#""animationsEnabled":false"#));
 
         let debug_output = format!("{explicit:?}");
         assert!(debug_output.contains("theme: \"parlamento\""));
         assert!(debug_output.contains("ui_mode: \"simple\""));
+        assert!(debug_output.contains("ui_language: \"en\""));
         assert!(debug_output.contains("animations_enabled: false"));
     }
 }

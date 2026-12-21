@@ -12,6 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { buildTextTimeline, resolveTextSyncPosition } from "../audio/textProgress";
+import { useI18n } from "../i18n";
 import type { TextChunkMeta, UiMode } from "../types/app";
 import { SlidingThumb } from "./SlidingIndicator";
 
@@ -45,6 +46,13 @@ export interface HiddenTextPanelProps {
 }
 
 type HiddenBoothTab = "notes" | "glossary";
+type ExtractNoticeKind = "empty" | "success" | null;
+
+interface CheatSheetPrefixes {
+  readonly numbers: string;
+  readonly acronyms: string;
+  readonly properNouns: string;
+}
 
 function hashSpeechKey(input: string): string {
   let hash = 2166136261;
@@ -194,7 +202,7 @@ const COMMON_SENTENCE_STARTERS = new Set([
   "Yenilenebilir",
 ]);
 
-function extractPrepCheatSheet(rawText: string): string {
+function extractPrepCheatSheet(rawText: string, prefixes: CheatSheetPrefixes): string {
   const text = rawText.trim();
   if (!text) {
     return "";
@@ -252,13 +260,13 @@ function extractPrepCheatSheet(rawText: string): string {
 
   const lines: string[] = [];
   if (numbers.length > 0) {
-    lines.push(`Sayılar: ${numbers.join(" · ")}`);
+    lines.push(`${prefixes.numbers} ${numbers.join(" · ")}`);
   }
   if (acronyms.length > 0) {
-    lines.push(`Kısaltmalar: ${acronyms.join(" · ")}`);
+    lines.push(`${prefixes.acronyms} ${acronyms.join(" · ")}`);
   }
   if (properNouns.length > 0) {
-    lines.push(`Özel İsimler: ${properNouns.slice(0, 16).join(" · ")}`);
+    lines.push(`${prefixes.properNouns} ${properNouns.slice(0, 16).join(" · ")}`);
   }
 
   return lines.join("\n");
@@ -284,6 +292,7 @@ export function HiddenTextPanel({
   onVisibilityChange,
   uiMode = "detailed",
 }: HiddenTextPanelProps) {
+  const { messages, t, format } = useI18n();
   const isSimple = uiMode === "simple";
   const isDetailed = uiMode === "detailed";
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -324,7 +333,7 @@ export function HiddenTextPanel({
   const [termSource, setTermSource] = useState("");
   const [termTarget, setTermTarget] = useState("");
   const [glossarySearch, setGlossarySearch] = useState("");
-  const [extractNotice, setExtractNotice] = useState<string | null>(null);
+  const [extractNotice, setExtractNotice] = useState<ExtractNoticeKind>(null);
   const resolvedNotes = boothNotes !== undefined ? boothNotes : localNotes;
   const resolvedGlossary = glossaryItems !== undefined ? glossaryItems : localGlossary;
   const resolvedNotesRef = useRef<string>(resolvedNotes);
@@ -588,9 +597,13 @@ export function HiddenTextPanel({
     if (blindMode || examLocked) {
       return;
     }
-    const extracted = extractPrepCheatSheet(combinedText);
+    const extracted = extractPrepCheatSheet(combinedText, {
+      numbers: messages.hiddenText.extractNumbersPrefix,
+      acronyms: messages.hiddenText.extractAcronymsPrefix,
+      properNouns: messages.hiddenText.extractProperNounsPrefix,
+    });
     if (!extracted) {
-      setExtractNotice("Metinde öne çıkan sayı, kısaltma veya özel isim bulunamadı.");
+      setExtractNotice("empty");
       return;
     }
     const nextNotes =
@@ -598,7 +611,7 @@ export function HiddenTextPanel({
         ? `${resolvedNotes.trim()}\n\n${extracted}`
         : extracted;
     updateNotes(nextNotes);
-    setExtractNotice("Sayı, kısaltma ve özel isimler not pedine aktarıldı.");
+    setExtractNotice("success");
   };
 
   const handleAddTerm = () => {
@@ -622,16 +635,16 @@ export function HiddenTextPanel({
   };
 
   const filteredGlossary = useMemo(() => {
-    const q = glossarySearch.trim().toLocaleLowerCase("tr");
+    const q = glossarySearch.trim().toLocaleLowerCase(format.locale);
     if (!q) {
       return resolvedGlossary;
     }
     return resolvedGlossary.filter(
       (item) =>
-        item.source.toLocaleLowerCase("tr").includes(q) ||
-        item.target.toLocaleLowerCase("tr").includes(q),
+        item.source.toLocaleLowerCase(format.locale).includes(q) ||
+        item.target.toLocaleLowerCase(format.locale).includes(q),
     );
-  }, [glossarySearch, resolvedGlossary]);
+  }, [format.locale, glossarySearch, resolvedGlossary]);
 
   return (
     <section
@@ -646,30 +659,33 @@ export function HiddenTextPanel({
         <div className="flex flex-wrap items-center gap-2">
           <h3 id="booth-text-heading" className="text-sm font-semibold text-ink-primary">
             {effectiveVisible
-              ? "Kaynak Metin"
+              ? messages.hiddenText.sourceScript
               : isSimple
-                ? "Metin gizli"
+                ? messages.hiddenText.textHidden
                 : isDetailed
-                  ? "Kabin Yardımcıları"
-                  : "Sayı & İsim Notu"}
+                  ? messages.hiddenText.boothTools
+                  : messages.hiddenText.notesHeading}
           </h3>
 
           {!effectiveVisible && isSimple && !examLocked && hasParagraphs && (
             <span className="text-xs text-ink-muted">
-              Gerekirse metni pratik sırasında açabilirsin.
+              {messages.hiddenText.simpleHiddenHint}
             </span>
           )}
 
           {!isSimple && effectiveVisible && paragraphs.length > 0 && (
             <span className="rounded-md bg-surface-raised px-2 py-0.5 font-mono text-[11px] tabular-nums text-ink-secondary">
-              Paragraf {Math.min(resolvedParagraphIndex + 1, paragraphs.length)} / {paragraphs.length}
+              {t(messages.hiddenText.paragraphCounter, {
+                current: Math.min(resolvedParagraphIndex + 1, paragraphs.length),
+                total: paragraphs.length,
+              })}
             </span>
           )}
 
           {examLocked && (
             <span className="inline-flex items-center gap-1 rounded-md border border-studio-crimson-border bg-studio-crimson-soft px-2 py-0.5 font-mono text-[11px] font-medium text-studio-crimson">
               <Lock className="h-3 w-3" aria-hidden="true" />
-              Sınav Kilidi Aktif
+              {messages.hiddenText.examLockBadge}
             </span>
           )}
         </div>
@@ -679,28 +695,24 @@ export function HiddenTextPanel({
             type="button"
             onClick={handleToggleClick}
             disabled={examLocked}
-            title={
-              examLocked
-                ? "Sınav kilidi aktifken kaynak metin görüntülenemez"
-                : undefined
-            }
+            title={examLocked ? messages.hiddenText.examLockToggleTitle : undefined}
             className="studio-btn inline-flex items-center gap-2 rounded-lg border border-line-default bg-surface-raised px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-45"
           >
             {examLocked ? (
               <>
                 <Lock className="h-3.5 w-3.5 text-studio-crimson" aria-hidden="true" />
-                Metin Kilitli
+                {messages.hiddenText.textLocked}
               </>
             ) : effectiveVisible ? (
               <>
                 <EyeOff className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
-                Metni Gizle
+                {messages.hiddenText.hideText}
                 <kbd className="studio-kbd">T</kbd>
               </>
             ) : (
               <>
                 <Eye className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-                Metni Göster
+                {messages.hiddenText.showText}
                 <kbd className="studio-kbd">T</kbd>
               </>
             )}
@@ -716,7 +728,7 @@ export function HiddenTextPanel({
                 <div
                   ref={tabListRef}
                   role="tablist"
-                  aria-label="Kabin araç sekmeleri"
+                  aria-label={messages.hiddenText.tabsAria}
                   className="relative inline-flex items-center gap-1 rounded-lg bg-surface-input p-0.5"
                 >
                   <SlidingThumb containerRef={tabListRef} activeKey={activeTab} />
@@ -738,7 +750,7 @@ export function HiddenTextPanel({
                     }`}
                   >
                     <NotebookPen className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-                    Sayı &amp; İsim Notu
+                    {messages.hiddenText.notesTab}
                   </button>
                   <button
                     ref={glossaryTabRef}
@@ -758,7 +770,7 @@ export function HiddenTextPanel({
                     }`}
                   >
                     <BookMarked className="h-3.5 w-3.5 text-studio-emerald" aria-hidden="true" />
-                    Sözlükçe
+                    {messages.hiddenText.glossaryTab}
                     {resolvedGlossary.length > 0 && (
                       <span className="rounded bg-surface-card px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-secondary">
                         {resolvedGlossary.length}
@@ -770,10 +782,12 @@ export function HiddenTextPanel({
                 {hasParagraphs && (
                   <span className="text-[11px] text-ink-muted">
                     {examLocked ? (
-                      "Sınav modu: kaynak metin kilitli"
+                      messages.hiddenText.examLockedHint
                     ) : (
                       <>
-                        Takıldığın anda <kbd className="studio-kbd mx-0.5">T</kbd> ile metne göz atabilirsin
+                        {messages.hiddenText.peekHintBeforeKey}{" "}
+                        <kbd className="studio-kbd mx-0.5">T</kbd>{" "}
+                        {messages.hiddenText.peekHintAfterKey}
                       </>
                     )}
                   </span>
@@ -790,7 +804,7 @@ export function HiddenTextPanel({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs text-ink-secondary">
-                    Canlı çeviri sırasında sayı, tarih, yüzde ve özel isimleri hızla not al.
+                    {messages.hiddenText.notesPrompt}
                   </p>
                   <div className="flex items-center gap-1.5">
                     {isDetailed && !blindMode && !examLocked && combinedText.trim().length > 0 && (
@@ -800,7 +814,7 @@ export function HiddenTextPanel({
                         className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-[11px] font-semibold text-accent-amber hover:bg-accent-amber-soft-hover"
                       >
                         <Sparkles className="h-3 w-3" aria-hidden="true" />
-                        Sayı &amp; Terim Çıkar
+                        {messages.hiddenText.extractKeyInfo}
                       </button>
                     )}
                     {resolvedNotes.trim().length > 0 && (
@@ -813,7 +827,7 @@ export function HiddenTextPanel({
                         className="studio-btn inline-flex items-center gap-1 rounded-lg border border-line-subtle bg-surface-raised px-2 py-1 text-[11px] font-medium text-ink-secondary hover:border-line-default hover:text-ink-primary"
                       >
                         <Eraser className="h-3 w-3" aria-hidden="true" />
-                        Temizle
+                        {messages.common.clear}
                       </button>
                     )}
                   </div>
@@ -821,19 +835,21 @@ export function HiddenTextPanel({
 
                 {isDetailed && extractNotice && (
                   <p role="status" className="text-[11px] text-accent-amber">
-                    {extractNotice}
+                    {extractNotice === "empty"
+                      ? messages.hiddenText.extractEmpty
+                      : messages.hiddenText.extractSuccess}
                   </p>
                 )}
 
                 <label htmlFor="booth-scratchpad-input" className="sr-only">
-                  Kabin sayı ve isim not pedi
+                  {messages.hiddenText.notesTextareaLabel}
                 </label>
                 <textarea
                   id="booth-scratchpad-input"
                   value={resolvedNotes}
                   onChange={(event) => updateNotes(event.target.value)}
                   rows={5}
-                  placeholder="Örn: %42 emisyon · 2030 · 1,4 milyar € · Brüksel Zirvesi · OECD…"
+                  placeholder={messages.hiddenText.notesPlaceholder}
                   className="studio-input studio-scrollbar block min-h-[132px] w-full resize-y px-3.5 py-2.5 font-mono text-sm leading-relaxed text-ink-primary placeholder:font-sans placeholder:text-xs placeholder:text-ink-muted"
                 />
               </div>
@@ -855,27 +871,27 @@ export function HiddenTextPanel({
                 >
                   <div>
                     <label htmlFor="glossary-source-input" className="sr-only">
-                      Kaynak terim
+                      {messages.hiddenText.sourceTermLabel}
                     </label>
                     <input
                       id="glossary-source-input"
                       type="text"
                       value={termSource}
                       onChange={(event) => setTermSource(event.target.value)}
-                      placeholder="Kaynak terim (örn. just transition)"
+                      placeholder={messages.hiddenText.sourceTermPlaceholder}
                       className="studio-input w-full px-3 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted"
                     />
                   </div>
                   <div>
                     <label htmlFor="glossary-target-input" className="sr-only">
-                      Karşılık terim
+                      {messages.hiddenText.targetTermLabel}
                     </label>
                     <input
                       id="glossary-target-input"
                       type="text"
                       value={termTarget}
                       onChange={(event) => setTermTarget(event.target.value)}
-                      placeholder="Karşılık (örn. adil dönüşüm)"
+                      placeholder={messages.hiddenText.targetTermPlaceholder}
                       className="studio-input w-full px-3 py-1.5 text-xs text-ink-primary placeholder:text-ink-muted"
                     />
                   </div>
@@ -885,7 +901,7 @@ export function HiddenTextPanel({
                     className="studio-btn inline-flex items-center justify-center gap-1.5 rounded-[10px] border border-accent-amber-border bg-accent-amber-soft px-3 py-1.5 text-xs font-semibold text-accent-amber hover:bg-accent-amber-soft-hover disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    Ekle
+                    {messages.common.add}
                   </button>
                 </form>
 
@@ -896,14 +912,14 @@ export function HiddenTextPanel({
                       aria-hidden="true"
                     />
                     <label htmlFor="glossary-search-input" className="sr-only">
-                      Sözlükçede ara
+                      {messages.hiddenText.glossarySearchLabel}
                     </label>
                     <input
                       id="glossary-search-input"
                       type="text"
                       value={glossarySearch}
                       onChange={(event) => setGlossarySearch(event.target.value)}
-                      placeholder="Terim ara…"
+                      placeholder={messages.hiddenText.glossarySearchPlaceholder}
                       className="studio-input w-full py-1.5 pl-8 pr-3 text-xs text-ink-primary placeholder:text-ink-muted"
                     />
                   </div>
@@ -911,11 +927,11 @@ export function HiddenTextPanel({
 
                 {resolvedGlossary.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-line-subtle px-4 py-6 text-center text-xs text-ink-muted">
-                    Bu konuşma için henüz terim eklenmedi. Kritik kavramları yukarıdan ekleyerek pratik sırasında hızla tarayabilirsin.
+                    {messages.hiddenText.glossaryEmpty}
                   </div>
                 ) : filteredGlossary.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-line-subtle px-4 py-5 text-center text-xs text-ink-muted">
-                    Aramana uyan terim bulunamadı.
+                    {messages.hiddenText.glossaryEmptySearch}
                   </div>
                 ) : (
                   <ul className="studio-scrollbar max-h-[196px] divide-y divide-line-subtle overflow-y-auto rounded-lg border border-line-subtle bg-surface-input">
@@ -934,7 +950,7 @@ export function HiddenTextPanel({
                         <button
                           type="button"
                           onClick={() => handleRemoveTerm(item.id)}
-                          aria-label={`${item.source} terimini kaldır`}
+                          aria-label={t(messages.hiddenText.removeTermAria, { term: item.source })}
                           className="studio-btn flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-studio-crimson-soft hover:text-studio-crimson"
                         >
                           <Trash2 className="h-3 w-3" aria-hidden="true" />
@@ -954,7 +970,7 @@ export function HiddenTextPanel({
         >
           <div className="mx-auto max-w-[65ch] space-y-3">
             {paragraphs.length === 0 ? (
-              <p className="text-sm text-ink-muted">Görüntülenecek metin bulunamadı.</p>
+              <p className="text-sm text-ink-muted">{messages.hiddenText.noTextAvailable}</p>
             ) : (
               paragraphs.map((paragraph, index) => {
                 const isActive = index === resolvedParagraphIndex;

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { getCatalog, interpolate } from "../i18n";
 import type {
   AppSettings,
   CacheStats,
@@ -14,12 +15,11 @@ import type {
   TtsEngine,
   TtsRequest,
   TtsResult,
+  UiLanguage,
   UiMode,
   UpdateCheckResult,
   UpdateMixPayload,
 } from "../types/app";
-
-const DESKTOP_ONLY_ERROR = "Bu özellik yalnızca Kabin masaüstü uygulamasında çalışır.";
 
 export interface SaveSessionMixSettingsPayload extends MixSettings {
   sessionId: string;
@@ -37,7 +37,7 @@ export function assertArrayBuffer(value: unknown, context = "read_binary_file"):
     const view = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
     return view.slice().buffer;
   }
-  throw new Error(`Beklenmeyen ikili dosya yanıtı (${context}).`);
+  throw new Error(interpolate(getCatalog().tauriApi.unexpectedBinaryResponse, { context }));
 }
 
 const VALID_THEME_IDS: ReadonlySet<string> = new Set<ThemeId>([
@@ -54,6 +54,8 @@ const VALID_UI_MODES: ReadonlySet<string> = new Set<UiMode>([
   "detailed",
 ]);
 
+const VALID_UI_LANGUAGES: ReadonlySet<string> = new Set<UiLanguage>(["tr", "en"]);
+
 export function assertAppSettings(value: unknown, context = "settings"): AppSettings {
   if (
     !isPlainRecord(value) ||
@@ -62,28 +64,38 @@ export function assertAppSettings(value: unknown, context = "settings"): AppSett
     typeof value.defaultTranslationGain !== "number" ||
     typeof value.onboardingCompleted !== "boolean"
   ) {
-    throw new Error(`Geçersiz uygulama ayarları yanıtı (${context}).`);
+    throw new Error(interpolate(getCatalog().tauriApi.invalidSettingsResponse, { context }));
   }
   const rawTheme = value.theme;
   if (rawTheme !== undefined && (typeof rawTheme !== "string" || !VALID_THEME_IDS.has(rawTheme))) {
-    throw new Error(`Geçersiz uygulama ayarları yanıtı (${context}).`);
+    throw new Error(interpolate(getCatalog().tauriApi.invalidSettingsResponse, { context }));
   }
   const rawUiMode = value.uiMode;
   if (rawUiMode !== undefined && (typeof rawUiMode !== "string" || !VALID_UI_MODES.has(rawUiMode))) {
-    throw new Error(`Geçersiz uygulama ayarları yanıtı (${context}).`);
+    throw new Error(interpolate(getCatalog().tauriApi.invalidSettingsResponse, { context }));
+  }
+  const rawUiLanguage = value.uiLanguage;
+  if (
+    rawUiLanguage !== undefined &&
+    (typeof rawUiLanguage !== "string" || !VALID_UI_LANGUAGES.has(rawUiLanguage))
+  ) {
+    throw new Error(interpolate(getCatalog().tauriApi.invalidSettingsResponse, { context }));
   }
   const rawAnimationsEnabled = value.animationsEnabled;
   if (rawAnimationsEnabled !== undefined && typeof rawAnimationsEnabled !== "boolean") {
-    throw new Error(`Geçersiz uygulama ayarları yanıtı (${context}).`);
+    throw new Error(interpolate(getCatalog().tauriApi.invalidSettingsResponse, { context }));
   }
   const theme: ThemeId = rawTheme === undefined ? "booth-dark" : (rawTheme as ThemeId);
   const uiMode: UiMode = rawUiMode === undefined ? "detailed" : (rawUiMode as UiMode);
+  const uiLanguage: UiLanguage =
+    rawUiLanguage === undefined ? "tr" : (rawUiLanguage as UiLanguage);
   const animationsEnabled: boolean =
     rawAnimationsEnabled === undefined ? true : rawAnimationsEnabled;
   return {
     ...value,
     theme,
     uiMode,
+    uiLanguage,
     animationsEnabled,
   } as unknown as AppSettings;
 }
@@ -98,7 +110,7 @@ export function assertSessionMetadata(value: unknown, context = "session"): Sess
     typeof value.mixAudioPath !== "string" ||
     typeof value.durationSec !== "number"
   ) {
-    throw new Error(`Geçersiz oturum verisi yanıtı (${context}).`);
+    throw new Error(interpolate(getCatalog().tauriApi.invalidSessionResponse, { context }));
   }
   return value as unknown as SessionMetadata;
 }
@@ -111,7 +123,7 @@ export function assertTtsResult(value: unknown, context = "tts"): TtsResult {
     typeof value.engineUsed !== "string" ||
     !Array.isArray(value.chunks)
   ) {
-    throw new Error(`Geçersiz seslendirme yanıtı (${context}).`);
+    throw new Error(interpolate(getCatalog().tauriApi.invalidTtsResponse, { context }));
   }
   return value as unknown as TtsResult;
 }
@@ -128,7 +140,7 @@ export function isTauriRuntime(): boolean {
 
 function assertTauriRuntime(): void {
   if (!isTauriRuntime()) {
-    throw new Error(DESKTOP_ONLY_ERROR);
+    throw new Error(getCatalog().tauriApi.desktopOnly);
   }
 }
 
@@ -223,7 +235,9 @@ export async function saveSessionMp3(
 export async function listSessions(): Promise<SessionMetadata[]> {
   const raw = await invokeTauri<unknown>("list_sessions");
   if (!Array.isArray(raw)) {
-    throw new Error("Geçersiz oturum listesi yanıtı (list_sessions).");
+    throw new Error(
+      interpolate(getCatalog().tauriApi.invalidSessionListResponse, { context: "list_sessions" })
+    );
   }
   return raw.map((item) => assertSessionMetadata(item, "list_sessions"));
 }
@@ -231,7 +245,9 @@ export async function listSessions(): Promise<SessionMetadata[]> {
 export async function trashSession(sessionId: string): Promise<SessionMetadata[]> {
   const raw = await invokeTauri<unknown>("trash_session", { sessionId });
   if (!Array.isArray(raw)) {
-    throw new Error("Geçersiz oturum listesi yanıtı (trash_session).");
+    throw new Error(
+      interpolate(getCatalog().tauriApi.invalidSessionListResponse, { context: "trash_session" })
+    );
   }
   return raw.map((item) => assertSessionMetadata(item, "trash_session"));
 }

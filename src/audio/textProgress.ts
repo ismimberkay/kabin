@@ -1,3 +1,4 @@
+import { getCatalog } from "../i18n";
 import type { TextChunkMeta, WordTiming } from "../types/app";
 
 const TURKISH_CHAR_MAP: Readonly<Record<string, string>> = {
@@ -1062,7 +1063,7 @@ export function generateFallbackTitle(text: string, now?: Date): string {
   const datePart = `${year}-${month}-${day}`;
 
   const words = sanitizeToAsciiSlugWords(text).slice(0, 4);
-  const slug = words.length > 0 ? words.join("-") : "metin";
+  const slug = words.length > 0 ? words.join("-") : getCatalog().audio.fallbackTitleSlug;
 
   return `${datePart}_${slug}`;
 }

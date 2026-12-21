@@ -23,6 +23,8 @@ import { generateFallbackTitle, splitParagraphs } from "../audio/textProgress";
 import type { MicOptions } from "../audio/types";
 import { encodeMonoWavAsync } from "../audio/wavEncoder";
 import { saveSession } from "../lib/tauriApi";
+import { resolveToneLabel, resolveTonePresetId, useI18n } from "../i18n";
+import type { Messages } from "../i18n";
 import { SPEED_PRESETS } from "../types/app";
 import type {
   BoothPeekStats,
@@ -87,23 +89,25 @@ function formatClock(seconds: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
-function formatWpmTr(wpmLabel: string): string {
-  return wpmLabel.replace(/WPM/i, "kelime/dk");
-}
-
-function formatEngineLabel(engineId: string): string {
+function formatEngineLabel(
+  engineId: string,
+  engines: Messages["common"]["engines"],
+): string {
   const normalized = engineId.trim().toLowerCase();
   if (normalized === "external") {
-    return "Harici Ses";
+    return engines.external;
   }
   if (normalized === "gemini-lite" || normalized.includes("flash-lite")) {
-    return "Gemini Flash-Lite";
+    return engines.geminiLite;
+  }
+  if (normalized.includes("2.5")) {
+    return engines.geminiLegacy;
   }
   if (normalized === "gemini-flash" || normalized.includes("gemini")) {
-    return "Gemini Flash";
+    return engines.geminiFlash;
   }
   if (normalized === "edge" || normalized.includes("edge")) {
-    return "Edge Seslendirme";
+    return engines.edge;
   }
   return engineId;
 }
@@ -134,18 +138,26 @@ export function PracticeBooth({
   onPeekStatsChange,
   uiMode = "detailed",
 }: PracticeBoothProps) {
+  const { lang, messages, t, format } = useI18n();
   const isSimple = uiMode === "simple";
   const isDetailed = uiMode === "detailed";
   const paragraphs = useMemo(() => splitParagraphs(sourceText), [sourceText]);
   const isExternalAudio = ttsResult.engineUsed.trim().toLowerCase() === "external";
-  const fallbackNotice = !isExternalAudio ? (ttsResult.fallbackNotice?.trim() ?? "") : "";
+  const isEdgeAudio = ttsResult.engineUsed.trim().toLowerCase() === "edge";
+  const rawFallbackNotice = !isExternalAudio ? (ttsResult.fallbackNotice?.trim() ?? "") : "";
+  const fallbackNotice = rawFallbackNotice ? format.backendMessage(rawFallbackNotice) : "";
   const confirmBannerId = useId();
+
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const formatRef = useRef(format);
+  formatRef.current = format;
 
   const [phase, setPhase] = useState<BoothPhase>("decoding");
   const [errorOrigin, setErrorOrigin] = useState<ErrorOrigin>("startup");
   const [countdown, setCountdown] = useState<number>(3);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [deviceLostWarning, setDeviceLostWarning] = useState<string | null>(null);
+  const [isDeviceLost, setIsDeviceLost] = useState<boolean>(false);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [speechCurrentSec, setSpeechCurrentSec] = useState<number>(0);
   const [speechDurationSec, setSpeechDurationSec] = useState<number>(0);
@@ -392,7 +404,9 @@ export function PracticeBooth({
           onRecordingStateChangeRef.current(false);
           setErrorOrigin("startup");
           setErrorMessage(
-            err instanceof Error ? err.message : "Ses dosyası çözümlenemedi.",
+            err instanceof Error && err.message
+              ? formatRef.current.backendMessage(err.message)
+              : messagesRef.current.booth.errors.decodeFailed,
           );
           setPhase("error");
         }
@@ -428,7 +442,7 @@ export function PracticeBooth({
     const runId = ++startRunIdRef.current;
     startingRef.current = true;
     lastCommittedSecRef.current = -1;
-    setDeviceLostWarning(null);
+    setIsDeviceLost(false);
     resetMuteTracking();
     resetPeekTracking();
 
@@ -466,9 +480,7 @@ export function PracticeBooth({
           onDeviceLost: () => {
             if (mountedRef.current && startRunIdRef.current === runId) {
               emitVuLevels({ rms: 0, peak: 0, clipped: false });
-              setDeviceLostWarning(
-                "Mikrofon bağlantısı kesildi! Mevcut kaydı kurtarmak için oturumu bitirip kaydedebilir veya mikrofonu bağlayıp yeniden başlatabilirsin.",
-              );
+              setIsDeviceLost(true);
             }
           },
         },
@@ -550,9 +562,9 @@ export function PracticeBooth({
       onRecordingStateChangeRef.current(false);
       setErrorOrigin("startup");
       setErrorMessage(
-        err instanceof Error
-          ? err.message
-          : "Mikrofon kaydı başlatılamadı. Mikrofon iznini kontrol et.",
+        err instanceof Error && err.message
+          ? formatRef.current.backendMessage(err.message)
+          : messagesRef.current.booth.errors.micStartFailed,
       );
       setPhase("error");
     } finally {
@@ -623,13 +635,11 @@ export function PracticeBooth({
       const recorded = recorder ? await recorder.stop() : null;
 
       if (!recorded || recorded.samples.length === 0) {
-        throw new Error("Kayıt verisi alınamadı. Mikrofon bağlantısını kontrol et.");
+        throw new Error(messagesRef.current.booth.errors.noRecordingData);
       }
 
       if (recorded.isSilent) {
-        throw new Error(
-          "Mikrofondan ses sinyali alınamadı (kayıt tamamen sessiz). Seçili mikrofonu ve ses seviyesini kontrol et.",
-        );
+        throw new Error(messagesRef.current.booth.errors.silentRecording);
       }
 
       const initialSyncOffsetMs =
@@ -686,9 +696,9 @@ export function PracticeBooth({
         language,
         speed,
         tone:
-          isExternalAudio || ttsResult.engineUsed.trim().toLowerCase() === "edge"
+          isExternalAudio || isEdgeAudio
             ? ""
-            : toneLabel,
+            : (resolveTonePresetId(toneLabel) ?? toneLabel),
         engineUsed: ttsResult.engineUsed,
         ttsAudioPath: ttsResult.audioPath,
         cleanWavBase64: cleanWavResult.wavBase64,
@@ -738,7 +748,11 @@ export function PracticeBooth({
         return;
       }
       setErrorOrigin("saving");
-      setErrorMessage(err instanceof Error ? err.message : "Oturum kaydedilemedi.");
+      setErrorMessage(
+        err instanceof Error && err.message
+          ? formatRef.current.backendMessage(err.message)
+          : messagesRef.current.booth.errors.saveFailed,
+      );
       setPhase("error");
     }
   }, [
@@ -746,6 +760,7 @@ export function PracticeBooth({
     defaultTranslationGain,
     emitVuLevels,
     flushActivePeekWindow,
+    isEdgeAudio,
     isExternalAudio,
     language,
     onSessionSaved,
@@ -789,7 +804,11 @@ export function PracticeBooth({
       onRecordingStateChangeRef.current(false);
       if (mountedRef.current) {
         setErrorOrigin("saving");
-        setErrorMessage(err instanceof Error ? err.message : "Oturum kaydedilemedi.");
+        setErrorMessage(
+          err instanceof Error && err.message
+            ? formatRef.current.backendMessage(err.message)
+            : messagesRef.current.booth.errors.saveFailed,
+        );
         setPhase("error");
       }
     }
@@ -997,7 +1016,7 @@ export function PracticeBooth({
       }
 
       setErrorMessage(null);
-      setDeviceLostWarning(null);
+      setIsDeviceLost(false);
       elapsedSecRef.current = 0;
       setElapsedSec(0);
       setSpeechCurrentSec(0);
@@ -1047,7 +1066,7 @@ export function PracticeBooth({
         return;
       }
       setErrorMessage(null);
-      setDeviceLostWarning(null);
+      setIsDeviceLost(false);
       elapsedSecRef.current = 0;
       setElapsedSec(0);
       setSpeechCurrentSec(0);
@@ -1074,29 +1093,39 @@ export function PracticeBooth({
               className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-subtle bg-surface-card px-3 py-1.5 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              Hazırlığa Dön
+              {messages.booth.backToSetup}
             </button>
           )}
           <div>
             <h2 className="text-lg font-semibold tracking-tight text-ink-primary">
-              {sourceTitle.trim() || "Simültane Kabin Oturumu"}
+              {sourceTitle.trim() || messages.booth.defaultSessionTitle}
             </h2>
             <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-xs text-ink-muted">
-              <span>{language === "tr-en" ? "TR → EN" : "EN → TR"}</span>
+              <span>
+                {language === "tr-en"
+                  ? messages.common.directions.trEn
+                  : messages.common.directions.enTr}
+              </span>
               {!isSimple && !isExternalAudio && (
                 <>
                   <span>·</span>
                   <span className="tabular-nums">
                     {isDetailed
-                      ? `${speedPreset.label} (${formatWpmTr(speedPreset.wpmLabel)})`
-                      : speedPreset.label}
+                      ? `${messages.speeds[speedPreset.id].label} (${format.wpm(speedPreset.targetWpm)})`
+                      : messages.speeds[speedPreset.id].label}
                   </span>
                 </>
               )}
               {isDetailed && (
                 <>
                   <span>·</span>
-                  <span>{formatEngineLabel(ttsResult.engineUsed)}</span>
+                  <span>{formatEngineLabel(ttsResult.engineUsed, messages.common.engines)}</span>
+                </>
+              )}
+              {isDetailed && !isExternalAudio && !isEdgeAudio && toneLabel.trim().length > 0 && (
+                <>
+                  <span>·</span>
+                  <span>{resolveToneLabel(toneLabel, lang)}</span>
                 </>
               )}
             </div>
@@ -1118,12 +1147,12 @@ export function PracticeBooth({
               {examLocked ? (
                 <>
                   <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                  Sınav Kilidi Aktif
+                  {messages.booth.examLockOn}
                 </>
               ) : (
                 <>
                   <LockOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                  Sınav Modu — Metni Kilitle
+                  {messages.booth.examLock}
                 </>
               )}
             </button>
@@ -1140,7 +1169,7 @@ export function PracticeBooth({
                 htmlFor="booth-speaker-volume"
                 className="whitespace-nowrap text-[11px] font-medium text-ink-secondary"
               >
-                Konuşmacı Sesi
+                {messages.booth.speakerVolume}
               </label>
               <input
                 id="booth-speaker-volume"
@@ -1150,7 +1179,7 @@ export function PracticeBooth({
                 step={1}
                 value={Math.round(speakerVolume * 100)}
                 onChange={(event) => handleSpeakerVolumeChange(Number(event.target.value) / 100)}
-                aria-valuetext={`Yüzde ${Math.round(speakerVolume * 100)}`}
+                aria-valuetext={format.percentAria(Math.round(speakerVolume * 100))}
                 style={
                   {
                     "--range-progress": `${Math.round(speakerVolume * 100)}%`,
@@ -1159,7 +1188,7 @@ export function PracticeBooth({
                 className="studio-range studio-range-amber w-24 sm:w-28"
               />
               <span className="w-9 text-right font-mono text-[11px] font-semibold tabular-nums text-accent-amber">
-                %{Math.round(speakerVolume * 100)}
+                {format.percent(Math.round(speakerVolume * 100))}
               </span>
             </div>
           )}
@@ -1177,14 +1206,14 @@ export function PracticeBooth({
               ) : (
                 <span className="rec-dot-pulse h-2 w-2 rounded-full bg-studio-crimson" />
               )}
-              {isMicMuted ? "SESSİZDE (ÖKSÜRÜK)" : "KAYIT · CANLI KABİN"}
+              {isMicMuted ? messages.booth.statusMuted : messages.booth.statusRecording}
             </span>
           )}
 
           {phase === "countdown" && (
             <span className="inline-flex items-center gap-2 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-3 py-1.5 font-mono text-xs font-semibold text-accent-amber">
               <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-              BAŞLIYOR
+              {messages.booth.statusStarting}
             </span>
           )}
         </div>
@@ -1204,7 +1233,7 @@ export function PracticeBooth({
         </div>
       )}
 
-      {deviceLostWarning && (
+      {isDeviceLost && (
         <div
           role="alert"
           className="flex items-start gap-2.5 rounded-xl border border-studio-crimson-border bg-studio-crimson-soft px-4 py-2.5 text-xs text-ink-primary"
@@ -1213,7 +1242,7 @@ export function PracticeBooth({
             className="mt-0.5 h-4 w-4 shrink-0 text-studio-crimson"
             aria-hidden="true"
           />
-          <span>{deviceLostWarning}</span>
+          <span>{messages.booth.deviceLostWarning}</span>
         </div>
       )}
 
@@ -1224,14 +1253,14 @@ export function PracticeBooth({
           className="studio-card studio-view-enter flex flex-col items-center justify-center gap-3 px-6 py-16 text-center"
         >
           <Loader2 className="h-8 w-8 animate-spin text-accent-amber" aria-hidden="true" />
-          <p className="text-sm font-medium text-ink-primary">Konuşma sesi kabine yükleniyor…</p>
+          <p className="text-sm font-medium text-ink-primary">{messages.booth.loadingAudio}</p>
         </section>
       )}
 
       {phase === "countdown" && (
         <section className="studio-card studio-view-enter flex flex-col items-center justify-center gap-4 px-6 py-16 text-center">
           <span className="font-mono text-xs uppercase tracking-[0.2em] text-ink-muted">
-            Kabin Hazır — Kulaklığını Tak
+            {messages.booth.readyWearHeadphones}
           </span>
           <div
             aria-live="polite"
@@ -1241,16 +1270,14 @@ export function PracticeBooth({
             {countdown > 0 ? countdown : "…"}
           </div>
           <p className="text-sm text-ink-secondary">
-            {countdown > 0
-              ? "Mikrofon ve konuşma sesi eşzamanlı olarak başlayacak."
-              : "Kabin kaydı başlatılıyor…"}
+            {countdown > 0 ? messages.booth.countdownDesc : messages.booth.startingRecording}
           </p>
           <button
             type="button"
             onClick={handleCancelBooth}
             className="studio-btn mt-2 inline-flex items-center gap-2 rounded-lg border border-line-default bg-surface-raised px-4 py-2 text-xs font-medium text-ink-secondary hover:text-ink-primary"
           >
-            İptal Et
+            {messages.booth.cancel}
             <kbd className="studio-kbd">Esc</kbd>
           </button>
         </section>
@@ -1262,7 +1289,9 @@ export function PracticeBooth({
           className="studio-card studio-view-enter space-y-4 border-studio-crimson-border p-6"
         >
           <p className="text-sm font-semibold text-studio-crimson">
-            {errorOrigin === "saving" ? "Oturum kaydedilemedi" : "Kabin oturumu başlatılamadı"}
+            {errorOrigin === "saving"
+              ? messages.booth.saveFailedTitle
+              : messages.booth.startFailedTitle}
           </p>
           <p className="text-sm text-ink-secondary">{errorMessage}</p>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -1273,7 +1302,7 @@ export function PracticeBooth({
                 className="studio-btn inline-flex items-center gap-2 rounded-[10px] bg-accent-amber px-4 py-2 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                Kaydetmeyi Tekrar Dene
+                {messages.booth.retrySave}
               </button>
             )}
             <button
@@ -1286,14 +1315,16 @@ export function PracticeBooth({
               }`}
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              {errorOrigin === "saving" && hasPendingSaveRetry ? "Baştan Dene" : "Tekrar Dene"}
+              {errorOrigin === "saving" && hasPendingSaveRetry
+                ? messages.booth.retryFromStart
+                : messages.common.retry}
             </button>
             <button
               type="button"
               onClick={handleCancelBooth}
               className="studio-btn inline-flex items-center gap-2 rounded-[10px] border border-line-default bg-surface-raised px-4 py-2 text-xs font-medium text-ink-primary hover:border-line-strong"
             >
-              Hazırlığa Dön
+              {messages.booth.backToSetup}
               {!(errorOrigin === "saving" && hasPendingSaveRetry) && (
                 <kbd className="studio-kbd">Esc</kbd>
               )}
@@ -1309,12 +1340,8 @@ export function PracticeBooth({
           className="studio-card studio-view-enter flex flex-col items-center justify-center gap-3 px-6 py-16 text-center"
         >
           <Loader2 className="h-8 w-8 animate-spin text-studio-emerald" aria-hidden="true" />
-          <p className="text-base font-semibold text-ink-primary">
-            Çeviri kaydı ve varsayılan miks hazırlanıyor…
-          </p>
-          <p className="text-xs text-ink-muted">
-            Temiz ses kaydın ve simülasyon miksin oturum klasörüne yazılıyor.
-          </p>
+          <p className="text-base font-semibold text-ink-primary">{messages.booth.savingTitle}</p>
+          <p className="text-xs text-ink-muted">{messages.booth.savingDesc}</p>
         </section>
       )}
 
@@ -1332,10 +1359,10 @@ export function PracticeBooth({
               />
               <div>
                 <p className="text-sm font-semibold text-ink-primary">
-                  Konuşma bitti — çevirini tamamlayınca aşağıdan kaydı durdurup kaydet
+                  {messages.booth.speechEndedTitle}
                 </p>
                 <p className="mt-0.5 text-xs text-ink-secondary">
-                  Mikrofon kaydı décalage süren için açık kalmaya devam ediyor.
+                  {messages.booth.speechEndedDesc}
                 </p>
               </div>
             </div>
@@ -1360,13 +1387,15 @@ export function PracticeBooth({
                 <div>
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-medium uppercase tracking-wider text-ink-muted">
-                      Kayıt Süresi
+                      {messages.booth.recordingDuration}
                     </span>
                     {!isSimple && paragraphs.length > 0 && (
                       <span className="inline-flex items-center gap-1 rounded bg-surface-input px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-muted">
                         <Eye className="h-2.5 w-2.5" aria-hidden="true" />
-                        Göz atma: {peekCount}
-                        {peekCount > 0 && peekDurationSec > 0 ? ` (${peekDurationSec} sn)` : ""}
+                        {t(messages.booth.peeksLabel, { count: peekCount })}
+                        {peekCount > 0 && peekDurationSec > 0
+                          ? ` (${format.secondsShort(peekDurationSec)})`
+                          : ""}
                       </span>
                     )}
                   </div>
@@ -1382,7 +1411,7 @@ export function PracticeBooth({
                     type="button"
                     onClick={() => setRecorderMuteState(!isMicMuted)}
                     aria-pressed={isMicMuted}
-                    title="Basılı tutarak veya tek basışla öksürük susturması (M)"
+                    title={messages.booth.coughMuteTitle}
                     className={`studio-btn inline-flex items-center gap-2 rounded-[10px] border px-3.5 py-2.5 text-xs font-semibold ${
                       isMicMuted
                         ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber hover:bg-accent-amber-soft-hover"
@@ -1394,7 +1423,9 @@ export function PracticeBooth({
                     ) : (
                       <Mic className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
                     )}
-                    <span>{isMicMuted ? "Sessizde (Öksürük)" : "Öksürük Sustur"}</span>
+                    <span>
+                      {isMicMuted ? messages.booth.coughMuteActive : messages.booth.coughMute}
+                    </span>
                     <kbd className="studio-kbd">M</kbd>
                   </button>
 
@@ -1411,7 +1442,7 @@ export function PracticeBooth({
                     }`}
                   >
                     <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                    Hazırlığa Dön
+                    {messages.booth.backToSetup}
                   </button>
 
                   {!isSimple && (
@@ -1428,14 +1459,14 @@ export function PracticeBooth({
                       }`}
                     >
                       <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                      Baştan Al
+                      {messages.booth.restart}
                     </button>
                   )}
 
                   <button
                     type="button"
                     onClick={() => void handleStopAndSave()}
-                    title={!speechEnded ? "Space kısayolu konuşma bitince etkinleşir" : undefined}
+                    title={!speechEnded ? messages.booth.stopSpaceHint : undefined}
                     className={`studio-btn inline-flex shrink-0 items-center gap-2.5 rounded-[10px] px-5 py-3 text-sm font-semibold ${
                       speechEnded
                         ? "bg-accent-amber text-ink-on-accent hover:bg-accent-amber-hover"
@@ -1443,15 +1474,13 @@ export function PracticeBooth({
                     }`}
                   >
                     <Square className="h-4 w-4 fill-current" aria-hidden="true" />
-                    Kaydı Durdur ve Kaydet
+                    {messages.booth.stopAndSave}
                     {speechEnded && <kbd className="studio-kbd-on-accent">Space</kbd>}
                   </button>
                 </div>
 
                 {!isSimple && !speechEnded && (
-                  <span className="text-[11px] text-ink-muted">
-                    Öksürük susturma: M’ye basılı tut veya tıkla · Space konuşma bitince etkinleşir
-                  </span>
+                  <span className="text-[11px] text-ink-muted">{messages.booth.controlsHint}</span>
                 )}
               </div>
             </div>
@@ -1461,7 +1490,9 @@ export function PracticeBooth({
                 id={confirmBannerId}
                 role="group"
                 aria-label={
-                  confirmAction === "restart" ? "Baştan alma onayı" : "Hazırlığa dönme onayı"
+                  confirmAction === "restart"
+                    ? messages.booth.confirmRestartAria
+                    : messages.booth.confirmExitAria
                 }
                 className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs ${
                   confirmAction === "restart"
@@ -1471,8 +1502,8 @@ export function PracticeBooth({
               >
                 <span className="font-medium text-ink-primary">
                   {confirmAction === "restart"
-                    ? "Mevcut kayıt kaydedilmeden oturum baştan başlatılacak. Devam edilsin mi?"
-                    : "Mevcut kayıt kaydedilmeden hazırlık ekranına dönülecek. Devam edilsin mi?"}
+                    ? messages.booth.confirmRestartPrompt
+                    : messages.booth.confirmExitPrompt}
                 </span>
                 <div className="flex items-center gap-2">
                   {confirmAction === "restart" ? (
@@ -1481,7 +1512,7 @@ export function PracticeBooth({
                       onClick={() => void handleRestartBooth()}
                       className="studio-btn rounded-lg bg-accent-amber px-3 py-1.5 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover"
                     >
-                      Evet, Baştan Al
+                      {messages.booth.confirmRestartBtn}
                     </button>
                   ) : (
                     <button
@@ -1489,7 +1520,7 @@ export function PracticeBooth({
                       onClick={() => void handleCancelBooth()}
                       className="studio-btn rounded-lg border border-studio-crimson-border bg-studio-crimson-fill px-3 py-1.5 text-xs font-semibold text-ink-on-crimson hover:bg-studio-crimson-fill-hover"
                     >
-                      Evet, Çık
+                      {messages.booth.confirmExitBtn}
                     </button>
                   )}
                   <button
@@ -1498,7 +1529,7 @@ export function PracticeBooth({
                     onClick={dismissConfirmAction}
                     className="studio-btn rounded-lg border border-line-default bg-surface-card px-3 py-1.5 text-xs font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
                   >
-                    Vazgeç
+                    {messages.common.dismiss}
                     <kbd className="studio-kbd ml-1.5">Esc</kbd>
                   </button>
                 </div>
@@ -1509,17 +1540,19 @@ export function PracticeBooth({
               <div className="flex items-center justify-between text-xs">
                 <span className="inline-flex items-center gap-1.5 font-medium text-ink-secondary">
                   <Volume2 className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-                  Orijinal Konuşma İlerlemesi
+                  {messages.booth.originalProgressLabel}
                 </span>
                 <span className="font-mono tabular-nums text-ink-secondary">
                   {speechEnded
-                    ? `Tamamlandı (${formatClock(speechDurationSec)})`
+                    ? t(messages.booth.completedWithTime, {
+                        time: formatClock(speechDurationSec),
+                      })
                     : `${formatClock(speechCurrentSec)} / ${formatClock(speechDurationSec)}`}
                 </span>
               </div>
               <div
                 role="progressbar"
-                aria-label="Orijinal konuşma ilerlemesi"
+                aria-label={messages.booth.originalProgressAria}
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={Math.round((speechEnded ? 1 : progressRatio) * 100)}
@@ -1540,7 +1573,11 @@ export function PracticeBooth({
             <div className="border-t border-line-subtle pt-3">
               <VuMeter
                 subscribeLevels={subscribeVuLevels}
-                label={isMicMuted ? "Kabin Mikrofon Girişi — Sessizde (Öksürük)" : "Kabin Mikrofon Girişi"}
+                label={
+                  isMicMuted
+                    ? messages.booth.micInputMutedLabel
+                    : messages.booth.micInputLabel
+                }
                 isActive={!isMicMuted}
                 compact
               />

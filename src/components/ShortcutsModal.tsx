@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef } from "react";
 import { Keyboard, X } from "lucide-react";
+import { useI18n } from "../i18n";
 
 export interface ShortcutsModalProps {
   isOpen: boolean;
@@ -42,6 +43,7 @@ function canRestoreFocusTo(el: HTMLElement | null): el is HTMLElement {
 }
 
 export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
+  const { messages } = useI18n();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -127,27 +129,27 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
 
   const groups: ShortcutGroup[] = [
     {
-      title: "Kabin ve Pratik",
+      title: messages.shortcuts.groups.boothAndMix.title,
       items: [
-        { keys: ["M"], description: "Öksürük / mikrofonu sessize al (Kabin)" },
-        { keys: ["←", "→"], separator: "/", description: "5 saniye geri veya ileri sar (Miks)" },
-        { keys: ["T"], description: "Metne göz at veya gizle (Kabin)" },
+        { keys: ["M"], description: messages.shortcuts.groups.boothAndMix.mute },
+        { keys: ["←", "→"], separator: "/", description: messages.shortcuts.groups.boothAndMix.seek },
+        { keys: ["T"], description: messages.shortcuts.groups.boothAndMix.toggleText },
         {
           keys: ["Space"],
-          description: "Konuşma bitince kaydı durdurup kaydet (Kabin) / Oynat-Duraklat (Miks)",
+          description: messages.shortcuts.groups.boothAndMix.space,
         },
-        { keys: ["Esc"], description: "Açık pencereyi kapat veya geri sayımı iptal et" },
+        { keys: ["Esc"], description: messages.shortcuts.groups.boothAndMix.esc },
       ],
     },
     {
-      title: "Genel ve Stüdyo",
+      title: messages.shortcuts.groups.generalAndStudio.title,
       items: [
-        { keys: [modKey, "O"], description: "Kaynak metin dosyası yükle (.txt / .docx / .pdf)" },
-        { keys: [modKey, "Enter"], description: "Konuşma sesini önceden hazırla" },
-        { keys: [modKey, shiftKey, "Enter"], description: "Pratiğe başla (gerekirse sesi hazırlar)" },
-        { keys: [modKey, ","], description: "Ayarlar penceresini aç" },
-        { keys: [modKey, "S"], description: "Ayarları kaydet (Ayarlar açıkken)" },
-        { keys: ["?"], description: "Kısayol penceresini aç" },
+        { keys: [modKey, "O"], description: messages.shortcuts.groups.generalAndStudio.openFile },
+        { keys: [modKey, "Enter"], description: messages.shortcuts.groups.generalAndStudio.prepareAudio },
+        { keys: [modKey, shiftKey, "Enter"], description: messages.shortcuts.groups.generalAndStudio.startPractice },
+        { keys: [modKey, ","], description: messages.shortcuts.groups.generalAndStudio.openSettings },
+        { keys: [modKey, "S"], description: messages.shortcuts.groups.generalAndStudio.saveSettings },
+        { keys: ["?"], description: messages.shortcuts.groups.generalAndStudio.openShortcuts },
       ],
     },
   ];
@@ -173,14 +175,14 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
               <Keyboard className="h-4 w-4" aria-hidden="true" />
             </span>
             <h2 id="shortcuts-modal-title" className="text-base font-semibold text-ink-primary">
-              Klavye Kısayolları
+              {messages.shortcuts.title}
             </h2>
           </div>
           <button
             ref={closeButtonRef}
             type="button"
             onClick={onClose}
-            aria-label="Kısayol penceresini kapat"
+            aria-label={messages.shortcuts.closeAria}
             className="studio-btn flex h-8 w-8 items-center justify-center rounded-[var(--radius-control)] text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
           >
             <X className="h-4 w-4" aria-hidden="true" />
@@ -233,7 +235,7 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
             onClick={onClose}
             className="studio-btn inline-flex items-center gap-2 rounded-[var(--radius-control)] border border-line-subtle bg-surface-raised px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-default"
           >
-            Kapat
+            {messages.common.close}
             <kbd className="studio-kbd">Esc</kbd>
           </button>
         </div>

@@ -1,3 +1,4 @@
+import { getCatalog } from "../i18n/runtime";
 import type { MixWorkerRequest, MixWorkerResponse } from "./mixWorker";
 import type { AudioWorkerOptions, MonoWavRenderResult } from "./types";
 
@@ -6,19 +7,20 @@ const DEFAULT_WAV_WORKER_TIMEOUT_MS = 120000;
 let nextWavWorkerRequestId = 1;
 
 function createAbortError(): Error {
-  const err = new Error("Ses kodlama işlemi iptal edildi.");
+  const err = new Error(getCatalog().audio.wavAborted);
   err.name = "AbortError";
   return err;
 }
 
 function createTimeoutError(): Error {
-  const err = new Error("WAV kodlama zaman aşımına uğradı.");
+  const err = new Error(getCatalog().audio.wavTimeout);
   err.name = "TimeoutError";
   return err;
 }
 
 function createWorkerBootstrapError(cause: unknown): Error {
-  const message = cause instanceof Error ? cause.message : "Worker başlatılamadı.";
+  const message =
+    cause instanceof Error ? cause.message : getCatalog().audio.wavEngineInitFailed;
   const err = new Error(message);
   err.name = "WorkerBootstrapError";
   return err;
@@ -227,10 +229,14 @@ function runMonoWavWorker(
       settled = true;
       cleanup();
       if (!receivedMessage) {
-        reject(createWorkerBootstrapError(event.error ?? new Error(event.message || "WAV kodlayıcı worker hatası.")));
+        reject(
+          createWorkerBootstrapError(
+            event.error ?? new Error(event.message || getCatalog().audio.wavEngineError)
+          )
+        );
         return;
       }
-      reject(new Error(event.message || "WAV kodlayıcı worker hatası."));
+      reject(new Error(event.message || getCatalog().audio.wavEngineError));
     };
 
     worker.onmessageerror = () => {
@@ -239,7 +245,7 @@ function runMonoWavWorker(
       }
       settled = true;
       cleanup();
-      reject(new Error("WAV kodlayıcı yanıtı okunamadı."));
+      reject(new Error(getCatalog().audio.wavResponseUnreadable));
     };
 
     try {
@@ -248,7 +254,7 @@ function runMonoWavWorker(
       if (!settled) {
         settled = true;
         cleanup();
-        reject(err instanceof Error ? err : new Error("WAV kodlama isteği gönderilemedi."));
+        reject(err instanceof Error ? err : new Error(getCatalog().audio.wavRequestFailed));
       }
     }
   });
@@ -300,7 +306,7 @@ export async function encodeMonoWavAsync(
   }
 
   if (response.kind !== "mono-wav") {
-    throw new Error("Beklenmeyen WAV kodlayıcı yanıtı.");
+    throw new Error(getCatalog().audio.wavUnexpectedResponse);
   }
 
   return {

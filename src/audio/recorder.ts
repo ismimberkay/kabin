@@ -1,3 +1,4 @@
+import { getCatalog, interpolate } from "../i18n";
 import type { AudioInputDevice } from "../types/app";
 import type {
   AppliedMicConstraints,
@@ -195,7 +196,7 @@ async function resumeContextSafely(audioContext: AudioContext): Promise<void> {
 
 async function openMicStream(options: MicOptions): Promise<MediaStream> {
   if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
-    throw new Error("Microphone API is unavailable in this environment.");
+    throw new Error(getCatalog().audio.micApiUnavailable);
   }
 
   await pendingMicRelease;
@@ -223,7 +224,7 @@ async function openMicStream(options: MicOptions): Promise<MediaStream> {
   if (!stream) {
     throw lastError instanceof Error
       ? lastError
-      : new Error("Mikrofona erişilemedi. Sistem izinlerini kontrol et.");
+      : new Error(getCatalog().audio.micAccessFailed);
   }
 
   const audioTracks = stream.getAudioTracks();
@@ -231,7 +232,7 @@ async function openMicStream(options: MicOptions): Promise<MediaStream> {
     for (const track of stream.getTracks()) {
       track.stop();
     }
-    throw new Error("Aktif mikrofon kanalı bulunamadı.");
+    throw new Error(getCatalog().audio.micNoTrack);
   }
 
   const track = audioTracks[0];
@@ -241,7 +242,7 @@ async function openMicStream(options: MicOptions): Promise<MediaStream> {
     for (const t of stream.getTracks()) {
       t.stop();
     }
-    throw new Error("Seçili mikrofon şu an kullanılamıyor.");
+    throw new Error(getCatalog().audio.micUnavailable);
   }
 
   const applied = readAppliedConstraints(stream);
@@ -281,7 +282,10 @@ export async function listAudioInputDevices(): Promise<AudioInputDevice[]> {
       const trimmed = device.label.trim();
       inputs.push({
         deviceId: device.deviceId,
-        label: trimmed.length > 0 ? trimmed : `Mikrofon ${counter}`,
+        label:
+          trimmed.length > 0
+            ? trimmed
+            : interpolate(getCatalog().audio.micFallbackLabel, { index: counter }),
       });
     }
   }
@@ -769,7 +773,7 @@ export class PcmRecorder {
       for (const track of stream.getTracks()) {
         track.stop();
       }
-      throw new Error("Kayıt başlatılırken durduruldu.");
+      throw new Error(getCatalog().audio.recordingCancelled);
     }
 
     const providedContext = externalContext ?? options.externalContext;
@@ -789,7 +793,7 @@ export class PcmRecorder {
         if (!useExternalContext && audioContext.state !== "closed") {
           await audioContext.close().catch(() => undefined);
         }
-        throw new Error("Kayıt başlatılırken durduruldu.");
+        throw new Error(getCatalog().audio.recordingCancelled);
       }
 
       sourceNode = audioContext.createMediaStreamSource(stream);
@@ -863,12 +867,12 @@ export class PcmRecorder {
     );
 
     if (token !== this.runToken) {
-      throw new Error("Kayıt başlatılırken durduruldu.");
+      throw new Error(getCatalog().audio.recordingCancelled);
     }
 
     if (this.captureState !== "recording") {
       await this.stop().catch(() => undefined);
-      throw new Error("Kayıt başlatılırken durduruldu.");
+      throw new Error(getCatalog().audio.recordingCancelled);
     }
 
     if (workletFirstFrame !== null) {
@@ -901,12 +905,12 @@ export class PcmRecorder {
     );
 
     if (token !== this.runToken) {
-      throw new Error("Kayıt başlatılırken durduruldu.");
+      throw new Error(getCatalog().audio.recordingCancelled);
     }
 
     if (this.captureState !== "recording") {
       await this.stop().catch(() => undefined);
-      throw new Error("Kayıt başlatılırken durduruldu.");
+      throw new Error(getCatalog().audio.recordingCancelled);
     }
 
     if (scriptFirstFrame !== null) {
@@ -921,9 +925,7 @@ export class PcmRecorder {
     }
 
     await this.stop().catch(() => undefined);
-    throw new Error(
-      "Mikrofondan ses verisi alınamadı. Mikrofon iznini ve seçili cihazı kontrol et."
-    );
+    throw new Error(getCatalog().audio.micNoData);
   }
 
   public stop(): Promise<RecordedAudio> {

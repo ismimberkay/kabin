@@ -1,3 +1,4 @@
+import { getCatalog } from "../i18n";
 import type { MixSettings } from "../types/app";
 import {
   computeRms,
@@ -71,7 +72,7 @@ async function resumeAudioContextWithTimeout(ctx: AudioContext): Promise<void> {
       Promise.resolve(ctx.resume()),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
-          reject(new Error("Ses motoru başlatılamadı (zaman aşımı)."));
+          reject(new Error(getCatalog().audio.audioEngineTimeout));
         }, CONTEXT_RESUME_TIMEOUT_MS);
       }),
     ]);
@@ -79,7 +80,7 @@ async function resumeAudioContextWithTimeout(ctx: AudioContext): Promise<void> {
     if (err instanceof Error) {
       throw err;
     }
-    throw new Error("Ses motoru başlatılamadı.");
+    throw new Error(getCatalog().audio.audioEngineFailed);
   } finally {
     if (timer !== null) {
       clearTimeout(timer);
@@ -296,7 +297,7 @@ export class BoothPlayback {
     startOffsetSec = 0
   ): Promise<void> {
     if (!this.audioBuffer) {
-      throw new Error("No audio buffer loaded in BoothPlayback.");
+      throw new Error(getCatalog().audio.noBoothBuffer);
     }
 
     this.stop();
@@ -682,7 +683,7 @@ export class DualTrackPreview {
     callbacks?: DualTrackCallbacks
   ): Promise<void> {
     if (!this.originalBuffer && !this.translationBuffer) {
-      throw new Error("No audio buffers loaded in DualTrackPreview.");
+      throw new Error(getCatalog().audio.noPreviewBuffer);
     }
 
     if (settings) {

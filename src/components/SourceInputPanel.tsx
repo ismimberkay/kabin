@@ -24,6 +24,8 @@ import {
   Zap,
 } from "lucide-react";
 import type { TextDiffChange } from "../audio/textDiff";
+import { useI18n } from "../i18n";
+import type { PluralEntry } from "../i18n";
 import { isTauriRuntime, pickSourceFile, readSourceFile } from "../lib/tauriApi";
 import { SAMPLE_SPEECHES, SPEED_PRESETS } from "../types/app";
 import type { LanguageDirection, SampleSpeech, SpeedLevel, UiMode } from "../types/app";
@@ -94,27 +96,6 @@ export interface SourceInputPanelProps {
   uiMode?: UiMode;
 }
 
-function formatEngineLabel(engineId: string): string {
-  const normalized = engineId.trim().toLowerCase();
-  if (normalized === "external") {
-    return "Harici Ses";
-  }
-  if (normalized === "gemini-lite" || normalized.includes("flash-lite")) {
-    return "Gemini Flash-Lite";
-  }
-  if (normalized === "gemini-flash" || normalized.includes("gemini")) {
-    return "Gemini Flash";
-  }
-  if (normalized === "edge" || normalized.includes("edge")) {
-    return "Edge Seslendirme";
-  }
-  return engineId;
-}
-
-function formatWpmTr(wpmLabel: string): string {
-  return wpmLabel.replace(/WPM/i, "kelime/dk");
-}
-
 function countWords(text: string): number {
   const trimmed = text.trim();
   if (!trimmed) {
@@ -128,19 +109,6 @@ function countParagraphs(text: string): number {
     .split(/\n\s*\n/)
     .map((part) => part.trim())
     .filter(Boolean).length;
-}
-
-function formatEstimatedTime(words: number, targetWpm: number): string {
-  if (words === 0) {
-    return "0 sn";
-  }
-  const totalSeconds = Math.max(1, Math.round((words / targetWpm) * 60));
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = totalSeconds % 60;
-  if (mins === 0) {
-    return `~${secs} sn`;
-  }
-  return `~${mins} dk ${secs} sn`;
 }
 
 function formatDurationClock(seconds: number): string {
@@ -190,6 +158,7 @@ export function SourceInputPanel({
   onSelectSampleSpeech,
   uiMode = "detailed",
 }: SourceInputPanelProps) {
+  const { messages, tp, format } = useI18n();
   const isSimple = uiMode === "simple";
   const isDetailed = uiMode === "detailed";
   const [localIsLoadingFile, setLocalIsLoadingFile] = useState(false);
@@ -233,6 +202,46 @@ export function SourceInputPanel({
   const preset = SPEED_PRESETS.find((item) => item.id === speed) ?? SPEED_PRESETS[1];
   const wordCount = countWords(text);
   const paragraphCount = countParagraphs(text);
+
+  const formatEngineLabel = (engineId: string): string => {
+    const normalized = engineId.trim().toLowerCase();
+    if (normalized === "external") {
+      return messages.common.engines.external;
+    }
+    if (normalized === "gemini-lite" || normalized.includes("flash-lite")) {
+      return messages.common.engines.geminiLite;
+    }
+    if (normalized === "gemini-flash" || normalized.includes("gemini")) {
+      return messages.common.engines.geminiFlash;
+    }
+    if (normalized === "edge" || normalized.includes("edge")) {
+      return messages.common.engines.edge;
+    }
+    return engineId;
+  };
+
+  const getLocalizedSampleTitle = (sample: SampleSpeech): string => {
+    if (sample.id && Object.prototype.hasOwnProperty.call(messages.samples.byId, sample.id)) {
+      return messages.samples.byId[sample.id as keyof typeof messages.samples.byId].title;
+    }
+    return sample.title;
+  };
+
+  const splitPluralCount = (entry: PluralEntry, count: number) => {
+    const full = tp(entry, count);
+    const token = String(count);
+    const index = full.indexOf(token);
+    if (index < 0) {
+      return { before: "", after: full };
+    }
+    return {
+      before: full.slice(0, index),
+      after: full.slice(index + token.length),
+    };
+  };
+
+  const wordCountParts = splitPluralCount(messages.source.wordCount, wordCount);
+  const paragraphCountParts = splitPluralCount(messages.source.paragraphCount, paragraphCount);
   const hasText = text.trim().length > 0;
   const hasExternalAudio = Boolean(activeExternalAudioName && activeExternalAudioName.trim().length > 0);
   const canPrepare =
@@ -538,7 +547,11 @@ export function SourceInputPanel({
         }
       } catch (err) {
         if (isMountedRef.current) {
-          setFileError(err instanceof Error ? err.message : "Dosya okunamadı.");
+          setFileError(
+            err instanceof Error
+              ? format.backendMessage(err.message)
+              : messages.source.errors.fileReadFailed,
+          );
         }
       }
       return;
@@ -565,7 +578,11 @@ export function SourceInputPanel({
       }
     } catch (err) {
       if (isMountedRef.current) {
-        setFileError(err instanceof Error ? err.message : "Dosya okunamadı.");
+        setFileError(
+          err instanceof Error
+            ? format.backendMessage(err.message)
+            : messages.source.errors.fileReadFailed,
+        );
       }
     } finally {
       if (isMountedRef.current) {
@@ -575,8 +592,10 @@ export function SourceInputPanel({
   }, [
     disabled,
     dismissClearedUndo,
+    format,
     isLoadingExternalAudio,
     isLoadingFile,
+    messages.source.errors.fileReadFailed,
     onFileTextLoaded,
     onLoadFile,
     onTextChange,
@@ -673,16 +692,17 @@ export function SourceInputPanel({
     setFileError(null);
     setActivePopover(null);
     dismissClearedUndo();
+    const localizedTitle = getLocalizedSampleTitle(sample);
     if (onSelectSampleSpeech) {
       onSelectSampleSpeech({
-        title: sample.title,
+        title: localizedTitle,
         text: sample.text,
         language: sample.language,
       });
     } else if (onFileTextLoaded) {
-      onFileTextLoaded(sample.text, sample.title);
+      onFileTextLoaded(sample.text, localizedTitle);
     } else {
-      onTitleChange(sample.title);
+      onTitleChange(localizedTitle);
       onTextChange(sample.text);
     }
   };
@@ -730,10 +750,10 @@ export function SourceInputPanel({
         }
         onTextChange(clipText);
       } else {
-        setFileError("Panoda yapıştırılacak metin bulunamadı.");
+        setFileError(messages.source.errors.clipboardEmpty);
       }
     } catch {
-      setFileError("Panoya erişilemedi. Kutuya tıklayıp Ctrl+V ile yapıştırabilir veya dosya yükleyebilirsin.");
+      setFileError(messages.source.errors.clipboardDenied);
     }
   };
 
@@ -756,10 +776,10 @@ export function SourceInputPanel({
           </span>
           <div>
             <h2 id="source-panel-heading" className="text-sm font-semibold text-ink-primary">
-              Konuşma Metni
+              {messages.source.heading}
             </h2>
             {isDetailed && (
-              <p className="text-[11px] text-ink-muted">.txt · .docx · .pdf · .mp3 / .wav / .m4a / .ogg / .flac</p>
+              <p className="text-[11px] text-ink-muted">{messages.source.formatsHint}</p>
             )}
           </div>
         </div>
@@ -772,7 +792,7 @@ export function SourceInputPanel({
             className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-line-subtle bg-surface-raised/60 px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:border-line-default hover:bg-surface-raised disabled:opacity-50"
           >
             <Upload className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-            <span>{isLoadingFile ? "Yükleniyor…" : "Dosya Yükle"}</span>
+            <span>{isLoadingFile ? messages.source.uploadingFile : messages.source.uploadFile}</span>
             {!isSimple && <kbd className="studio-kbd hidden xl:inline-flex">{openShortcut}</kbd>}
           </button>
 
@@ -781,7 +801,7 @@ export function SourceInputPanel({
               type="button"
               onClick={handleTriggerExternalAudio}
               disabled={disabled || isPolishing || isLoadingExternalAudio || isLoadingFile}
-              title="Hazır konuşma kaydı (.mp3, .wav, .m4a, .ogg veya .flac) yükle"
+              title={messages.source.audioFileTitle}
               className={`studio-btn inline-flex items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-xs font-medium disabled:opacity-50 ${
                 hasExternalAudio
                   ? "border-studio-emerald-border bg-studio-emerald-soft text-studio-emerald"
@@ -793,7 +813,9 @@ export function SourceInputPanel({
               ) : (
                 <FileAudio className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              <span>{isLoadingExternalAudio ? "Ses Yükleniyor…" : "Ses Dosyası"}</span>
+              <span>
+                {isLoadingExternalAudio ? messages.source.loadingAudioFile : messages.source.audioFile}
+              </span>
             </button>
           )}
 
@@ -803,7 +825,7 @@ export function SourceInputPanel({
               onClick={handleToggleBlindMode}
               disabled={disabled}
               aria-pressed={effectiveBlindMode}
-              title="Kör Pratik: Metni önceden okumadan kabine gir"
+              title={messages.source.blindModeTitle}
               className={`studio-btn inline-flex items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-xs font-medium disabled:opacity-50 ${
                 effectiveBlindMode
                   ? "border-accent-amber-border bg-accent-amber-soft text-accent-amber"
@@ -815,7 +837,7 @@ export function SourceInputPanel({
               ) : (
                 <Eye className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              <span>Kör Pratik</span>
+              <span>{messages.source.blindMode}</span>
             </button>
           )}
 
@@ -827,7 +849,7 @@ export function SourceInputPanel({
                 onPolishSpeech();
               }}
               disabled={!canPolish}
-              title="Konuşma metnini seslendirme için temizle ve düzenle"
+              title={messages.source.polishTitle}
               className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1.5 text-xs font-medium text-accent-amber hover:bg-accent-amber-soft-hover disabled:cursor-not-allowed disabled:opacity-45"
             >
               {isPolishing ? (
@@ -835,7 +857,7 @@ export function SourceInputPanel({
               ) : (
                 <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              <span>{isPolishing ? "Temizleniyor…" : "Metni Temizle"}</span>
+              <span>{isPolishing ? messages.source.polishing : messages.source.polish}</span>
             </button>
           )}
 
@@ -850,7 +872,7 @@ export function SourceInputPanel({
               className="studio-btn inline-flex items-center gap-1 rounded-[10px] border border-line-subtle bg-surface-raised/60 px-2.5 py-1.5 text-xs font-medium text-ink-primary hover:border-line-default hover:bg-surface-raised disabled:opacity-50"
             >
               <Undo2 className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-              <span>Geri Al</span>
+              <span>{messages.source.undo}</span>
             </button>
           )}
 
@@ -859,8 +881,8 @@ export function SourceInputPanel({
               type="button"
               onClick={handleClearTextWithUndo}
               disabled={disabled || isPolishing}
-              aria-label="Metni sil"
-              title="Metni sil (geri alınabilir)"
+              aria-label={messages.source.deleteTextAria}
+              title={messages.source.deleteTextTitle}
               className="studio-btn inline-flex h-[30px] w-[30px] items-center justify-center rounded-[10px] border border-line-subtle text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:opacity-50"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -877,7 +899,7 @@ export function SourceInputPanel({
             className="flex items-center gap-2 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-3 py-2 text-xs text-ink-primary"
           >
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent-amber" aria-hidden="true" />
-            <span className="font-medium">Harici ses dosyası hazırlanıyor…</span>
+            <span className="font-medium">{messages.source.preparingExternalAudio}</span>
           </div>
         )}
 
@@ -889,18 +911,19 @@ export function SourceInputPanel({
             <span className="inline-flex min-w-0 items-center gap-2">
               <FileAudio className="h-3.5 w-3.5 shrink-0 text-studio-emerald" aria-hidden="true" />
               <span className="truncate font-medium">
-                Harici ses yüklendi: <strong className="font-mono">{activeExternalAudioName}</strong>
+                {messages.source.externalAudioLoaded}{" "}
+                <strong className="font-mono">{activeExternalAudioName}</strong>
               </span>
             </span>
             <button
               type="button"
               onClick={handleClearAudio}
               disabled={disabled || isLoadingExternalAudio}
-              aria-label="Harici ses dosyasını kaldır"
+              aria-label={messages.source.removeExternalAudioAria}
               className="studio-btn inline-flex items-center gap-1 rounded-md border border-studio-emerald-border bg-surface-card px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-50"
             >
               <X className="h-3 w-3" aria-hidden="true" />
-              Kaldır
+              {messages.common.remove}
             </button>
           </div>
         )}
@@ -911,7 +934,7 @@ export function SourceInputPanel({
             aria-live="polite"
             className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-3 py-2 text-xs text-ink-primary"
           >
-            <span>Metin temizlendi. Yanlışlıkla sildiysen tek tıkla geri alabilirsin.</span>
+            <span>{messages.source.textClearedToast}</span>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -920,12 +943,12 @@ export function SourceInputPanel({
                 className="studio-btn inline-flex items-center gap-1 rounded-md bg-accent-amber px-2.5 py-1 text-[11px] font-semibold text-ink-on-accent hover:bg-accent-amber-hover disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Undo2 className="h-3 w-3" aria-hidden="true" />
-                Geri Al
+                {messages.source.undo}
               </button>
               <button
                 type="button"
                 onClick={dismissClearedUndo}
-                aria-label="Bildirimi kapat"
+                aria-label={messages.source.dismissNoticeAria}
                 className="studio-btn flex h-6 w-6 items-center justify-center rounded-md text-ink-secondary hover:bg-surface-raised hover:text-ink-primary"
               >
                 <X className="h-3 w-3" aria-hidden="true" />
@@ -940,7 +963,7 @@ export function SourceInputPanel({
             className="flex items-start gap-2 rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
           >
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-crimson" aria-hidden="true" />
-            <span>{fileError}</span>
+            <span>{format.backendMessage(fileError)}</span>
           </div>
         )}
 
@@ -950,7 +973,7 @@ export function SourceInputPanel({
             className="flex items-start gap-2 rounded-lg border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
           >
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-crimson" aria-hidden="true" />
-            <span>{polishError}</span>
+            <span>{format.backendMessage(polishError)}</span>
           </div>
         )}
 
@@ -960,7 +983,7 @@ export function SourceInputPanel({
             className="flex items-center gap-1.5 rounded-lg border border-line-subtle bg-surface-input px-3 py-2 text-xs text-ink-secondary"
           >
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-studio-emerald" aria-hidden="true" />
-            <span>Metin zaten temiz, değişiklik yapılmadı.</span>
+            <span>{messages.source.polishUnchanged}</span>
           </div>
         )}
 
@@ -973,8 +996,8 @@ export function SourceInputPanel({
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-studio-emerald" aria-hidden="true" />
               <span>
                 {inlineChanges.length > 0
-                  ? `${inlineChanges.length} düzeltme vurgulandı — tekil geri almak için vurgulu kelimeye tıkla.`
-                  : "Metin biçimi ve boşluklar temizlendi — istersen geri alabilirsin."}
+                  ? tp(messages.source.polishChangesHighlighted, inlineChanges.length)
+                  : messages.source.polishFormatCleaned}
               </span>
             </span>
             {canUndoPolish && (
@@ -988,7 +1011,7 @@ export function SourceInputPanel({
                 className="studio-btn inline-flex items-center gap-1 rounded border border-studio-emerald-border bg-studio-emerald-soft px-2 py-0.5 text-[11px] font-semibold text-studio-emerald hover:bg-studio-emerald-soft-hover disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Undo2 className="h-3 w-3" aria-hidden="true" />
-                Tümünü Geri Al
+                {messages.source.undoAll}
               </button>
             )}
           </div>
@@ -1004,14 +1027,15 @@ export function SourceInputPanel({
               <div className="space-y-1 leading-relaxed">
                 {inlineChanges.length === 0 ? (
                   <p className="font-medium text-ink-primary">
-                    Metin biçimi ve boşluklar temizlendi — istersen geri alabilirsin.
+                    {messages.source.polishFormatCleaned}
                   </p>
                 ) : null}
                 <p className={inlineChanges.length === 0 ? "text-[11px] text-ink-secondary" : ""}>
-                  {polishFeedback.notice ||
-                    "Anahtarsız temizlik yalnızca temel paragraf ve biçim düzenlemesi yapar; konuşmacı profiline uygun en iyi sonuç için 1 dakikada ücretsiz Gemini anahtarını gir."}
+                  {polishFeedback.notice
+                    ? format.backendMessage(polishFeedback.notice)
+                    : messages.app.keylessPolishNotice}
                   {inlineChanges.length > 0
-                    ? ` (${inlineChanges.length} değişiklik vurgulandı — tekil geri almak için kelimeye tıkla.)`
+                    ? tp(messages.source.polishLocalChangesSuffix, inlineChanges.length)
                     : ""}
                 </p>
               </div>
@@ -1022,7 +1046,7 @@ export function SourceInputPanel({
                 onClick={onOpenApiTutorial}
                 className="studio-btn inline-flex items-center gap-1 text-[11px] font-semibold text-accent-amber underline-offset-2 hover:underline"
               >
-                <span>1 dk&apos;da Gemini Anahtarı Ekle</span>
+                <span>{messages.source.addGeminiKeyCta}</span>
                 <ArrowRight className="h-3 w-3" aria-hidden="true" />
               </button>
               {canUndoPolish && (
@@ -1036,7 +1060,7 @@ export function SourceInputPanel({
                   className="studio-btn inline-flex items-center gap-1 rounded border border-accent-amber-border bg-accent-amber-soft px-2 py-0.5 text-[11px] font-semibold text-accent-amber hover:bg-accent-amber-soft-hover disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Undo2 className="h-3 w-3" aria-hidden="true" />
-                  Tümünü Geri Al
+                  {messages.source.undoAll}
                 </button>
               )}
             </div>
@@ -1049,7 +1073,7 @@ export function SourceInputPanel({
           {!isSimple && (
             <>
               <label htmlFor="source-title-input" className="sr-only">
-                Konuşma başlığı
+                {messages.source.titleLabel}
               </label>
               <input
                 id="source-title-input"
@@ -1057,7 +1081,7 @@ export function SourceInputPanel({
                 value={title}
                 onChange={(event) => onTitleChange(event.target.value)}
                 disabled={disabled}
-                placeholder="Başlık (isteğe bağlı)"
+                placeholder={messages.source.titlePlaceholder}
                 className="studio-input min-w-0 flex-1 px-3 py-2 text-sm text-ink-primary placeholder:text-ink-muted disabled:opacity-60"
               />
             </>
@@ -1099,7 +1123,7 @@ export function SourceInputPanel({
               className="studio-btn inline-flex shrink-0 items-center gap-1.5 rounded-[10px] border border-line-subtle bg-surface-input px-2.5 py-2 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:opacity-50"
             >
               <BookOpenText className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-              <span>Örnek Konuşmalar</span>
+              <span>{messages.source.sampleSpeeches}</span>
               <ChevronDown
                 className={`studio-chevron h-3.5 w-3.5 ${isSampleMenuOpen ? "rotate-180" : ""}`}
                 aria-hidden="true"
@@ -1111,7 +1135,7 @@ export function SourceInputPanel({
                 ref={sampleMenuContentRef}
                 id="sample-speech-menu"
                 role="menu"
-                aria-label="Örnek simültane konuşma seçimi"
+                aria-label={messages.source.sampleMenuAria}
                 onKeyDown={handleSampleMenuKeyDown}
                 className="studio-tooltip-panel studio-popover-enter studio-scrollbar origin-top-right absolute right-0 top-full z-40 mt-1.5 max-h-[60dvh] w-[min(310px,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-line-default bg-surface-card p-1.5 text-xs"
               >
@@ -1131,21 +1155,23 @@ export function SourceInputPanel({
                 >
                   <div className="min-w-0">
                     <span className="block font-semibold text-ink-primary">
-                      Hızlı Isınma Konuşması
+                      {messages.source.warmupTitle}
                     </span>
                     <span className="block text-[11px] text-ink-muted">
-                      {language === "tr-en" ? "Türkçe" : "İngilizce"} kısa kabin denemesi
+                      {language === "tr-en"
+                        ? messages.source.warmupSubtitleTr
+                        : messages.source.warmupSubtitleEn}
                     </span>
                   </div>
                   <span className="shrink-0 rounded bg-accent-amber-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent-amber">
-                    ~1 dk
+                    {format.approxMinutes(1)}
                   </span>
                 </button>
 
                 <div className="my-1 border-t border-line-subtle" />
 
                 <p className="px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
-                  Konferans Pratik Metinleri (3–5 dk)
+                  {messages.source.conferenceSamplesHeading}
                 </p>
 
                 <div className="space-y-0.5">
@@ -1160,19 +1186,20 @@ export function SourceInputPanel({
                     >
                       <div className="min-w-0">
                         <span className="line-clamp-1 block font-medium text-ink-primary">
-                          {sample.title}
+                          {getLocalizedSampleTitle(sample)}
                         </span>
                         <span className="mt-0.5 inline-flex items-center gap-1.5 font-mono text-[10px] text-ink-muted">
-                          <span>{sample.language === "tr-en" ? "TR → EN" : "EN → TR"}</span>
+                          <span>
+                            {sample.language === "tr-en"
+                              ? messages.common.directions.trEn
+                              : messages.common.directions.enTr}
+                          </span>
                           <span>·</span>
-                          <span>{countWords(sample.text)} kelime</span>
+                          <span>{tp(messages.source.wordCount, countWords(sample.text))}</span>
                         </span>
                       </div>
                       <span className="shrink-0 rounded bg-surface-raised/70 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-ink-secondary">
-                        {sample.durationLabel ??
-                          (sample.estimatedMinutes
-                            ? `~${String(sample.estimatedMinutes).replace(".", ",")} dk`
-                            : "~4 dk")}
+                        {format.approxMinutes(sample.estimatedMinutes ?? 4)}
                       </span>
                     </button>
                   ))}
@@ -1186,7 +1213,7 @@ export function SourceInputPanel({
           <div
             tabIndex={0}
             role="region"
-            aria-label="Kör Pratik metin yapıştırma ve yükleme alanı"
+            aria-label={messages.source.blindEmptyRegionAria}
             onPaste={(event) => {
               if (disabled || isPolishing) {
                 return;
@@ -1224,9 +1251,7 @@ export function SourceInputPanel({
               }
               if (/\.(mp3|wav|m4a|ogg|flac)$/i.test(file.name)) {
                 if (isTauriRuntime()) {
-                  setFileError(
-                    "Masaüstü uygulamasında sürükle-bırak ile ses dosyası yüklenemez; lütfen \"Ses Dosyası\" düğmesini kullan.",
-                  );
+                  setFileError(messages.source.errors.dropAudioDesktop);
                   return;
                 }
                 setFileError(null);
@@ -1260,16 +1285,12 @@ export function SourceInputPanel({
                     if (!isMountedRef.current || blindDropReqIdRef.current !== dropReqId) {
                       return;
                     }
-                    setFileError("Dosya okunamadı.");
+                    setFileError(messages.source.errors.fileReadFailed);
                   });
               } else if (/\.(docx|pdf)$/i.test(file.name)) {
-                setFileError(
-                  ".docx ve .pdf belgeleri sürükle-bırak yerine \"Dosya Yükle\" düğmesiyle seçilmelidir.",
-                );
+                setFileError(messages.source.errors.dropDocxPdf);
               } else {
-                setFileError(
-                  "Desteklenmeyen dosya türü. Metin için \"Dosya Yükle\" (.txt, .docx, .pdf), harici ses için \"Ses Dosyası\" düğmesini kullan.",
-                );
+                setFileError(messages.source.errors.dropUnsupported);
               }
             }}
             className="flex min-h-[188px] flex-col items-center justify-center gap-3 rounded-[var(--radius-control)] border border-dashed border-accent-amber-border bg-surface-input px-6 py-8 text-center outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] xl:min-h-[272px]"
@@ -1279,10 +1300,12 @@ export function SourceInputPanel({
             </span>
             <div className="max-w-md space-y-1">
               <p className="text-sm font-semibold text-ink-primary">
-                Kör Pratik Açık — Metin Görünmeden Yüklenir
+                {messages.source.blindEmptyTitle}
               </p>
               <p className="text-xs leading-relaxed text-ink-muted">
-                Bu alana odaklanıp panodan yapıştır (<kbd className="studio-kbd">{isApple ? "⌘V" : "Ctrl+V"}</kbd>), dosya yükle veya yukarıdan örnek konuşma seç. Metin ekrana düşmeden doğrudan kabine hazırlanır.
+                {messages.source.blindEmptyDescBeforeKey}
+                <kbd className="studio-kbd">{isApple ? "⌘V" : "Ctrl+V"}</kbd>
+                {messages.source.blindEmptyDescAfterKey}
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -1292,7 +1315,7 @@ export function SourceInputPanel({
                 onClick={() => void handleBlindPasteFromClipboard()}
                 className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-3 py-1.5 text-xs font-semibold text-accent-amber hover:bg-accent-amber-soft-hover disabled:opacity-50"
               >
-                Panodan Yapıştır
+                {messages.source.pasteFromClipboard}
               </button>
               <button
                 type="button"
@@ -1301,7 +1324,7 @@ export function SourceInputPanel({
                 className="studio-btn inline-flex items-center gap-1.5 rounded-lg border border-line-subtle bg-surface-raised/60 px-3 py-1.5 text-xs font-medium text-ink-primary hover:border-line-default hover:bg-surface-raised disabled:opacity-50"
               >
                 <Upload className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
-                Dosya Yükle
+                {messages.source.uploadFile}
               </button>
               <button
                 type="button"
@@ -1314,7 +1337,7 @@ export function SourceInputPanel({
                 ) : (
                   <FileAudio className="h-3.5 w-3.5 text-studio-emerald" aria-hidden="true" />
                 )}
-                {isLoadingExternalAudio ? "Ses Yükleniyor…" : "Ses Dosyası"}
+                {isLoadingExternalAudio ? messages.source.loadingAudioFile : messages.source.audioFile}
               </button>
             </div>
           </div>
@@ -1325,21 +1348,21 @@ export function SourceInputPanel({
             </span>
             <div className="max-w-md space-y-1">
               <p className="text-sm font-semibold text-ink-primary">
-                Kör Pratik Aktif — Metin kabine girmeden gizlendi
+                {messages.source.blindActiveTitle}
               </p>
               <p className="text-xs leading-relaxed text-ink-muted">
-                Gerçek simültane kabin koşulunda metni önceden okumadan doğrudan pratiğe başlayabilirsin.
+                {messages.source.blindActiveDesc}
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-[11px] tabular-nums text-ink-secondary">
               <span className="rounded-md bg-surface-raised/70 px-2 py-0.5">
-                {wordCount} kelime
+                {tp(messages.source.wordCount, wordCount)}
               </span>
               <span className="rounded-md bg-surface-raised/70 px-2 py-0.5">
-                {paragraphCount} paragraf
+                {tp(messages.source.paragraphCount, paragraphCount)}
               </span>
               <span className="rounded-md bg-surface-raised/70 px-2 py-0.5">
-                {formatEstimatedTime(wordCount, preset.targetWpm)}
+                {format.estimatedDuration(wordCount, preset.targetWpm)}
               </span>
             </div>
             <button
@@ -1349,13 +1372,13 @@ export function SourceInputPanel({
               className="studio-btn mt-1 inline-flex items-center gap-1.5 rounded-lg border border-line-subtle bg-surface-raised/60 px-3 py-1.5 text-xs font-medium text-ink-secondary hover:border-line-default hover:bg-surface-raised hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-              Metni Göster (Kör Pratiği Kapat)
+              {messages.source.showTextDisableBlind}
             </button>
           </div>
         ) : (
           <div ref={editorWrapperRef} className="studio-diff-editor relative">
             <label htmlFor="source-text-input" className="sr-only">
-              Seslendirilecek konuşma metni
+              {messages.source.textareaLabel}
             </label>
 
             {!isSimple && inlineChanges.length > 0 && (
@@ -1402,8 +1425,8 @@ export function SourceInputPanel({
               rows={8}
               placeholder={
                 effectiveBlindMode
-                  ? "Kör Pratik açık: Dosya yükle veya örnek konuşma seç — metin görünmeden doğrudan kabine hazır olur."
-                  : "Konuşma metnini buraya yapıştır… Paragrafları boş satırla ayırman pratik sırasında aktif paragraf takibini kolaylaştırır."
+                  ? messages.source.textareaPlaceholderBlind
+                  : messages.source.textareaPlaceholder
               }
               className="studio-diff-layer studio-scrollbar relative z-10 block h-[188px] min-h-[160px] w-full resize-y border-0 bg-transparent text-ink-primary outline-none placeholder:font-sans placeholder:text-sm placeholder:text-ink-muted disabled:opacity-60 xl:h-[272px]"
             />
@@ -1412,7 +1435,7 @@ export function SourceInputPanel({
               <div
                 ref={popoverRef}
                 role="dialog"
-                aria-label="Değişiklik önizlemesi ve geri alma"
+                aria-label={messages.source.diffPopoverAria}
                 className="absolute z-30 w-[264px]"
                 style={{
                   left: `${activePopover.left}px`,
@@ -1423,7 +1446,7 @@ export function SourceInputPanel({
                 <div className="studio-tooltip-panel studio-popover-enter origin-top rounded-lg border border-accent-amber-border bg-surface-card p-3 text-xs">
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-accent-amber">
-                      Düzenleme Önizlemesi
+                      {messages.source.diffPreviewHeading}
                     </span>
                     <button
                       type="button"
@@ -1433,7 +1456,7 @@ export function SourceInputPanel({
                           textareaRef.current?.focus();
                         });
                       }}
-                      aria-label="Önizlemeyi kapat"
+                      aria-label={messages.source.closePreviewAria}
                       className="studio-btn flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-surface-raised hover:text-ink-primary"
                     >
                       <X className="h-3 w-3" aria-hidden="true" />
@@ -1442,15 +1465,19 @@ export function SourceInputPanel({
 
                   <div className="space-y-1.5 rounded-md bg-surface-input p-2">
                     <div className="flex items-start gap-1.5">
-                      <span className="shrink-0 font-medium text-ink-muted">Eskisi:</span>
+                      <span className="shrink-0 font-medium text-ink-muted">
+                        {messages.source.diffOld}
+                      </span>
                       <span className="break-words font-serif text-[13px] text-ink-secondary line-through">
-                        {activeChange.original || "(yok)"}
+                        {activeChange.original || messages.source.diffNone}
                       </span>
                     </div>
                     <div className="flex items-start gap-1.5">
-                      <span className="shrink-0 font-medium text-ink-muted">Yenisi:</span>
+                      <span className="shrink-0 font-medium text-ink-muted">
+                        {messages.source.diffNew}
+                      </span>
                       <span className="break-words font-serif text-[13px] font-medium text-ink-primary">
-                        {activeChange.revised || "(kaldırıldı)"}
+                        {activeChange.revised || messages.source.diffRemoved}
                       </span>
                     </div>
                   </div>
@@ -1469,7 +1496,7 @@ export function SourceInputPanel({
                       className="studio-btn inline-flex items-center gap-1.5 rounded-md border border-accent-amber-border bg-accent-amber-soft px-2.5 py-1 text-[11px] font-semibold text-accent-amber hover:bg-accent-amber-soft-hover disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <Undo2 className="h-3 w-3" aria-hidden="true" />
-                      <span>Geri Al</span>
+                      <span>{messages.source.undo}</span>
                     </button>
                   </div>
                 </div>
@@ -1486,13 +1513,17 @@ export function SourceInputPanel({
           {!isSimple && (
             <div className="flex items-center gap-2.5 font-mono tabular-nums">
               <span>
-                <strong className="font-semibold text-ink-secondary">{wordCount}</strong> kelime
+                {wordCountParts.before}
+                <strong className="font-semibold text-ink-secondary">{wordCount}</strong>
+                {wordCountParts.after}
               </span>
               {isDetailed && (
                 <>
                   <span>·</span>
                   <span>
-                    <strong className="font-semibold text-ink-secondary">{paragraphCount}</strong> paragraf
+                    {paragraphCountParts.before}
+                    <strong className="font-semibold text-ink-secondary">{paragraphCount}</strong>
+                    {paragraphCountParts.after}
                   </span>
                 </>
               )}
@@ -1502,8 +1533,8 @@ export function SourceInputPanel({
           <div className="flex items-center gap-1.5 font-mono tabular-nums text-ink-secondary">
             <Clock className="h-3.5 w-3.5 text-accent-amber" aria-hidden="true" />
             <span>
-              Tahmini {formatEstimatedTime(wordCount, preset.targetWpm)}
-              {isDetailed ? ` (${formatWpmTr(preset.wpmLabel)})` : ""}
+              {messages.source.estimatedPrefix} {format.estimatedDuration(wordCount, preset.targetWpm)}
+              {isDetailed ? ` (${format.wpm(preset.targetWpm)})` : ""}
             </span>
           </div>
         </div>
@@ -1511,7 +1542,7 @@ export function SourceInputPanel({
 
       <div
         className="space-y-2.5 rounded-b-[var(--radius-panel)] border-t border-line-subtle bg-surface-input px-4 py-3"
-        aria-label="Sesi hazırlama ve pratiği başlatma"
+        aria-label={messages.source.actionsAreaAria}
       >
         {prepareError && (
           <div
@@ -1520,7 +1551,7 @@ export function SourceInputPanel({
           >
             <div className="flex items-start gap-2">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-studio-crimson" aria-hidden="true" />
-              <span>{prepareError}</span>
+              <span>{format.backendMessage(prepareError)}</span>
             </div>
             {!hasGeminiApiKey && (
               <button
@@ -1528,9 +1559,7 @@ export function SourceInputPanel({
                 onClick={onOpenApiTutorial}
                 className="studio-btn inline-flex items-center gap-1 text-[11px] font-medium text-accent-amber underline-offset-2 hover:underline"
               >
-                <span>
-                  Ses kalitesinde sorun mu yaşıyorsun veya daha doğal konuşmacı tonları mı istiyorsun? 1 dakikanı ayırıp ücretsiz Gemini anahtarı ekleyebilirsin
-                </span>
+                <span>{messages.source.apiErrorPromoCta}</span>
                 <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
               </button>
             )}
@@ -1543,7 +1572,7 @@ export function SourceInputPanel({
             className="flex items-start gap-2 rounded-lg border border-accent-amber-border bg-accent-amber-soft px-3 py-2 text-xs text-ink-primary"
           >
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
-            <span>{preparedSummary.fallbackNotice}</span>
+            <span>{format.backendMessage(preparedSummary.fallbackNotice)}</span>
           </div>
         )}
 
@@ -1552,7 +1581,7 @@ export function SourceInputPanel({
             {isSimple ? (
               <span className="inline-flex items-center gap-1.5 rounded-md border border-studio-emerald-border bg-studio-emerald-soft px-2 py-0.5 font-medium text-studio-emerald">
                 <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                <span>Ses hazır</span>
+                <span>{messages.source.audioReady}</span>
                 <span>·</span>
                 <span className="font-mono text-[11px] tabular-nums">
                   {formatDurationClock(preparedSummary.durationSec)}
@@ -1572,7 +1601,9 @@ export function SourceInputPanel({
                   ) : (
                     <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                   )}
-                  {preparedSummary.fromCache ? "Önbellekten yüklendi" : "Ses hazır"}
+                  {preparedSummary.fromCache
+                    ? messages.source.loadedFromCache
+                    : messages.source.audioReady}
                 </span>
 
                 <span className="inline-flex items-center gap-1 rounded-md bg-surface-raised/70 px-2 py-0.5 font-mono text-[11px] text-ink-secondary">
@@ -1598,7 +1629,7 @@ export function SourceInputPanel({
               type="button"
               onClick={onPrepareSpeech}
               disabled={!canPrepare}
-              title={!hasText ? "Önce konuşma metni gir veya bir dosya yükle" : undefined}
+              title={!hasText ? messages.source.prepareDisabledTitle : undefined}
               className="studio-btn inline-flex items-center gap-2 rounded-[10px] border border-line-default bg-surface-raised px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-45"
             >
               {isPreparingTts && !isStartingPractice ? (
@@ -1608,10 +1639,10 @@ export function SourceInputPanel({
               )}
               <span>
                 {isPreparingTts && !isStartingPractice
-                  ? "Ses Hazırlanıyor…"
+                  ? messages.source.preparingAudio
                   : preparedSummary
-                    ? "Yeniden Hazırla"
-                    : "Sesi Hazırla"}
+                    ? messages.source.reprepareAudio
+                    : messages.source.prepareAudio}
               </span>
               <kbd className="studio-kbd hidden sm:inline-flex">{prepareShortcut}</kbd>
             </button>
@@ -1621,11 +1652,7 @@ export function SourceInputPanel({
             type="button"
             onClick={onStartPractice}
             disabled={!canStartPractice}
-            title={
-              !hasText && !hasExternalAudio
-                ? "Önce konuşma metni gir veya ses dosyası yükle"
-                : undefined
-            }
+            title={!hasText && !hasExternalAudio ? messages.source.startDisabledTitle : undefined}
             className="studio-btn inline-flex items-center gap-2 rounded-[10px] bg-accent-amber px-4 py-2 text-xs font-semibold text-ink-on-accent hover:bg-accent-amber-hover disabled:cursor-not-allowed disabled:opacity-45"
           >
             {isStartingPractice ? (
@@ -1633,7 +1660,9 @@ export function SourceInputPanel({
             ) : (
               <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
             )}
-            <span>{isStartingPractice ? "Ses Hazırlanıyor…" : "Pratiğe Başla"}</span>
+            <span>
+              {isStartingPractice ? messages.source.preparingAudio : messages.source.startPractice}
+            </span>
             {!isSimple && (
               <kbd className="studio-kbd-on-accent hidden sm:inline-flex">{startShortcut}</kbd>
             )}
@@ -1643,7 +1672,7 @@ export function SourceInputPanel({
         {isDetailed && !preparedSummary && !hasExternalAudio && (
           <p className="flex items-start gap-1.5 text-[11px] leading-snug text-ink-muted">
             <Zap className="mt-0.5 h-3 w-3 shrink-0 text-accent-amber" aria-hidden="true" />
-            <span>Sesi önceden hazırladığında simültane pratiğe beklemeden başlarsın.</span>
+            <span>{messages.source.prePrepareHint}</span>
           </p>
         )}
       </div>

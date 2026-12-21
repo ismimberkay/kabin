@@ -31,6 +31,7 @@ export function SlidingThumb({ containerRef, activeKey, className }: SlidingThum
   });
   const [instant, setInstant] = useState(true);
   const hasPositionedRef = useRef(false);
+  const thumbRef = useRef<HTMLSpanElement | null>(null);
 
   useLayoutEffect(() => {
     const container = containerRef.current;
@@ -83,17 +84,65 @@ export function SlidingThumb({ containerRef, activeKey, className }: SlidingThum
 
     measure();
 
-    let observer: ResizeObserver | null = null;
+    let resizeObserver: ResizeObserver | null = null;
+    const observedElements = new Set<Element>();
+
+    const syncResizeTargets = () => {
+      if (!resizeObserver) {
+        return;
+      }
+      const nextTargets = new Set<Element>([container]);
+      const segments = container.querySelectorAll<HTMLElement>("[data-segment-key]");
+      for (const seg of segments) {
+        nextTargets.add(seg);
+      }
+      for (const prevEl of observedElements) {
+        if (!nextTargets.has(prevEl)) {
+          resizeObserver.unobserve(prevEl);
+          observedElements.delete(prevEl);
+        }
+      }
+      for (const nextEl of nextTargets) {
+        if (!observedElements.has(nextEl)) {
+          resizeObserver.observe(nextEl);
+          observedElements.add(nextEl);
+        }
+      }
+    };
+
     if (typeof ResizeObserver !== "undefined") {
-      observer = new ResizeObserver(() => {
+      resizeObserver = new ResizeObserver(() => {
         measure();
       });
-      observer.observe(container);
+      syncResizeTargets();
+    }
+
+    let mutationObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== "undefined") {
+      mutationObserver = new MutationObserver((records) => {
+        const thumbEl = thumbRef.current;
+        const hasRelevantChange = records.some(
+          (record) => !thumbEl || (record.target !== thumbEl && !thumbEl.contains(record.target)),
+        );
+        if (!hasRelevantChange) {
+          return;
+        }
+        syncResizeTargets();
+        measure();
+      });
+      mutationObserver.observe(container, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+      });
     }
 
     return () => {
-      if (observer) {
-        observer.disconnect();
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+      }
+      if (mutationObserver) {
+        mutationObserver.disconnect();
       }
       if (rafId !== 0 && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(rafId);
@@ -107,6 +156,7 @@ export function SlidingThumb({ containerRef, activeKey, className }: SlidingThum
 
   return (
     <span
+      ref={thumbRef}
       aria-hidden="true"
       className={thumbClassName}
       data-ready={rect.ready ? "true" : "false"}
