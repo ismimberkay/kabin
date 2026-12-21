@@ -5,6 +5,11 @@
 [![Version 0.1.0](https://img.shields.io/badge/Version-0.1.0-1D4ED8)](#features)
 [![License: MIT](https://img.shields.io/badge/License-MIT-B45309)](#license)
 
+<p align="center">
+  <a href="https://berkaymanci.cloud/"><img src="https://img.shields.io/badge/WEB-berkaymanci.cloud-0F172A?style=for-the-badge&labelColor=1E293B" alt="berkaymanci.cloud" /></a>
+  <a href="mailto:contact@berkaymanci.cloud"><img src="https://img.shields.io/badge/MAIL-contact%40berkaymanci.cloud-2563EB?style=for-the-badge&labelColor=1E293B" alt="contact@berkaymanci.cloud" /></a>
+</p>
+
 **A desktop simultaneous interpreting studio that pairs speech synthesis with synchronized microphone recording—so students can practice EN ↔ TR booth delivery, review dual-track mixes, and archive sessions locally.**
 
 Built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, **Vite**, and **Tailwind CSS**. Runs as a native desktop application on Windows, macOS, and Linux with a Turkish user interface. Microphone capture (`AudioWorklet`), VU metering, off-thread dual-track WAV mixing (`mixWorker.ts`), and Web Worker MP3 export run locally on the machine; only speech text leaves the device when synthesizing uncached TTS audio or running optional Gemini proofreading and auto-titling, alongside an on-demand check against the GitHub Releases API.
@@ -208,7 +213,3 @@ kabin/
 ## License
 
 MIT — see [LICENSE](LICENSE).
-
----
-
-[berkaymanci.cloud](https://berkaymanci.cloud/)
