@@ -54,7 +54,7 @@ Download the desktop installer for your platform from [GitHub Releases](https://
 * **macOS (13.3+):** Apple Silicon (`aarch64`) or Intel (`x86_64`) `.dmg`
 * **Linux:** `.AppImage`, `.deb`, or `.rpm` package
 
-> **Unsigned macOS binaries (Apple Silicon / Gatekeeper):** Prebuilt macOS releases require macOS `13.3+` and are not notarized by default. After dragging `Kabin.app` into `/Applications`, macOS Gatekeeper may block first launch or report the app as damaged—remove the quarantine attribute with `xattr -cr /Applications/Kabin.app` or approve it via **System Settings → Privacy & Security → Open Anyway**.
+> **macOS signing & Gatekeeper:** Prebuilt macOS releases require macOS `13.3+` and are ad-hoc signed (not notarized) unless Apple Developer ID signing and notarization secrets are configured in GitHub Actions (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`, and optionally `APPLE_SIGNING_IDENTITY`). On ad-hoc builds, after dragging `Kabin.app` into `/Applications`, macOS Gatekeeper may block first launch—remove the download quarantine attribute with `xattr -dr com.apple.quarantine /Applications/Kabin.app` or approve it via **System Settings → Privacy & Security → Open Anyway**.
 
 ### Build from Source
 
