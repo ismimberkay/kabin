@@ -36,7 +36,6 @@ Thank you for your interest in contributing to Kabin.
    ```bash
    npm run tauri dev
    ```
-   Development mode mounts the in-app developer tools drawer (`DevToolsPanel`, opened via the bottom-right `DEV` button) and binds `Ctrl/Cmd+Shift+R` to reload the WebView. Production builds (`npm run tauri build`) omit it automatically.
 
 3. When testing update checks against a fork, override the target GitHub repository (debug/development builds only):
    ```bash

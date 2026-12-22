@@ -26,7 +26,7 @@ What actually happened, including any on-screen error message.
 
 ## Environment
 
-- **Kabin version:** (e.g. `0.1.0` or commit SHA)
+- **Kabin version:** (e.g. `1.1.1` or commit SHA)
 - **OS:** (e.g. Windows 11 24H2, macOS 15.3, Ubuntu 24.04)
 - **Install method:** (GitHub Release installer / `npm run tauri dev` / local build)
 - **TTS engine used:** (`gemini-lite` / `gemini-flash` / `edge` / N/A)
