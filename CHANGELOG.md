@@ -2,6 +2,17 @@
 
 All notable changes to Kabin are documented in this file.
 
+## [1.1.1] - 2026-12-22
+
+### Fixed
+- **Edge TTS HTTP 403 Resolution (`Sec-MS-GEC` v2):** Replaced the unmaintained `kothok-edge-tts` dependency with a direct pure-Rust WebSocket client in `src-tauri/src/tts/edge.rs` implementing Microsoft's `Sec-MS-GEC` v2 token protocol (`Sec-MS-GEC-Version: 2-143.0.3650.75`) and automatic RFC 2822 server `Date` clock-skew retries across Windows, macOS, and Linux.
+- **macOS Release Code Signing:** Configured ad-hoc signing (and optional Apple Developer ID signing + notarization when secrets are present) in the Release workflow so macOS `.dmg` builds launch cleanly without corrupt bundle signature errors.
+- **Audio Recording & Stereo Mix Limits:** Aligned recording and stereo mix size guards to the 150 MB cap and switched Web Worker audio encoding/mixing to zero-copy `ArrayBuffer` transfers.
+
+### Improved
+- **Faster Multi-Chunk Edge TTS & Session Skew Cache:** Cached detected clock skew for the session (`AtomicI64`), eliminated blocking remote WebSocket close waits after `turn.end`, and added bounded concurrency (up to 3 chunks in parallel with deterministic ordered assembly).
+- **Live Synthesis Progress & Edge Notice:** Streamed `tts-progress` chunk events from Rust to the UI, added live chunk/elapsed-time indicators (`Preparing chunk 2/5… (4s)` / `Parça 2/5 hazırlanıyor… (4 sn)`), and displayed a localized TR/EN info notice when Edge TTS synthesis exceeds 3 seconds.
+
 ## [1.1.0] - 2026-12-21
 
 ### Added
