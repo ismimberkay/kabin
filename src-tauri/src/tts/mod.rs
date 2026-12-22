@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub fn init_tls() {
-    kothok_edge_tts::init_tls();
+    edge::init_tls();
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

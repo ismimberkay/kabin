@@ -1,11 +1,727 @@
 use crate::models::{TextChunkMeta, WordTiming};
 use crate::tts::{ChunkTiming, SynthesizedAudio, TtsSynthError};
-use kothok_edge_tts::{EdgeTts, Engine, TtsEvent};
+use chrono::{DateTime, Utc};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use std::collections::HashMap;
 use std::time::Duration;
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{client::IntoClientRequest, http::HeaderValue, Error as WsError, Message},
+};
+use uuid::Uuid;
 
 const DEFAULT_EDGE_VOICE_EN: &str = "en-US-AndrewMultilingualNeural";
 const DEFAULT_EDGE_VOICE_TR: &str = "tr-TR-AhmetNeural";
 const EDGE_CHUNK_TIMEOUT_SECS: u64 = 45;
+
+const EDGE_ENDPOINT_BASE: &str = "speech.platform.bing.com/consumer/speech/synthesize/readaloud";
+const TRUSTED_CLIENT_TOKEN: &str = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
+const CHROMIUM_FULL_VERSION: &str = "143.0.3650.75";
+const SEC_MS_GEC_VERSION: &str = "2-143.0.3650.75";
+const EDGE_ORIGIN: &str = "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold";
+const EDGE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+    (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0";
+const EDGE_OUTPUT_FORMAT: &str = "audio-24khz-48kbitrate-mono-mp3";
+const EDGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const EDGE_RECEIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const EDGE_MAX_CONNECT_ATTEMPTS: u8 = 3;
+const EDGE_FALLBACK_SKEW_NUDGE_SECS: f64 = 60.0;
+
+const WIN_EPOCH_SECS: f64 = 11_644_473_600.0;
+const WINDOWS_TICKS_PER_SECOND: f64 = 1e9 / 100.0;
+
+// Sec-MS-GEC v2 token constants ported from MIT-licensed rany2/edge-tts (drm.py).
+const SHA256_INITIAL: [u32; 8] = [
+    0x6A09_E667,
+    0xBB67_AE85,
+    0x3C6E_F372,
+    0xA54F_F53A,
+    0x510E_527F,
+    0x9B05_688C,
+    0x1F83_D9AB,
+    0x5BE0_CD19,
+];
+const SHA256_STATE: [u32; 8] = [
+    0xFD9F_BEA2,
+    0x9124_3CE7,
+    0xBE49_9094,
+    0xCD2E_1E0A,
+    0x6C00_6F49,
+    0x04BD_35AB,
+    0xFEB0_A7E4,
+    0x03EF_FBD2,
+];
+const SHA256_SCHEDULE: [u32; 14] = [
+    0xEB24_BF9E,
+    0x1558_691F,
+    0xA0C0_9EE2,
+    0x0CFA_32BA,
+    0xA622_EE8C,
+    0xD1DD_9491,
+    0xC0DD_25A0,
+    0xF9E7_0AB6,
+    0xF0C3_1573,
+    0x7058_CE4E,
+    0x7188_E606,
+    0x00E5_AB33,
+    0xD258_B060,
+    0x7276_6564,
+];
+const SHA256_ROUND_CONSTANTS: [u32; 64] = [
+    0x428A_2F98,
+    0x7137_4491,
+    0xB5C0_FBCF,
+    0xE9B5_DBA5,
+    0x3956_C25B,
+    0x59F1_11F1,
+    0x923F_82A4,
+    0xAB1C_5ED5,
+    0xD807_AA98,
+    0x1283_5B01,
+    0x2431_85BE,
+    0x550C_7DC3,
+    0x72BE_5D74,
+    0x80DE_B1FE,
+    0x9BDC_06A7,
+    0xC19B_F174,
+    0xE49B_69C1,
+    0xEFBE_4786,
+    0x0FC1_9DC6,
+    0x240C_A1CC,
+    0x2DE9_2C6F,
+    0x4A74_84AA,
+    0x5CB0_A9DC,
+    0x76F9_88DA,
+    0x983E_5152,
+    0xA831_C66D,
+    0xB003_27C8,
+    0xBF59_7FC7,
+    0xC6E0_0BF3,
+    0xD5A7_9147,
+    0x06CA_6351,
+    0x1429_2967,
+    0x27B7_0A85,
+    0x2E1B_2138,
+    0x4D2C_6DFC,
+    0x5338_0D13,
+    0x650A_7354,
+    0x766A_0ABB,
+    0x81C2_C92E,
+    0x9272_2C85,
+    0xA2BF_E8A1,
+    0xA81A_664B,
+    0xC24B_8B70,
+    0xC76C_51A3,
+    0xD192_E819,
+    0xD699_0624,
+    0xF40E_3585,
+    0x106A_A070,
+    0x19A4_C116,
+    0x1E37_6C08,
+    0x2748_774C,
+    0x34B0_BCB5,
+    0x391C_0CB3,
+    0x4ED8_AA4A,
+    0x5B9C_CA4F,
+    0x682E_6FF3,
+    0x748F_82EE,
+    0x78A5_636F,
+    0x84C8_7814,
+    0x8CC7_0208,
+    0x90BE_FFFA,
+    0xA450_6CEB,
+    0xBEF9_A3F7,
+    0xC671_78F2,
+];
+const SHA256_ADJUSTMENT: u32 = 0xC9DC_06A7;
+const SHA256_SIGMA0_ADJUSTMENT: u32 = 0x059C_0B80;
+const SHA256_SIGMA1_ADJUSTMENT: u32 = 0x000B_92C0;
+
+const CS64_COEFFICIENTS: [(u32, u32); 14] = [
+    (0xE82E_91B1, 0xB327_00D0),
+    (0x44DE_24C6, 0x88DF_F51D),
+    (0x3BEB_65BC, 0x2951_4038),
+    (0xC89C_5933, 0xB328_CBDF),
+    (0x8D1E_C211, 0xD405_B4D5),
+    (0x314E_F5D5, 0x26E5_5F3C),
+    (0xE924_91B1, 0x6078_01C6),
+    (0xF0A5_B9D5, 0x82B2_C1FB),
+    (0x0606_4CF3, 0xFA51_A3DA),
+    (0xDA79_FA60, 0x207C_C464),
+    (0xBED2_0560, 0x3C3C_74F3),
+    (0x89F9_C9F8, 0xD2D1_4B61),
+    (0x35FA_38C6, 0xBB04_A2C1),
+    (0xCB49_E3C6, 0xC562_6167),
+];
+const CS64_FACTOR: u32 = 0x8289_3933;
+const CS64_ADJUSTMENT0: u32 = 0xF2F9_0B1A;
+const CS64_ADJUSTMENT1: u32 = 0x0B1A_0000;
+
+#[allow(deprecated)]
+pub fn init_tls() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EdgeTtsEvent {
+    Audio(Vec<u8>),
+    WordBoundary {
+        offset: u64,
+        duration: u64,
+        text: String,
+    },
+    TurnEnd,
+}
+
+#[derive(Deserialize)]
+struct EdgeAudioMetadata {
+    #[serde(rename = "Metadata")]
+    metadata: Vec<EdgeMetaItem>,
+}
+
+#[derive(Deserialize)]
+struct EdgeMetaItem {
+    #[serde(rename = "Type")]
+    item_type: String,
+    #[serde(rename = "Data")]
+    data: EdgeMetaData,
+}
+
+#[derive(Deserialize)]
+struct EdgeMetaData {
+    #[serde(rename = "Offset")]
+    offset: u64,
+    #[serde(rename = "Duration")]
+    duration: u64,
+    #[serde(rename = "text")]
+    text: EdgeMetaText,
+}
+
+#[derive(Deserialize)]
+struct EdgeMetaText {
+    #[serde(rename = "Text")]
+    text: String,
+}
+
+#[inline]
+fn sigma0(x: u32) -> u32 {
+    x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3)
+}
+
+#[inline]
+fn sigma1(x: u32) -> u32 {
+    x.rotate_right(17) ^ x.rotate_right(19) ^ (x >> 10)
+}
+
+fn expand_sha256_schedule(words: &mut [u32; 64], first_word: usize) {
+    for index in first_word..64 {
+        words[index] = sigma1(words[index - 2])
+            .wrapping_add(words[index - 7])
+            .wrapping_add(sigma0(words[index - 15]))
+            .wrapping_add(words[index - 16]);
+    }
+}
+
+fn sha256_rounds(state: [u32; 8], words: &[u32; 64], first_round: usize) -> [u32; 8] {
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
+    for index in first_round..64 {
+        let round_const = if first_round == 14 && index == 14 {
+            SHA256_ADJUSTMENT
+        } else {
+            SHA256_ROUND_CONSTANTS[index]
+        };
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = g ^ (e & (f ^ g));
+        let t1 = h
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(round_const)
+            .wrapping_add(words[index]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) | (c & (a | b));
+        let t2 = s0.wrapping_add(maj);
+
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(t1);
+        d = c;
+        c = b;
+        b = a;
+        a = t1.wrapping_add(t2);
+    }
+    [a, b, c, d, e, f, g, h]
+}
+
+fn sha256_v2_init(prefix: &[u8]) -> [u32; 8] {
+    let mut words = [0u32; 64];
+    words[14] = ((prefix[0] as u32) << 16) | ((prefix[1] as u32) << 8) | (prefix[2] as u32);
+    words[15] = u32::from_be_bytes([prefix[3], prefix[4], prefix[5], prefix[6]]);
+
+    for index in 16..30 {
+        let mut value = SHA256_SCHEDULE[index - 16];
+        if index - 2 >= 14 {
+            let s1 = sigma1(words[index - 2]);
+            value = value.wrapping_add(if index == 16 {
+                s1 ^ SHA256_SIGMA1_ADJUSTMENT
+            } else {
+                s1
+            });
+        }
+        if index - 7 >= 14 {
+            value = value.wrapping_add(words[index - 7]);
+        }
+        if index - 15 >= 14 {
+            let s0 = sigma0(words[index - 15]);
+            value = value.wrapping_add(if index == 29 {
+                s0 ^ SHA256_SIGMA0_ADJUSTMENT
+            } else {
+                s0
+            });
+        }
+        words[index] = value;
+    }
+
+    words[30] = sigma1(words[28])
+        .wrapping_add(words[23])
+        .wrapping_add(sigma0(words[15]))
+        .wrapping_add(words[14])
+        .wrapping_add(SHA256_ADJUSTMENT)
+        .wrapping_sub(SHA256_ROUND_CONSTANTS[14]);
+
+    expand_sha256_schedule(&mut words, 31);
+    let working = sha256_rounds(SHA256_STATE, &words, 14);
+    let mut out = [0u32; 8];
+    for i in 0..8 {
+        out[i] = SHA256_INITIAL[i].wrapping_add(working[i]);
+    }
+    out
+}
+
+fn sha256_v2_digest(data: &[u8]) -> [u8; 32] {
+    debug_assert!(data.len() >= 7);
+    let length = 57 + data.len();
+    let pad_zeros = (55isize - length as isize).rem_euclid(64) as usize;
+
+    let mut padded = Vec::with_capacity((data.len() - 7) + 1 + pad_zeros + 8);
+    padded.extend_from_slice(&data[7..]);
+    padded.push(0x80);
+    padded.resize(padded.len() + pad_zeros, 0);
+    padded.extend_from_slice(&((length as u64) * 8).to_be_bytes());
+
+    let mut state = sha256_v2_init(&data[..7]);
+    for chunk in padded.as_chunks::<64>().0 {
+        let mut words = [0u32; 64];
+        for (i, &w) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            words[i] = u32::from_be_bytes(w);
+        }
+        expand_sha256_schedule(&mut words, 16);
+        let working = sha256_rounds(state, &words, 0);
+        for i in 0..8 {
+            state[i] = state[i].wrapping_add(working[i]);
+        }
+    }
+
+    let mut digest = [0u8; 32];
+    for (i, word) in state.iter().enumerate() {
+        digest[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
+    }
+    digest
+}
+
+fn words_le4_even(data: &[u8]) -> Vec<u32> {
+    let rem = data.len() % 4;
+    let padded_len = if rem == 0 {
+        data.len()
+    } else {
+        data.len() + (4 - rem)
+    };
+    let mut words = Vec::with_capacity((padded_len / 4) + 1);
+    for chunk in data.chunks(4) {
+        let mut buf = [0u8; 4];
+        buf[..chunk.len()].copy_from_slice(chunk);
+        words.push(u32::from_le_bytes(buf));
+    }
+    if words.len() % 2 != 0 {
+        words.push(0);
+    }
+    words
+}
+
+fn cs64_digest(data: &[u8], digest: &[u8; 32]) -> (u32, u32) {
+    let key_a = u32::from_le_bytes([digest[0], digest[1], digest[2], digest[3]]) | 1;
+    let key_b = u32::from_le_bytes([digest[4], digest[5], digest[6], digest[7]]) | 1;
+    let factors = [
+        key_a.wrapping_mul(CS64_FACTOR),
+        key_b.wrapping_mul(CS64_FACTOR),
+    ];
+
+    let mut terms = Vec::with_capacity(CS64_COEFFICIENTS.len() + (data.len() / 4) + 4);
+    let mut offsets = Vec::with_capacity(terms.capacity());
+    for (index, &(coeff, offset)) in CS64_COEFFICIENTS.iter().enumerate() {
+        terms.push(coeff.wrapping_mul(factors[index % 2]));
+        offsets.push(offset);
+    }
+
+    let mut prefixed = Vec::with_capacity(1 + data.len());
+    prefixed.push(0);
+    prefixed.extend_from_slice(data);
+
+    for (index, word) in words_le4_even(&prefixed).into_iter().enumerate() {
+        let mut term = word.wrapping_mul(if index % 2 == 0 { key_a } else { key_b });
+        let mut offset = word.rotate_left(16).wrapping_mul(if index % 2 == 0 {
+            0xEF05_69FB
+        } else {
+            0xC317_13DB
+        });
+        if index == 0 {
+            term = term.wrapping_add(CS64_ADJUSTMENT0.wrapping_mul(factors[0]));
+            offset = offset.wrapping_add(CS64_ADJUSTMENT1);
+        }
+        terms.push(term);
+        offsets.push(offset);
+    }
+
+    let mut swap_acc = 0u32;
+    let mut swap_last = 0u32;
+    let mut state = 0u32;
+    let mut acc = 0u32;
+
+    for index in (0..terms.len()).step_by(2) {
+        let x = terms[index];
+        let y = terms[index + 1];
+
+        let t = offsets[index].wrapping_add(x).rotate_left(16);
+        let q = t.wrapping_mul(0x76F5_0F34);
+        swap_acc =
+            swap_acc.wrapping_add(q.rotate_left(16).wrapping_mul(0xC3EF_EA97).wrapping_add(q));
+
+        let t = offsets[index + 1].wrapping_add(y).rotate_left(16);
+        let q = t.wrapping_mul(0x1881_CE3C);
+        swap_last = q.rotate_left(16).wrapping_mul(0x35BD_1EC9).wrapping_add(q);
+        swap_acc = swap_acc.wrapping_add(swap_last);
+
+        state = state.wrapping_mul(key_a).wrapping_add(x);
+        state = state.rotate_left(16).wrapping_mul(0xCF98_B111);
+        state = state.rotate_left(16).wrapping_mul(0x8708_5B9F);
+        state = state.rotate_left(16).wrapping_mul(0x12CE_B96D);
+        state = state.rotate_left(16).wrapping_mul(0x257E_1D83);
+        acc = acc.wrapping_add(state);
+
+        let t = state.wrapping_mul(key_b).wrapping_add(y);
+        let t = t.rotate_left(16).wrapping_mul(0xA274_16F5);
+        let t = t.rotate_left(16).wrapping_mul(0xD383_96FF);
+        state = t
+            .rotate_left(16)
+            .wrapping_mul(0x7C93_2B89)
+            .rotate_left(16)
+            .wrapping_mul(0xBFA4_9F69);
+        acc = acc.wrapping_add(state);
+    }
+
+    (swap_last ^ state, swap_acc ^ acc)
+}
+
+fn generate_sec_ms_gec_v2(unix_timestamp: f64) -> String {
+    let mut ticks = unix_timestamp + WIN_EPOCH_SECS;
+    ticks -= ticks.rem_euclid(300.0);
+    ticks *= WINDOWS_TICKS_PER_SECOND;
+    let payload = format!("{ticks:.0}{TRUSTED_CLIENT_TOKEN}");
+    let digest = sha256_v2_digest(payload.as_bytes());
+    let (cs_lo, cs_hi) = cs64_digest(payload.as_bytes(), &digest);
+    let mut cs_bytes = [0u8; 8];
+    cs_bytes[..4].copy_from_slice(&cs_lo.to_le_bytes());
+    cs_bytes[4..].copy_from_slice(&cs_hi.to_le_bytes());
+    format!(
+        "{}-{}",
+        hex::encode_upper(cs_bytes),
+        hex::encode_upper(digest)
+    )
+}
+
+fn current_unix_timestamp() -> f64 {
+    let now = Utc::now();
+    now.timestamp() as f64 + (now.timestamp_subsec_nanos() as f64 / 1e9)
+}
+
+fn current_edge_date_string() -> String {
+    Utc::now()
+        .format("%a %b %d %Y %H:%M:%S GMT+0000 (Coordinated Universal Time)")
+        .to_string()
+}
+
+fn random_hex_id(uppercase: bool) -> String {
+    let raw = Uuid::new_v4().simple().to_string();
+    if uppercase {
+        raw.to_ascii_uppercase()
+    } else {
+        raw
+    }
+}
+
+fn xml_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\'' => out.push_str("&apos;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn build_edge_ssml(text: &str, voice: &str, rate: &str, lang: &str) -> String {
+    let escaped_text = xml_escape(&sanitize_edge_ssml_text(text));
+    let escaped_voice = xml_escape(voice);
+    let escaped_rate = xml_escape(rate);
+    let escaped_lang = xml_escape(lang);
+    format!(
+        "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{escaped_lang}'>\
+         <voice name='{escaped_voice}'>\
+         <prosody pitch='+0Hz' rate='{escaped_rate}' volume='+0%'>\
+         {escaped_text}\
+         </prosody></voice></speak>"
+    )
+}
+
+fn parse_binary_audio(bin: &[u8]) -> Option<Vec<u8>> {
+    let b0 = *bin.first()?;
+    let b1 = *bin.get(1)?;
+    let header_len = u16::from_be_bytes([b0, b1]) as usize;
+    let header_end = 2usize.checked_add(header_len)?;
+    let header = bin.get(2..header_end)?;
+    let data = bin.get(header_end..)?;
+
+    let is_audio = header
+        .split(|&b| b == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .any(|line| line == b"Path:audio");
+
+    if is_audio {
+        Some(data.to_vec())
+    } else {
+        None
+    }
+}
+
+fn split_protocol_message(text: &str) -> (HashMap<String, String>, &str) {
+    let mut headers = HashMap::new();
+    let body = match text.find("\r\n\r\n") {
+        Some(sep) => {
+            for line in text[..sep].split("\r\n") {
+                if let Some((key, val)) = line.split_once(':') {
+                    headers.insert(key.trim().to_string(), val.trim().to_string());
+                }
+            }
+            &text[sep + 4..]
+        }
+        None => "",
+    };
+    (headers, body)
+}
+
+fn parse_word_boundaries(body: &str) -> Vec<EdgeTtsEvent> {
+    let Ok(md) = serde_json::from_str::<EdgeAudioMetadata>(body) else {
+        return Vec::new();
+    };
+    md.metadata
+        .into_iter()
+        .filter(|item| item.item_type == "WordBoundary")
+        .map(|item| EdgeTtsEvent::WordBoundary {
+            offset: item.data.offset,
+            duration: item.data.duration,
+            text: item.data.text.text,
+        })
+        .collect()
+}
+
+fn parse_server_date_skew_secs(date_header: &str, client_now_secs: f64) -> Option<f64> {
+    let parsed = DateTime::parse_from_rfc2822(date_header.trim()).ok()?;
+    let server_secs = parsed.timestamp() as f64;
+    Some(server_secs - client_now_secs)
+}
+
+type EdgeWsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect_edge_ws() -> Result<EdgeWsStream, String> {
+    let mut skew_secs = 0.0_f64;
+    let mut last_err = String::new();
+
+    for attempt in 0..EDGE_MAX_CONNECT_ATTEMPTS {
+        let now_secs = current_unix_timestamp();
+        let gec = generate_sec_ms_gec_v2(now_secs + skew_secs);
+        let conn_id = random_hex_id(false);
+        let muid = random_hex_id(true);
+
+        let url = format!(
+            "wss://{EDGE_ENDPOINT_BASE}/edge/v1\
+             ?TrustedClientToken={TRUSTED_CLIENT_TOKEN}\
+             &ConnectionId={conn_id}\
+             &Sec-MS-GEC={gec}\
+             &Sec-MS-GEC-Version={SEC_MS_GEC_VERSION}"
+        );
+
+        let mut req = url
+            .into_client_request()
+            .map_err(|e| format!("Invalid Edge TTS WebSocket request: {e}"))?;
+        let headers = req.headers_mut();
+        headers.insert("origin", HeaderValue::from_static(EDGE_ORIGIN));
+        headers.insert("user-agent", HeaderValue::from_static(EDGE_USER_AGENT));
+        headers.insert(
+            "cookie",
+            HeaderValue::from_str(&format!("muid={muid};"))
+                .map_err(|e| format!("Invalid Edge TTS cookie header: {e}"))?,
+        );
+        headers.insert("pragma", HeaderValue::from_static("no-cache"));
+        headers.insert("cache-control", HeaderValue::from_static("no-cache"));
+        headers.insert(
+            "accept-language",
+            HeaderValue::from_static("en-US,en;q=0.9"),
+        );
+        headers.insert(
+            "accept-encoding",
+            HeaderValue::from_static("gzip, deflate, br, zstd"),
+        );
+
+        match tokio::time::timeout(EDGE_CONNECT_TIMEOUT, connect_async(req)).await {
+            Ok(Ok((ws, _resp))) => return Ok(ws),
+            Ok(Err(WsError::Http(resp))) => {
+                let status = resp.status();
+                last_err = format!("HTTP error: {status}");
+                if status.as_u16() == 403 || status.as_u16() == 401 {
+                    let server_skew = resp
+                        .headers()
+                        .get("date")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|d| parse_server_date_skew_secs(d, current_unix_timestamp()));
+                    if let Some(exact_skew) = server_skew {
+                        skew_secs = exact_skew;
+                    } else {
+                        skew_secs += EDGE_FALLBACK_SKEW_NUDGE_SECS;
+                    }
+                    if attempt + 1 < EDGE_MAX_CONNECT_ATTEMPTS {
+                        continue;
+                    }
+                }
+                return Err(format!("Edge TTS WebSocket handshake failed: {last_err}"));
+            }
+            Ok(Err(err)) => {
+                last_err = err.to_string();
+                if attempt + 1 < EDGE_MAX_CONNECT_ATTEMPTS {
+                    continue;
+                }
+            }
+            Err(_) => {
+                last_err = format!(
+                    "WebSocket connect timed out after {}s",
+                    EDGE_CONNECT_TIMEOUT.as_secs()
+                );
+                if attempt + 1 < EDGE_MAX_CONNECT_ATTEMPTS {
+                    continue;
+                }
+            }
+        }
+    }
+
+    Err(format!(
+        "Edge TTS WebSocket connect failed (client {CHROMIUM_FULL_VERSION}): {last_err}"
+    ))
+}
+
+async fn synthesize_edge_chunk(
+    text: &str,
+    voice: &str,
+    rate: &str,
+    lang: &str,
+) -> Result<Vec<EdgeTtsEvent>, String> {
+    let mut ws = connect_edge_ws().await?;
+
+    let config_timestamp = current_edge_date_string();
+    let config_msg = format!(
+        "X-Timestamp:{config_timestamp}\r\n\
+         Content-Type:application/json; charset=utf-8\r\n\
+         Path:speech.config\r\n\r\n\
+         {{\"context\":{{\"synthesis\":{{\"audio\":{{\
+         \"metadataoptions\":{{\
+         \"sentenceBoundaryEnabled\":\"false\",\
+         \"wordBoundaryEnabled\":\"true\"}},\
+         \"outputFormat\":\"{EDGE_OUTPUT_FORMAT}\"}}}}}}}}\r\n"
+    );
+    ws.send(Message::Text(config_msg))
+        .await
+        .map_err(|e| format!("Failed to send speech.config: {e}"))?;
+
+    let request_id = random_hex_id(false);
+    let ssml_timestamp = current_edge_date_string();
+    let ssml = build_edge_ssml(text, voice, rate, lang);
+    let ssml_msg = format!(
+        "X-RequestId:{request_id}\r\n\
+         Content-Type:application/ssml+xml\r\n\
+         X-Timestamp:{ssml_timestamp}Z\r\n\
+         Path:ssml\r\n\r\n{ssml}"
+    );
+    ws.send(Message::Text(ssml_msg))
+        .await
+        .map_err(|e| format!("Failed to send SSML request: {e}"))?;
+
+    let mut events = Vec::new();
+    let mut got_audio = false;
+
+    loop {
+        let next = tokio::time::timeout(EDGE_RECEIVE_IDLE_TIMEOUT, ws.next())
+            .await
+            .map_err(|_| {
+                format!(
+                    "Edge TTS receive idle timeout exceeded ({}s)",
+                    EDGE_RECEIVE_IDLE_TIMEOUT.as_secs()
+                )
+            })?;
+
+        let Some(frame) = next else {
+            break;
+        };
+        let msg = frame.map_err(|e| format!("WebSocket receive error: {e}"))?;
+        match msg {
+            Message::Binary(bin) => {
+                if let Some(audio) = parse_binary_audio(&bin) {
+                    got_audio = true;
+                    events.push(EdgeTtsEvent::Audio(audio));
+                }
+            }
+            Message::Text(text) => {
+                let (headers, body) = split_protocol_message(&text);
+                match headers.get("Path").map(String::as_str).unwrap_or("") {
+                    "turn.end" => {
+                        events.push(EdgeTtsEvent::TurnEnd);
+                        break;
+                    }
+                    "audio.metadata" => {
+                        events.extend(parse_word_boundaries(body));
+                    }
+                    _ => {}
+                }
+            }
+            Message::Ping(data) => {
+                let _ = ws.send(Message::Pong(data)).await;
+            }
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+
+    let _ = ws.close(None).await;
+
+    if !got_audio {
+        return Err("Edge TTS returned no audio frames.".to_string());
+    }
+    Ok(events)
+}
 
 pub fn map_speed_to_edge_rate(speed: &str) -> &'static str {
     match speed.trim().to_ascii_lowercase().as_str() {
@@ -65,7 +781,7 @@ pub async fn synthesize_edge(
         ));
     }
 
-    kothok_edge_tts::init_tls();
+    init_tls();
 
     let is_turkish = language.trim().eq_ignore_ascii_case("tr-en");
     let effective_voice = resolve_edge_voice(voice, language);
@@ -93,7 +809,7 @@ pub async fn synthesize_edge(
     for (chunk_index, text) in &sanitized_chunks {
         let events = tokio::time::timeout(
             Duration::from_secs(EDGE_CHUNK_TIMEOUT_SECS),
-            EdgeTts.synthesize(text, effective_voice, rate, &lang),
+            synthesize_edge_chunk(text, effective_voice, rate, &lang),
         )
         .await
         .map_err(|_| {
@@ -127,7 +843,7 @@ pub async fn synthesize_edge(
 }
 
 fn collect_edge_chunk_events(
-    events: Vec<TtsEvent>,
+    events: Vec<EdgeTtsEvent>,
     chunk_index: usize,
     start_sec: f64,
     strip_for_concat: bool,
@@ -137,10 +853,10 @@ fn collect_edge_chunk_events(
 
     for event in events {
         match event {
-            TtsEvent::Audio(frame) => {
+            EdgeTtsEvent::Audio(frame) => {
                 chunk_mp3.extend_from_slice(&frame);
             }
-            TtsEvent::WordBoundary {
+            EdgeTtsEvent::WordBoundary {
                 offset,
                 duration,
                 text,
@@ -153,7 +869,7 @@ fn collect_edge_chunk_events(
                     text,
                 });
             }
-            TtsEvent::TurnEnd => {}
+            EdgeTtsEvent::TurnEnd => {}
         }
     }
 
@@ -532,13 +1248,13 @@ mod tests {
         assert!((dur - 0.24).abs() < 1e-6);
 
         let events = vec![
-            TtsEvent::Audio(ten_frames),
-            TtsEvent::WordBoundary {
+            EdgeTtsEvent::Audio(ten_frames),
+            EdgeTtsEvent::WordBoundary {
                 offset: 500_000,
                 duration: 1_500_000,
                 text: "Hello".to_string(),
             },
-            TtsEvent::TurnEnd,
+            EdgeTtsEvent::TurnEnd,
         ];
 
         let (mp3, timing) = collect_edge_chunk_events(events, 1, 5.0, false);
@@ -649,7 +1365,8 @@ mod tests {
         let stripped = strip_mp3_headers_for_concat(&junk);
         assert!(stripped.is_empty());
 
-        let (mp3, timing) = collect_edge_chunk_events(vec![TtsEvent::Audio(junk)], 2, 1.0, true);
+        let (mp3, timing) =
+            collect_edge_chunk_events(vec![EdgeTtsEvent::Audio(junk)], 2, 1.0, true);
         assert!(mp3.is_empty());
         assert_eq!(timing.duration_sec, 0.0);
     }
@@ -682,13 +1399,13 @@ mod tests {
     #[test]
     fn empty_or_corrupt_mp3_discards_word_boundaries_and_returns_zero_duration() {
         let events = vec![
-            TtsEvent::Audio(b"NOT_MPEG_DATA".to_vec()),
-            TtsEvent::WordBoundary {
+            EdgeTtsEvent::Audio(b"NOT_MPEG_DATA".to_vec()),
+            EdgeTtsEvent::WordBoundary {
                 offset: 1_000_000,
                 duration: 5_000_000,
                 text: "Ghost".to_string(),
             },
-            TtsEvent::TurnEnd,
+            EdgeTtsEvent::TurnEnd,
         ];
         let (mp3, timing) = collect_edge_chunk_events(events, 3, 2.5, true);
         assert!(mp3.is_empty());
@@ -744,5 +1461,128 @@ mod tests {
             sanitize_edge_ssml_text(raw),
             "Hello\tWorld\r\nMerhaba ğüşıöç"
         );
+    }
+
+    #[test]
+    fn sec_ms_gec_v2_matches_python_reference_vectors() {
+        let vectors = [
+            (
+                0.0,
+                "52BC7A17B50DFEC9-28C4394775C8751CD2F6859C030C06DB1489ACAB3B3A7651831FC26895177ED6",
+            ),
+            (
+                1_700_000_000.0,
+                "2CD23A2CA0B2595A-F3C846C370E05F9CC83ACC5F995C5F5D87A4D0F14CE8936A0F902E64099E38A2",
+            ),
+            (
+                1_729_800_000.0,
+                "8107173D856CF6C9-AE346047BAF7B15B538EC19B99B8E6520519E1F4FAC723FC9E78F6D6DB0F1F40",
+            ),
+            (
+                1_760_000_000.0,
+                "6D50DDDB91812C33-DD68EFB01898B0750C9797D51A5FF93471DFDAE6888A1039D532CBDCCE54545D",
+            ),
+            (
+                1_797_954_000.0,
+                "1EC02B7BB0A64275-46F9757FDEFE0DCB8A42A348549FAC6F9685DAD40A3ADEA98C0E73F73E0F0456",
+            ),
+        ];
+
+        for (ts, expected) in vectors {
+            let actual = generate_sec_ms_gec_v2(ts);
+            assert_eq!(actual, expected, "mismatch for timestamp {ts}");
+            assert_eq!(actual.len(), 16 + 1 + 64);
+        }
+    }
+
+    #[test]
+    fn build_edge_ssml_escapes_text_and_attributes() {
+        let ssml = build_edge_ssml(
+            "A & B <tag> \"quote\" 'single'\x07",
+            "en-US-AndrewMultilingualNeural",
+            "+6%",
+            "en-US",
+        );
+        assert!(ssml.contains("xml:lang='en-US'"));
+        assert!(ssml.contains("name='en-US-AndrewMultilingualNeural'"));
+        assert!(ssml.contains("rate='+6%'"));
+        assert!(ssml.contains("A &amp; B &lt;tag&gt; &quot;quote&quot; &apos;single&apos;"));
+        assert!(!ssml.contains('\x07'));
+    }
+
+    #[test]
+    fn parses_binary_audio_and_protocol_messages() {
+        let header = b"Content-Type:audio/mpeg\r\nPath:audio\r\n";
+        let mut frame = (header.len() as u16).to_be_bytes().to_vec();
+        frame.extend_from_slice(header);
+        frame.extend_from_slice(&[0xFF, 0xF3, 0x64, 0xC4]);
+        assert_eq!(
+            parse_binary_audio(&frame),
+            Some(vec![0xFF, 0xF3, 0x64, 0xC4])
+        );
+
+        let non_audio_header = b"Path:turn.start\r\n";
+        let mut non_audio = (non_audio_header.len() as u16).to_be_bytes().to_vec();
+        non_audio.extend_from_slice(non_audio_header);
+        non_audio.extend_from_slice(b"{}");
+        assert_eq!(parse_binary_audio(&non_audio), None);
+        assert_eq!(parse_binary_audio(&[0x00, 0xFF, 0x01]), None);
+
+        let (headers, body) = split_protocol_message(
+            "Path:audio.metadata\r\nContent-Type:application/json; charset=utf-8\r\n\r\n\
+             {\"Metadata\":[{\"Type\":\"WordBoundary\",\"Data\":{\"Offset\":100,\"Duration\":200,\"text\":{\"Text\":\"Merhaba\"}}},\
+             {\"Type\":\"SentenceBoundary\",\"Data\":{\"Offset\":0,\"Duration\":0,\"text\":{\"Text\":\"ignore\"}}}]}",
+        );
+        assert_eq!(
+            headers.get("Path").map(String::as_str),
+            Some("audio.metadata")
+        );
+        let words = parse_word_boundaries(body);
+        assert_eq!(
+            words,
+            vec![EdgeTtsEvent::WordBoundary {
+                offset: 100,
+                duration: 200,
+                text: "Merhaba".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn parses_rfc2822_server_date_skew() {
+        let skew = parse_server_date_skew_secs("Tue, 22 Dec 2026 15:50:00 GMT", 1_797_954_500.0)
+            .expect("valid RFC 2822 date");
+        assert!((skew - 100.0).abs() < 1e-6);
+        assert!(parse_server_date_skew_secs("not-a-date", 0.0).is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live network access to speech.platform.bing.com"]
+    async fn live_edge_tts_synthesis_succeeds() {
+        let chunks = [TextChunkMeta {
+            index: 0,
+            text: "Hello from Kabin.".to_string(),
+            start_char: 0,
+            end_char: 17,
+            weight: 1.0,
+            start_sec: None,
+            duration_sec: None,
+            speech_start_sec: None,
+            speech_end_sec: None,
+            word_timings: None,
+        }];
+        let audio = synthesize_edge(
+            "en-US-AndrewMultilingualNeural",
+            "en-tr",
+            "intermediate",
+            &chunks,
+        )
+        .await
+        .expect("live Edge TTS synthesis should succeed without 403");
+        assert_eq!(audio.mime_type, "audio/mpeg");
+        assert_eq!(audio.extension, "mp3");
+        assert!(audio.bytes.len() > 1000, "expected valid MP3 bytes");
+        assert_eq!(audio.chunk_timings.len(), 1);
+        assert!(audio.chunk_timings[0].duration_sec > 0.3);
     }
 }
