@@ -21,7 +21,8 @@ import {
   X,
 } from "lucide-react";
 import { mixAndEncodeWavAsync } from "../audio/mixer";
-import { encodeMixToMp3Async, encodeMonoMp3Base64Async } from "../audio/mp3Encoder";
+import { encodeMixToMp3Async, encodeMonoMp3Async } from "../audio/mp3Encoder";
+import { assertWavWithinSessionLimit, uint8ToBase64 } from "../audio/wavEncoder";
 import { DualTrackPreview, MIN_LOOP_SPAN_SEC } from "../audio/syncPlayer";
 import type { PreviewMonitorMode } from "../audio/syncPlayer";
 import {
@@ -1184,22 +1185,34 @@ export function MixStudio({
     setActionError(null);
 
     try {
-      const rendered = await mixAndEncodeWavAsync(
-        preview.getOriginalMono(),
-        preview.getOriginalSampleRate(),
-        preview.getTranslationMono(),
-        preview.getTranslationSampleRate(),
-        settingsSnapshot,
-        { signal: controller.signal },
-      );
+      let rendered: Awaited<ReturnType<typeof mixAndEncodeWavAsync>> | null =
+        await mixAndEncodeWavAsync(
+          preview.getOriginalMono(),
+          preview.getOriginalSampleRate(),
+          preview.getTranslationMono(),
+          preview.getTranslationSampleRate(),
+          settingsSnapshot,
+          { signal: controller.signal },
+        );
 
       if (controller.signal.aborted || activeSessionIdRef.current !== activeSessionId) {
+        rendered = null;
         return;
       }
 
+      try {
+        assertWavWithinSessionLimit(rendered.wavBytes);
+      } catch (limitErr) {
+        rendered = null;
+        throw limitErr;
+      }
+
+      const mixWavBase64 = uint8ToBase64(rendered.wavBytes);
+      rendered = null;
+
       const updated = await updateSessionMix({
         sessionId: activeSessionId,
-        mixWavBase64: rendered.wavBase64,
+        mixWavBase64,
         originalGain: settingsSnapshot.originalGain,
         translationGain: settingsSnapshot.translationGain,
         syncOffsetMs: settingsSnapshot.syncOffsetMs,
@@ -1256,7 +1269,7 @@ export function MixStudio({
     setActionError(null);
 
     try {
-      let mp3Base64: string;
+      let mp3Bytes: Uint8Array | null;
       if (target === "mix.mp3") {
         const rendered = await encodeMixToMp3Async(
           preview.getOriginalMono(),
@@ -1267,20 +1280,23 @@ export function MixStudio({
           128,
           { signal: controller.signal },
         );
-        mp3Base64 = rendered.mp3Base64;
+        mp3Bytes = rendered.mp3Bytes;
       } else {
-        const rendered = await encodeMonoMp3Base64Async(
+        mp3Bytes = await encodeMonoMp3Async(
           preview.getTranslationMono(),
           preview.getTranslationSampleRate(),
           128,
           { signal: controller.signal },
         );
-        mp3Base64 = rendered.mp3Base64;
       }
 
       if (controller.signal.aborted || activeSessionIdRef.current !== activeSessionId) {
+        mp3Bytes = null;
         return;
       }
+
+      const mp3Base64 = uint8ToBase64(mp3Bytes);
+      mp3Bytes = null;
 
       await saveSessionMp3(activeSessionId, target, mp3Base64);
       if (target === "mix.mp3") {

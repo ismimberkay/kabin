@@ -854,6 +854,8 @@ export const en: Messages = {
     micUnavailable: "Selected microphone is currently unavailable.",
     micFallbackLabel: "Microphone {index}",
     recordingCancelled: "Recording was cancelled during startup.",
+    recordingLimitReached:
+      "Recording stopped automatically after reaching the {maxMb} MB (approx. {minutes} min) session limit.",
     micNoData:
       "Could not capture audio from microphone. Check permissions and selected device.",
     mixAborted: "Audio mixing was cancelled.",
@@ -877,6 +879,8 @@ export const en: Messages = {
     wavResponseUnreadable: "Could not read WAV encoder response.",
     wavRequestFailed: "Could not send WAV encode request.",
     wavUnexpectedResponse: "Unexpected WAV encoder response.",
+    wavExceedsSessionLimit:
+      "WAV output exceeds the {maxMb} MB session limit ({actualMb} MB). Disable Stereo L/R split or export as MP3 instead.",
     audioEngineTimeout: "Audio engine failed to start (timed out).",
     audioEngineFailed: "Audio engine failed to start.",
     noBoothBuffer: "No audio loaded in Live Booth.",

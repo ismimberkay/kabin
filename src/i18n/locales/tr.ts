@@ -860,6 +860,8 @@ export const tr = {
     micUnavailable: "Seçili mikrofon şu an kullanılamıyor.",
     micFallbackLabel: "Mikrofon {index}",
     recordingCancelled: "Kayıt başlatılırken durduruldu.",
+    recordingLimitReached:
+      "Kayıt {maxMb} MB (yaklaşık {minutes} dk) oturum sınırına ulaştığı için otomatik olarak durduruldu.",
     micNoData:
       "Mikrofondan ses verisi alınamadı. Mikrofon iznini ve seçili cihazı kontrol et.",
     mixAborted: "Ses miksaj işlemi iptal edildi.",
@@ -883,6 +885,8 @@ export const tr = {
     wavResponseUnreadable: "WAV kodlama yanıtı okunamadı.",
     wavRequestFailed: "WAV kodlama isteği gönderilemedi.",
     wavUnexpectedResponse: "Beklenmeyen WAV kodlama yanıtı.",
+    wavExceedsSessionLimit:
+      "WAV dosyası {maxMb} MB oturum sınırını aşıyor ({actualMb} MB). Stereo L/R ayrımını kapatabilir veya MP3 olarak dışa aktarabilirsin.",
     audioEngineTimeout: "Ses motoru başlatılamadı (zaman aşımı).",
     audioEngineFailed: "Ses motoru başlatılamadı.",
     noBoothBuffer: "Kabinde oynatılacak ses verisi yüklü değil.",

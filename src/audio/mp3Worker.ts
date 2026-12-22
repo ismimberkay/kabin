@@ -1,5 +1,5 @@
 import type { MixSettings } from "../types/app";
-import { encodeMixToMp3, encodeMonoMp3WithBase64 } from "./mp3Codec";
+import { encodeMixToMp3, encodeMonoMp3 } from "./mp3Codec";
 
 export type Mp3WorkerRequest =
   | {
@@ -26,7 +26,6 @@ export type Mp3WorkerResponse =
       ok: true;
       kind: "mix";
       mp3Bytes: Uint8Array;
-      mp3Base64: string;
       durationSec: number;
     }
   | {
@@ -34,7 +33,6 @@ export type Mp3WorkerResponse =
       ok: true;
       kind: "mono";
       mp3Bytes: Uint8Array;
-      mp3Base64: string;
     }
   | {
       id: number;
@@ -70,20 +68,18 @@ export function handleMp3WorkerMessage(
         ok: true,
         kind: "mix",
         mp3Bytes: result.mp3Bytes,
-        mp3Base64: result.mp3Base64,
         durationSec: result.durationSec,
       };
       scope.postMessage(response, [result.mp3Bytes.buffer]);
     } else if (req.kind === "mono") {
-      const result = encodeMonoMp3WithBase64(req.samples, req.sampleRate, req.kbps);
+      const mp3Bytes = encodeMonoMp3(req.samples, req.sampleRate, req.kbps);
       const response: Mp3WorkerResponse = {
         id: req.id,
         ok: true,
         kind: "mono",
-        mp3Bytes: result.mp3Bytes,
-        mp3Base64: result.mp3Base64,
+        mp3Bytes,
       };
-      scope.postMessage(response, [result.mp3Bytes.buffer]);
+      scope.postMessage(response, [mp3Bytes.buffer]);
     } else {
       throw new Error("Bilinmeyen MP3 kodlama isteği türü.");
     }

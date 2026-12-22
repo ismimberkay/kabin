@@ -1,6 +1,6 @@
 import type { MixSettings } from "../types/app";
 import { mixTracksOffline } from "./mixer";
-import { encodeMonoWav, uint8ToBase64 } from "./wavEncoder";
+import { encodeMonoWav } from "./wavEncoder";
 
 export type MixWorkerRequest =
   | {
@@ -25,7 +25,6 @@ export type MixWorkerResponse =
       ok: true;
       kind: "mix-wav";
       wavBytes: Uint8Array;
-      wavBase64: string;
       durationSec: number;
       peakLevel: number;
     }
@@ -34,7 +33,6 @@ export type MixWorkerResponse =
       ok: true;
       kind: "mono-wav";
       wavBytes: Uint8Array;
-      wavBase64: string;
     }
   | {
       id: number;
@@ -69,20 +67,17 @@ export function handleMixWorkerMessage(
         ok: true,
         kind: "mix-wav",
         wavBytes: result.wavBytes,
-        wavBase64: result.wavBase64,
         durationSec: result.durationSec,
         peakLevel: result.peakLevel,
       };
       scope.postMessage(response, [result.wavBytes.buffer]);
     } else if (req.kind === "mono-wav") {
       const wavBytes = encodeMonoWav(req.samples, req.sampleRate);
-      const wavBase64 = uint8ToBase64(wavBytes);
       const response: MixWorkerResponse = {
         id: req.id,
         ok: true,
         kind: "mono-wav",
         wavBytes,
-        wavBase64,
       };
       scope.postMessage(response, [wavBytes.buffer]);
     } else {

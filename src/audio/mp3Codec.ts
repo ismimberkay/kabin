@@ -1,7 +1,6 @@
 import { Mp3Encoder } from "@breezystack/lamejs";
 import type { MixSettings } from "../types/app";
 import { mixToPcm, resampleAudio, resolveOfflineMixSampleRate } from "./mixer";
-import { uint8ToBase64 } from "./wavEncoder";
 
 const MP3_BLOCK_SIZE = 1152;
 const DEFAULT_KBPS = 128;
@@ -9,13 +8,11 @@ const SUPPORTED_SAMPLE_RATES = [8000, 11025, 12000, 16000, 22050, 24000, 32000, 
 
 export interface MixMp3RenderResult {
   mp3Bytes: Uint8Array;
-  mp3Base64: string;
   durationSec: number;
 }
 
 export interface MonoMp3RenderResult {
   mp3Bytes: Uint8Array;
-  mp3Base64: string;
 }
 
 function floatToInt16(sample: number): number {
@@ -115,18 +112,6 @@ export function encodeMonoMp3(
   return concatChunks(chunks);
 }
 
-export function encodeMonoMp3WithBase64(
-  samples: Float32Array,
-  sampleRate: number,
-  kbps = DEFAULT_KBPS
-): MonoMp3RenderResult {
-  const mp3Bytes = encodeMonoMp3(samples, sampleRate, kbps);
-  return {
-    mp3Bytes,
-    mp3Base64: uint8ToBase64(mp3Bytes),
-  };
-}
-
 export function encodeStereoMp3(
   left: Float32Array,
   right: Float32Array,
@@ -198,11 +183,8 @@ export function encodeMixToMp3(
       ? encodeStereoMp3(mixed.left, mixed.right, mixed.sampleRate, kbps)
       : encodeMonoMp3(mixed.mono ?? new Float32Array(0), mixed.sampleRate, kbps);
 
-  const mp3Base64 = uint8ToBase64(mp3Bytes);
-
   return {
     mp3Bytes,
-    mp3Base64,
     durationSec: mixed.durationSec,
   };
 }

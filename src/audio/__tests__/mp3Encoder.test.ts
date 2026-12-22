@@ -4,7 +4,6 @@ import { mixTracksOffline } from "../mixer";
 import {
   encodeMixToMp3,
   encodeMonoMp3,
-  encodeMonoMp3WithBase64,
   encodeStereoMp3,
   resolveBitrate,
   resolveSupportedSampleRate,
@@ -19,9 +18,7 @@ import {
 import {
   encodeMixToMp3Async,
   encodeMonoMp3Async,
-  encodeMonoMp3Base64Async,
 } from "../mp3Encoder";
-import { base64ToUint8 } from "../wavEncoder";
 
 function createSineWave(
   frequencyHz: number,
@@ -105,7 +102,7 @@ describe("mp3Encoder", () => {
     expect(hasValidMp3Header(mp3Mono.mp3Bytes)).toBe(true);
     expect(mp3Mono.durationSec).toBeCloseTo(wavMono.durationSec, 5);
     expect(mp3Mono.mp3Bytes.length).toBeLessThan(wavMono.wavBytes.length / 4);
-    expect(base64ToUint8(mp3Mono.mp3Base64)).toEqual(mp3Mono.mp3Bytes);
+    expect("mp3Base64" in mp3Mono).toBe(false);
 
     const stereoSettings: MixSettings = {
       ...monoSettings,
@@ -204,9 +201,9 @@ describe("mp3Encoder", () => {
       )
     ).rejects.toThrow();
 
-    const monoBase64Res = await encodeMonoMp3Base64Async(original, 24000, 128);
-    expect(hasValidMp3Header(monoBase64Res.mp3Bytes)).toBe(true);
-    expect(base64ToUint8(monoBase64Res.mp3Base64)).toEqual(monoBase64Res.mp3Bytes);
+    const monoBytes2 = await encodeMonoMp3Async(original, 24000, 128);
+    expect(hasValidMp3Header(monoBytes2)).toBe(true);
+    expect(monoBytes2).toEqual(monoBytes);
   });
 
   it("MP3 worker timeouts reject with TimeoutError without falling back to main-thread sync encoding", async () => {
@@ -241,7 +238,7 @@ describe("mp3Encoder", () => {
       ).rejects.toMatchObject({ name: "TimeoutError" });
 
       await expect(
-        encodeMonoMp3Base64Async(samples, 24000, 128, { timeoutMs: 15 })
+        encodeMonoMp3Async(samples, 24000, 128, { timeoutMs: 15 })
       ).rejects.toMatchObject({ name: "TimeoutError" });
 
       expect(terminateSpy).toHaveBeenCalledTimes(2);
@@ -299,11 +296,10 @@ describe("mp3Encoder", () => {
 
       const mixRes = await encodeMixToMp3Async(samples, 24000, samples, 24000, settings, 128);
       expect(hasValidMp3Header(mixRes.mp3Bytes)).toBe(true);
-      expect(base64ToUint8(mixRes.mp3Base64)).toEqual(mixRes.mp3Bytes);
+      expect("mp3Base64" in mixRes).toBe(false);
 
-      const monoRes = await encodeMonoMp3Base64Async(samples, 24000, 128);
-      expect(hasValidMp3Header(monoRes.mp3Bytes)).toBe(true);
-      expect(base64ToUint8(monoRes.mp3Base64)).toEqual(monoRes.mp3Bytes);
+      const monoBytes = await encodeMonoMp3Async(samples, 24000, 128);
+      expect(hasValidMp3Header(monoBytes)).toBe(true);
       expect(terminateSpy).toHaveBeenCalledTimes(2);
     } finally {
       Object.defineProperty(globalThis, "Worker", {
@@ -377,16 +373,14 @@ describe("mp3Encoder", () => {
       expect(original[10]).toBe(origSample0);
       expect(translation[10]).toBe(transSample0);
       expect(hasValidMp3Header(mixRes.mp3Bytes)).toBe(true);
-      expect(base64ToUint8(mixRes.mp3Base64)).toEqual(mixRes.mp3Bytes);
+      expect("mp3Base64" in mixRes).toBe(false);
 
-      const expectedMono = encodeMonoMp3WithBase64(original, 24000, 128);
-      const monoRes = await encodeMonoMp3Base64Async(original, 24000, 128);
+      const expectedMono = encodeMonoMp3(original, 24000, 128);
+      const monoBytes = await encodeMonoMp3Async(original, 24000, 128);
       expect(original.buffer.byteLength).toBe(original.length * 4);
       expect(original[10]).toBe(origSample0);
-      expect(hasValidMp3Header(monoRes.mp3Bytes)).toBe(true);
-      expect(monoRes.mp3Bytes).toEqual(expectedMono.mp3Bytes);
-      expect(monoRes.mp3Base64).toBe(expectedMono.mp3Base64);
-      expect(base64ToUint8(monoRes.mp3Base64)).toEqual(monoRes.mp3Bytes);
+      expect(hasValidMp3Header(monoBytes)).toBe(true);
+      expect(monoBytes).toEqual(expectedMono);
       expect(transferredRequestCount).toBe(3);
       expect(transferredReplyCount).toBe(2);
     } finally {
@@ -499,7 +493,7 @@ describe("mp3Encoder", () => {
         )
       ).rejects.toThrow();
 
-      await expect(encodeMonoMp3Base64Async(samples, 24000, 128)).rejects.toThrow();
+      await expect(encodeMonoMp3Async(samples, 24000, 128)).rejects.toThrow();
       expect(terminateSpy).toHaveBeenCalledTimes(2);
     } finally {
       Object.defineProperty(globalThis, "Worker", {

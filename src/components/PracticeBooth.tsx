@@ -21,9 +21,9 @@ import { PcmRecorder } from "../audio/recorder";
 import { audioBufferToMono, BoothPlayback } from "../audio/syncPlayer";
 import { generateFallbackTitle, splitParagraphs } from "../audio/textProgress";
 import type { MicOptions } from "../audio/types";
-import { encodeMonoWavAsync } from "../audio/wavEncoder";
+import { assertWavWithinSessionLimit, encodeMonoWavAsync, uint8ToBase64 } from "../audio/wavEncoder";
 import { saveSession } from "../lib/tauriApi";
-import { resolveToneLabel, resolveTonePresetId, useI18n } from "../i18n";
+import { interpolate, resolveToneLabel, resolveTonePresetId, useI18n } from "../i18n";
 import type { Messages } from "../i18n";
 import { SPEED_PRESETS } from "../types/app";
 import type {
@@ -158,6 +158,8 @@ export function PracticeBooth({
   const [countdown, setCountdown] = useState<number>(3);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isDeviceLost, setIsDeviceLost] = useState<boolean>(false);
+  const [recordingLimitNotice, setRecordingLimitNotice] = useState<string | null>(null);
+  const handleStopAndSaveRef = useRef<(() => Promise<void>) | null>(null);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [speechCurrentSec, setSpeechCurrentSec] = useState<number>(0);
   const [speechDurationSec, setSpeechDurationSec] = useState<number>(0);
@@ -443,6 +445,7 @@ export function PracticeBooth({
     startingRef.current = true;
     lastCommittedSecRef.current = -1;
     setIsDeviceLost(false);
+    setRecordingLimitNotice(null);
     resetMuteTracking();
     resetPeekTracking();
 
@@ -481,6 +484,19 @@ export function PracticeBooth({
             if (mountedRef.current && startRunIdRef.current === runId) {
               emitVuLevels({ rms: 0, peak: 0, clipped: false });
               setIsDeviceLost(true);
+            }
+          },
+          onMaxDurationReached: (info) => {
+            if (mountedRef.current && startRunIdRef.current === runId) {
+              const maxMb = Math.round(info.maxBytes / (1024 * 1024));
+              const minutes = Math.max(1, Math.floor(info.durationSec / 60));
+              setRecordingLimitNotice(
+                interpolate(messagesRef.current.audio.recordingLimitReached, {
+                  maxMb,
+                  minutes,
+                }),
+              );
+              void handleStopAndSaveRef.current?.();
             }
           },
         },
@@ -656,23 +672,43 @@ export function PracticeBooth({
       const saveController = new AbortController();
       saveAbortRef.current = saveController;
 
-      const cleanWavResult = await encodeMonoWavAsync(recorded.samples, recorded.sampleRate, {
-        signal: saveController.signal,
-      });
-      const mixResult = await mixAndEncodeWavAsync(
-        originalMono,
-        originalSampleRate,
-        recorded.samples,
-        recorded.sampleRate,
-        {
-          originalGain: defaultOriginalGain,
-          translationGain: defaultTranslationGain,
-          syncOffsetMs: initialSyncOffsetMs,
-          normalize: true,
-          stereoSplit: false,
-        },
-        { signal: saveController.signal },
-      );
+      let cleanWavResult: Awaited<ReturnType<typeof encodeMonoWavAsync>> | null =
+        await encodeMonoWavAsync(recorded.samples, recorded.sampleRate, {
+          signal: saveController.signal,
+        });
+      try {
+        assertWavWithinSessionLimit(cleanWavResult.wavBytes);
+      } catch (limitErr) {
+        cleanWavResult = null;
+        throw limitErr;
+      }
+      const cleanWavBase64 = uint8ToBase64(cleanWavResult.wavBytes);
+      cleanWavResult = null;
+
+      let mixResult: Awaited<ReturnType<typeof mixAndEncodeWavAsync>> | null =
+        await mixAndEncodeWavAsync(
+          originalMono,
+          originalSampleRate,
+          recorded.samples,
+          recorded.sampleRate,
+          {
+            originalGain: defaultOriginalGain,
+            translationGain: defaultTranslationGain,
+            syncOffsetMs: initialSyncOffsetMs,
+            normalize: true,
+            stereoSplit: false,
+          },
+          { signal: saveController.signal },
+        );
+      try {
+        assertWavWithinSessionLimit(mixResult.wavBytes);
+      } catch (limitErr) {
+        mixResult = null;
+        throw limitErr;
+      }
+      const mixDurationSec = mixResult.durationSec;
+      const mixWavBase64 = uint8ToBase64(mixResult.wavBytes);
+      mixResult = null;
 
       if (saveAbortRef.current === saveController) {
         saveAbortRef.current = null;
@@ -701,14 +737,14 @@ export function PracticeBooth({
             : (resolveTonePresetId(toneLabel) ?? toneLabel),
         engineUsed: ttsResult.engineUsed,
         ttsAudioPath: ttsResult.audioPath,
-        cleanWavBase64: cleanWavResult.wavBase64,
-        mixWavBase64: mixResult.wavBase64,
+        cleanWavBase64,
+        mixWavBase64,
         originalGain: defaultOriginalGain,
         translationGain: defaultTranslationGain,
         syncOffsetMs: initialSyncOffsetMs,
         normalize: true,
         stereoSplit: false,
-        durationSec: Math.max(recorded.durationSec, mixResult.durationSec),
+        durationSec: Math.max(recorded.durationSec, mixDurationSec),
         peekStats: {
           peekCount: peekCountRef.current,
           totalPeekDurationSec: Number(accumulatedPeekSecRef.current.toFixed(2)),
@@ -774,6 +810,7 @@ export function PracticeBooth({
     ttsResult.engineUsed,
     voice,
   ]);
+  handleStopAndSaveRef.current = handleStopAndSave;
 
   const handleRetrySave = useCallback(async () => {
     const payload = pendingSavePayloadRef.current;
@@ -1230,6 +1267,20 @@ export function PracticeBooth({
             aria-hidden="true"
           />
           <span>{fallbackNotice}</span>
+        </div>
+      )}
+
+      {recordingLimitNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-start gap-2.5 rounded-xl border border-accent-amber-border bg-accent-amber-soft px-4 py-2.5 text-xs text-ink-primary"
+        >
+          <AlertTriangle
+            className="mt-0.5 h-4 w-4 shrink-0 text-accent-amber"
+            aria-hidden="true"
+          />
+          <span>{recordingLimitNotice}</span>
         </div>
       )}
 

@@ -22,10 +22,61 @@ const MUTE_RAMP_SEC = 0.005;
 
 export const WORKLET_BATCH_SIZE = 2048;
 export const PCM_WORKLET_URL = "/pcm-recorder-worklet.js";
-export const MAX_RECORDING_DURATION_SEC = 4 * 60 * 60;
+export const MAX_SESSION_AUDIO_BYTES = 150 * 1024 * 1024;
+export const WAV_HEADER_HEADROOM_BYTES = 1024;
+export const RECORDING_BITS_PER_SAMPLE = 16;
+export const RECORDING_CHANNELS = 1;
+
+export function computeMaxRecordingSamples(
+  sampleRate: number,
+  channels = RECORDING_CHANNELS,
+  bitsPerSample = RECORDING_BITS_PER_SAMPLE,
+  maxBytes = MAX_SESSION_AUDIO_BYTES,
+  headerHeadroomBytes = WAV_HEADER_HEADROOM_BYTES
+): number {
+  if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
+    return 0;
+  }
+  const safeChannels = Math.max(1, Math.round(channels));
+  const bytesPerSample = Math.max(1, Math.round(bitsPerSample / 8));
+  const bytesPerFrame = safeChannels * bytesPerSample;
+  const effectiveHeadroom = Math.max(44, Math.round(headerHeadroomBytes));
+  const usableBytes = Math.max(0, Math.floor(maxBytes) - effectiveHeadroom);
+  return Math.floor(usableBytes / bytesPerFrame);
+}
+
+export function computeMaxRecordingDurationSec(
+  sampleRate: number,
+  channels = RECORDING_CHANNELS,
+  bitsPerSample = RECORDING_BITS_PER_SAMPLE,
+  maxBytes = MAX_SESSION_AUDIO_BYTES,
+  headerHeadroomBytes = WAV_HEADER_HEADROOM_BYTES
+): number {
+  if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
+    return 0;
+  }
+  const maxSamples = computeMaxRecordingSamples(
+    sampleRate,
+    channels,
+    bitsPerSample,
+    maxBytes,
+    headerHeadroomBytes
+  );
+  return Math.floor(maxSamples / sampleRate);
+}
+
+export const MAX_RECORDING_DURATION_SEC = computeMaxRecordingDurationSec(48000);
+
+export interface RecordingLimitReachedInfo {
+  durationSec: number;
+  maxBytes: number;
+  sampleRate: number;
+}
 
 export type RecorderMicOptions = MicOptions & {
   onDeviceLost?: () => void;
+  onMaxDurationReached?: (info: RecordingLimitReachedInfo) => void;
+  maxBytes?: number;
 };
 
 const registeredWorkletContexts = new WeakSet<AudioContext>();
@@ -612,6 +663,10 @@ export class PcmRecorder {
   private trackEndedHandler: (() => void) | null = null;
   private onDeviceLost: (() => void) | null = null;
   private deviceLostNotified = false;
+  private onMaxDurationReached: ((info: RecordingLimitReachedInfo) => void) | null = null;
+  private maxAudioBytes = MAX_SESSION_AUDIO_BYTES;
+  private limitReachedNotified = false;
+  private autoStoppedPromise: Promise<RecordedAudio> | null = null;
   private nextSyncId = 0;
   private pendingSyncId: number | null = null;
   private stopPromise: Promise<RecordedAudio> | null = null;
@@ -758,6 +813,15 @@ export class PcmRecorder {
     this.onLevels = onLevels ?? null;
     this.onDeviceLost = options.onDeviceLost ?? null;
     this.deviceLostNotified = false;
+    this.onMaxDurationReached = options.onMaxDurationReached ?? null;
+    this.maxAudioBytes =
+      typeof options.maxBytes === "number" &&
+      Number.isFinite(options.maxBytes) &&
+      options.maxBytes > 0
+        ? Math.floor(options.maxBytes)
+        : MAX_SESSION_AUDIO_BYTES;
+    this.limitReachedNotified = false;
+    this.autoStoppedPromise = null;
     this.pendingSyncId = null;
 
     const recordOptions: MicOptions = {
@@ -932,6 +996,11 @@ export class PcmRecorder {
     if (this.stopPromise) {
       return this.stopPromise;
     }
+    if (this.autoStoppedPromise) {
+      const pending = this.autoStoppedPromise;
+      this.autoStoppedPromise = null;
+      return pending;
+    }
     let finished = false;
     let promise: Promise<RecordedAudio> | null = null;
     promise = this.performStop(() => {
@@ -1053,6 +1122,8 @@ export class PcmRecorder {
     this.onLevels = null;
     this.onDeviceLost = null;
     this.deviceLostNotified = false;
+    this.onMaxDurationReached = null;
+    this.limitReachedNotified = false;
 
     if (wasRecording && this.levelListeners.size > 0) {
       this.emitLevels({ rms: 0, peak: 0, clipping: false });
@@ -1157,19 +1228,34 @@ export class PcmRecorder {
     }
 
     let capturedChunk = !muteHandled && this.muted ? new Float32Array(chunk.length) : chunk;
-    const maxSamples =
-      this.sampleRate > 0 ? Math.floor(this.sampleRate * MAX_RECORDING_DURATION_SEC) : 0;
+    const maxSamples = computeMaxRecordingSamples(
+      this.sampleRate,
+      RECORDING_CHANNELS,
+      RECORDING_BITS_PER_SAMPLE,
+      this.maxAudioBytes,
+      WAV_HEADER_HEADROOM_BYTES
+    );
+    let reachedLimit = false;
     if (maxSamples > 0) {
       if (this.totalSamples >= maxSamples) {
+        this.triggerLimitAutoStop();
         return;
       }
       const remaining = maxSamples - this.totalSamples;
-      if (capturedChunk.length > remaining) {
-        capturedChunk = capturedChunk.subarray(0, remaining);
+      if (capturedChunk.length >= remaining) {
+        if (capturedChunk.length > remaining) {
+          capturedChunk = capturedChunk.subarray(0, remaining);
+        }
+        reachedLimit = true;
       }
     }
     this.chunks.push(capturedChunk);
     this.totalSamples += capturedChunk.length;
+
+    if (reachedLimit) {
+      this.triggerLimitAutoStop();
+      return;
+    }
 
     if (this.captureState !== "recording") {
       return;
@@ -1219,6 +1305,27 @@ export class PcmRecorder {
           clipping: peak >= 0.98,
         });
       }
+    }
+  }
+
+  private triggerLimitAutoStop(): void {
+    if (this.limitReachedNotified || this.captureState !== "recording") {
+      return;
+    }
+    this.limitReachedNotified = true;
+    const callback = this.onMaxDurationReached;
+    const info: RecordingLimitReachedInfo = {
+      durationSec: this.getElapsedSec(),
+      maxBytes: this.maxAudioBytes,
+      sampleRate: this.sampleRate,
+    };
+    const stopTask = this.stop();
+    this.autoStoppedPromise = stopTask;
+    void stopTask.catch(() => undefined);
+    if (callback) {
+      queueMicrotask(() => {
+        callback(info);
+      });
     }
   }
 

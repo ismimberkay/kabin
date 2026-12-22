@@ -41,14 +41,21 @@ import {
   resolvePreviewGains,
 } from "../syncPlayer";
 import {
+  computeMaxRecordingDurationSec,
+  computeMaxRecordingSamples,
   computeRoundTripLatencyMs,
   downmixInputChannels,
   extractFloat32Chunk,
+  MAX_RECORDING_DURATION_SEC,
+  MAX_SESSION_AUDIO_BYTES,
   measureSignalStats,
   MicMonitor,
   PCM_WORKLET_URL,
   PcmRecorder,
   readAppliedConstraints,
+  RECORDING_BITS_PER_SAMPLE,
+  RECORDING_CHANNELS,
+  WAV_HEADER_HEADROOM_BYTES,
   WORKLET_BATCH_SIZE,
 } from "../recorder";
 import {
@@ -57,6 +64,7 @@ import {
   splitParagraphs,
 } from "../textProgress";
 import {
+  assertWavWithinSessionLimit,
   base64ToUint8,
   encodeMonoWav,
   encodeMonoWavAsync,
@@ -178,12 +186,12 @@ describe("wavEncoder", () => {
     expect(uint8ToBase64(data)).toBe(expected);
   });
 
-  it("encodeMonoWavAsync produces identical WAV bytes and base64 as sync encoder", async () => {
+  it("encodeMonoWavAsync produces identical WAV bytes as sync encoder without duplicate base64", async () => {
     const samples = new Float32Array([0, 0.25, -0.5, 0.75, -0.1]);
     const syncBytes = encodeMonoWav(samples, 48000);
     const asyncResult = await encodeMonoWavAsync(samples, 48000);
     expect(asyncResult.wavBytes).toEqual(syncBytes);
-    expect(asyncResult.wavBase64).toBe(uint8ToBase64(syncBytes));
+    expect("wavBase64" in asyncResult).toBe(false);
   });
 });
 
@@ -269,7 +277,7 @@ describe("mixTracksOffline", () => {
     expect(pcm.length).toBe(1500);
     expect(pcm[500] / 32767).toBeCloseTo(0.3, 3);
     expect(pcm[1200] / 32767).toBeCloseTo(0.2, 3);
-    expect(base64ToUint8(result.wavBase64)).toEqual(result.wavBytes);
+    expect("wavBase64" in result).toBe(false);
   });
 
   it("handles positive and negative syncOffsetMs shifts accurately", () => {
@@ -4356,10 +4364,13 @@ describe("PcmRecorder & MicMonitor integration", () => {
     });
 
     const recorder = new PcmRecorder();
+    const onLimit = vi.fn();
     await recorder.start({
       echoCancellation: false,
       autoGainControl: false,
       noiseSuppression: false,
+      maxBytes: WAV_HEADER_HEADROOM_BYTES + 14400 * 2,
+      onMaxDurationReached: onLimit,
     });
 
     const syncPos = recorder.markSyncStart();
@@ -4375,8 +4386,9 @@ describe("PcmRecorder & MicMonitor integration", () => {
     } as MessageEvent<unknown>);
 
     const recorded = await recorder.stop();
-    expect(recorded.samples.length).toBe(4 * 60 * 60 - 400);
+    expect(recorded.samples.length).toBe(14400 - 400);
     expect(recorded.samples[0]).toBeCloseTo(0.5, 5);
+    expect(onLimit).toHaveBeenCalledTimes(1);
   });
 
   it("mixAndEncodeWavAsync and encodeMonoWavAsync fall back on async worker.onerror before any message and transfer detached clones safely", async () => {
@@ -4413,11 +4425,11 @@ describe("PcmRecorder & MicMonitor integration", () => {
     try {
       const mixFallback = await mixAndEncodeWavAsync(orig, 48000, trans, 48000, settings);
       expect(readAscii(mixFallback.wavBytes, 0, 4)).toBe("RIFF");
-      expect(base64ToUint8(mixFallback.wavBase64)).toEqual(mixFallback.wavBytes);
+      expect("wavBase64" in mixFallback).toBe(false);
 
       const monoFallback = await encodeMonoWavAsync(orig, 48000);
       expect(readAscii(monoFallback.wavBytes, 0, 4)).toBe("RIFF");
-      expect(base64ToUint8(monoFallback.wavBase64)).toEqual(monoFallback.wavBytes);
+      expect("wavBase64" in monoFallback).toBe(false);
       expect(terminateSpy).toHaveBeenCalledTimes(2);
 
       let transferredDetachedCount = 0;
@@ -4470,13 +4482,13 @@ describe("PcmRecorder & MicMonitor integration", () => {
       expect(orig[0]).toBeCloseTo(0.2, 6);
       expect(trans[0]).toBeCloseTo(0.1, 6);
       expect(readAscii(mixResult.wavBytes, 0, 4)).toBe("RIFF");
-      expect(base64ToUint8(mixResult.wavBase64)).toEqual(mixResult.wavBytes);
+      expect("wavBase64" in mixResult).toBe(false);
 
       const monoResult = await encodeMonoWavAsync(orig, 48000);
       expect(orig.buffer.byteLength).toBe(orig.length * 4);
       expect(orig[0]).toBeCloseTo(0.2, 6);
       expect(readAscii(monoResult.wavBytes, 0, 4)).toBe("RIFF");
-      expect(base64ToUint8(monoResult.wavBase64)).toEqual(monoResult.wavBytes);
+      expect("wavBase64" in monoResult).toBe(false);
       expect(transferredDetachedCount).toBe(3);
       expect(transferredReplyCount).toBe(2);
     } finally {
@@ -5386,5 +5398,147 @@ describe("tauriApi runtime validators and speech catalog", () => {
         configurable: true,
       });
     }
+  });
+});
+
+describe("Recording cap aligned with MAX_SESSION_AUDIO_BYTES & zero-copy worker payloads", () => {
+  it("computes safe recording sample and duration caps strictly below 150 MB WAV limit across sample rates", () => {
+    expect(MAX_SESSION_AUDIO_BYTES).toBe(150 * 1024 * 1024);
+    expect(MAX_RECORDING_DURATION_SEC).toBe(computeMaxRecordingDurationSec(48000));
+    expect(MAX_RECORDING_DURATION_SEC).toBeGreaterThan(1600);
+    expect(MAX_RECORDING_DURATION_SEC).toBeLessThan(1700);
+
+    for (const rate of [24000, 44100, 48000, 96000]) {
+      const maxSamples = computeMaxRecordingSamples(
+        rate,
+        RECORDING_CHANNELS,
+        RECORDING_BITS_PER_SAMPLE,
+        MAX_SESSION_AUDIO_BYTES,
+        WAV_HEADER_HEADROOM_BYTES
+      );
+      const maxDurationSec = computeMaxRecordingDurationSec(rate);
+      const wavByteLength = 44 + maxSamples * RECORDING_CHANNELS * (RECORDING_BITS_PER_SAMPLE / 8);
+
+      expect(maxSamples).toBeGreaterThan(0);
+      expect(maxDurationSec).toBe(Math.floor(maxSamples / rate));
+      expect(wavByteLength).toBeLessThanOrEqual(MAX_SESSION_AUDIO_BYTES);
+    }
+
+    expect(computeMaxRecordingSamples(0)).toBe(0);
+    expect(computeMaxRecordingDurationSec(Number.NaN)).toBe(0);
+  });
+
+  it("PcmRecorder auto-stops cleanly before exceeding maxBytes, invokes onMaxDurationReached, and preserves captured audio for stop()", async () => {
+    const sampleRate = 48000;
+    const customMaxBytes = WAV_HEADER_HEADROOM_BYTES + 200; // 100 samples of 16-bit mono PCM
+    const expectedMaxSamples = computeMaxRecordingSamples(
+      sampleRate,
+      RECORDING_CHANNELS,
+      RECORDING_BITS_PER_SAMPLE,
+      customMaxBytes,
+      WAV_HEADER_HEADROOM_BYTES
+    );
+    expect(expectedMaxSamples).toBe(100);
+
+    const recorder = new PcmRecorder();
+    const limitReachedSpy = vi.fn();
+
+    const internal = recorder as unknown as {
+      sampleRate: number;
+      captureState: "idle" | "recording" | "flushing";
+      maxAudioBytes: number;
+      onMaxDurationReached: typeof limitReachedSpy | null;
+      handleChunk: (chunk: Float32Array, muteHandled?: boolean) => void;
+    };
+    internal.sampleRate = sampleRate;
+    internal.captureState = "recording";
+    internal.maxAudioBytes = customMaxBytes;
+    internal.onMaxDurationReached = limitReachedSpy;
+
+    // Push 60 samples (under cap)
+    internal.handleChunk(new Float32Array(60).fill(0.25), true);
+    expect(recorder.isRecording()).toBe(true);
+    expect(limitReachedSpy).not.toHaveBeenCalled();
+
+    // Push 80 more samples -> should trim to 40 (total 100) and trigger clean auto-stop
+    internal.handleChunk(new Float32Array(80).fill(0.5), true);
+    await Promise.resolve();
+
+    expect(recorder.isRecording()).toBe(false);
+    expect(limitReachedSpy).toHaveBeenCalledTimes(1);
+    expect(limitReachedSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        maxBytes: customMaxBytes,
+        sampleRate,
+      })
+    );
+
+    // Subsequent stop() returns the exact auto-stopped audio capped at expectedMaxSamples
+    const audio = await recorder.stop();
+    expect(audio.samples.length).toBe(expectedMaxSamples);
+    const wavBytes = encodeMonoWav(audio.samples, sampleRate);
+    expect(wavBytes.byteLength).toBeLessThanOrEqual(customMaxBytes);
+  });
+
+  it("handleMixWorkerMessage transfers single ArrayBuffer with no base64 string for mix-wav and mono-wav", () => {
+    const posted: Array<{ message: MixWorkerResponse; transfer?: Transferable[] }> = [];
+    const scope = {
+      postMessage: vi.fn((message: MixWorkerResponse, transfer?: Transferable[]) => {
+        posted.push({ message, transfer });
+      }),
+    };
+
+    const samples = new Float32Array([0.1, -0.2, 0.3, -0.4]);
+    handleMixWorkerMessage(
+      { data: { id: 1, kind: "mono-wav", samples, sampleRate: 48000 } },
+      scope
+    );
+    handleMixWorkerMessage(
+      {
+        data: {
+          id: 2,
+          kind: "mix-wav",
+          original: samples,
+          originalSampleRate: 48000,
+          translation: samples,
+          translationSampleRate: 48000,
+          settings: {
+            originalGain: 0.5,
+            translationGain: 0.8,
+            syncOffsetMs: 0,
+            normalize: false,
+            stereoSplit: false,
+          },
+        },
+      },
+      scope
+    );
+
+    expect(posted).toHaveLength(2);
+    for (const entry of posted) {
+      expect(entry.message.ok).toBe(true);
+      expect("wavBase64" in entry.message).toBe(false);
+      if (entry.message.ok) {
+        expect(entry.message.wavBytes).toBeInstanceOf(Uint8Array);
+        expect(entry.transfer).toEqual([entry.message.wavBytes.buffer]);
+      }
+    }
+  });
+
+  it("assertWavWithinSessionLimit passes mono WAV under cap and rejects stereo-split WAV that doubles past cap", () => {
+    const rate = 1000;
+    const samples = new Float32Array(1000).fill(0.25);
+    const monoWav = encodeMonoWav(samples, rate); // 44 + 2000 = 2044 bytes
+    const stereoMix = mixTracksOffline(samples, rate, samples, rate, {
+      originalGain: 0.5,
+      translationGain: 0.8,
+      syncOffsetMs: 0,
+      normalize: false,
+      stereoSplit: true,
+    }); // 44 + 4000 = 4044 bytes
+
+    const capBytes = 3000;
+    expect(() => assertWavWithinSessionLimit(monoWav, capBytes)).not.toThrow();
+    expect(() => assertWavWithinSessionLimit(stereoMix.wavBytes, capBytes)).toThrow(/MP3/i);
   });
 });

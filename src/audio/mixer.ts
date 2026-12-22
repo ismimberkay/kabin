@@ -2,7 +2,7 @@ import { getCatalog } from "../i18n/runtime";
 import type { MixSettings } from "../types/app";
 import type { MixWorkerRequest, MixWorkerResponse } from "./mixWorker";
 import type { AudioWorkerOptions, MixRenderResult } from "./types";
-import { encodeMonoWav, encodeStereoWav, uint8ToBase64 } from "./wavEncoder";
+import { encodeMonoWav, encodeStereoWav } from "./wavEncoder";
 
 const SOFT_LIMIT_THRESHOLD = 0.92;
 const SOFT_LIMIT_HEADROOM = 1 - SOFT_LIMIT_THRESHOLD;
@@ -404,11 +404,8 @@ export function mixTracksOffline(
       ? encodeStereoWav(mixed.left, mixed.right, mixed.sampleRate)
       : encodeMonoWav(mixed.mono ?? new Float32Array(0), mixed.sampleRate);
 
-  const wavBase64 = uint8ToBase64(wavBytes);
-
   return {
     wavBytes,
-    wavBase64,
     durationSec: mixed.durationSec,
     peakLevel: mixed.peakLevel,
   };
@@ -590,7 +587,6 @@ export async function mixAndEncodeWavAsync(
 
   return {
     wavBytes: response.wavBytes,
-    wavBase64: response.wavBase64,
     durationSec: response.durationSec,
     peakLevel: response.peakLevel,
   };

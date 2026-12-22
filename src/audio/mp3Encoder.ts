@@ -1,6 +1,6 @@
 import { getCatalog } from "../i18n/runtime";
 import type { MixSettings } from "../types/app";
-import type { MixMp3RenderResult, MonoMp3RenderResult } from "./mp3Codec";
+import type { MixMp3RenderResult } from "./mp3Codec";
 import type { Mp3WorkerRequest, Mp3WorkerResponse } from "./mp3Worker";
 import type { AudioWorkerOptions } from "./types";
 
@@ -209,24 +209,23 @@ export async function encodeMixToMp3Async(
 
   return {
     mp3Bytes: response.mp3Bytes,
-    mp3Base64: response.mp3Base64,
     durationSec: response.durationSec,
   };
 }
 
-export async function encodeMonoMp3Base64Async(
+export async function encodeMonoMp3Async(
   samples: Float32Array,
   sampleRate: number,
   kbps = DEFAULT_KBPS,
   options?: AudioWorkerOptions
-): Promise<MonoMp3RenderResult> {
+): Promise<Uint8Array> {
   if (options?.signal?.aborted) {
     throw createAbortError();
   }
 
-  const runFallback = async (): Promise<MonoMp3RenderResult> => {
+  const runFallback = async (): Promise<Uint8Array> => {
     const codec = await import("./mp3Codec");
-    return codec.encodeMonoMp3WithBase64(samples, sampleRate, kbps);
+    return codec.encodeMonoMp3(samples, sampleRate, kbps);
   };
 
   if (typeof Worker === "undefined") {
@@ -262,18 +261,5 @@ export async function encodeMonoMp3Base64Async(
     throw new Error(getCatalog().audio.mp3UnexpectedResponse);
   }
 
-  return {
-    mp3Bytes: response.mp3Bytes,
-    mp3Base64: response.mp3Base64,
-  };
-}
-
-export async function encodeMonoMp3Async(
-  samples: Float32Array,
-  sampleRate: number,
-  kbps = DEFAULT_KBPS,
-  options?: AudioWorkerOptions
-): Promise<Uint8Array> {
-  const result = await encodeMonoMp3Base64Async(samples, sampleRate, kbps, options);
-  return result.mp3Bytes;
+  return response.mp3Bytes;
 }

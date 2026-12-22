@@ -1,10 +1,27 @@
-import { getCatalog } from "../i18n/runtime";
+import { getCatalog, interpolate } from "../i18n/runtime";
 import type { MixWorkerRequest, MixWorkerResponse } from "./mixWorker";
+import { MAX_SESSION_AUDIO_BYTES } from "./recorder";
 import type { AudioWorkerOptions, MonoWavRenderResult } from "./types";
 
 const BASE64_CHUNK_BYTES = 32766;
 const DEFAULT_WAV_WORKER_TIMEOUT_MS = 120000;
 let nextWavWorkerRequestId = 1;
+
+export function assertWavWithinSessionLimit(
+  wavBytes: Uint8Array,
+  maxBytes = MAX_SESSION_AUDIO_BYTES
+): void {
+  if (wavBytes.byteLength > maxBytes) {
+    const maxMb = Math.round(maxBytes / (1024 * 1024));
+    const actualMb = (wavBytes.byteLength / (1024 * 1024)).toFixed(1);
+    throw new Error(
+      interpolate(getCatalog().audio.wavExceedsSessionLimit, {
+        maxMb,
+        actualMb,
+      })
+    );
+  }
+}
 
 function createAbortError(): Error {
   const err = new Error(getCatalog().audio.wavAborted);
@@ -273,7 +290,6 @@ export async function encodeMonoWavAsync(
     const wavBytes = encodeMonoWav(samples, sampleRate);
     return {
       wavBytes,
-      wavBase64: uint8ToBase64(wavBytes),
     };
   };
 
@@ -311,6 +327,5 @@ export async function encodeMonoWavAsync(
 
   return {
     wavBytes: response.wavBytes,
-    wavBase64: response.wavBase64,
   };
 }

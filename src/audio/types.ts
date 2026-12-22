@@ -37,12 +37,10 @@ export interface RecordedAudio {
 
 export interface MonoWavRenderResult {
   wavBytes: Uint8Array;
-  wavBase64: string;
 }
 
 export interface MixRenderResult {
   wavBytes: Uint8Array;
-  wavBase64: string;
   durationSec: number;
   peakLevel: number;
 }
