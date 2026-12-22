@@ -56,6 +56,7 @@ import {
   readSourceFile,
   saveSettings,
   setGeminiApiKey,
+  trashAllSessions,
   trashSession,
 } from "./lib/tauriApi";
 import {
@@ -70,6 +71,7 @@ import {
 } from "./lib/theme";
 import {
   DEFAULT_APP_SETTINGS,
+  normalizeEdgeVoiceEn,
   SAMPLE_SPEECH,
   SAMPLE_SPEECH_TR,
   TONE_PRESETS,
@@ -434,6 +436,7 @@ export function App() {
   }));
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [cacheStatsLoaded, setCacheStatsLoaded] = useState(false);
+  const [isClearingCache, setIsClearingCache] = useState(false);
   const [dailyUsage, setDailyUsage] = useState<DailyUsageStats | null>(null);
   const [sessions, setSessions] = useState<SessionMetadata[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
@@ -664,10 +667,18 @@ export function App() {
       let resolvedLang: UiLanguage = getStoredUiLanguage();
       if (settingsRes.status === "fulfilled") {
         settingsLoadedOkRef.current = true;
+        const rawEdgeVoiceEn = settingsRes.value.defaultEdgeVoiceEn;
+        const normalizedEdgeVoiceEn = normalizeEdgeVoiceEn(rawEdgeVoiceEn);
+        const didMigrateEdgeVoice =
+          rawEdgeVoiceEn.trim() !== normalizedEdgeVoiceEn;
         const normalizedSettings: AppSettings = {
           ...DEFAULT_APP_SETTINGS,
           ...settingsRes.value,
+          defaultEdgeVoiceEn: normalizedEdgeVoiceEn,
         };
+        if (didMigrateEdgeVoice) {
+          void saveSettings({ ...normalizedSettings, geminiApiKey: "" }).catch(() => undefined);
+        }
         resolvedLang = normalizedSettings.uiLanguage;
         applyTheme(normalizedSettings.theme);
         saveStoredUiMode(normalizedSettings.uiMode);
@@ -2029,11 +2040,16 @@ export function App() {
       throw new Error(messages.app.errors.clearCacheBusy);
     }
     prepareReqIdRef.current += 1;
-    const nextStats = await clearTtsCache();
-    setCacheStats(nextStats);
-    setPreparedAudio(null);
-    if (studioStage === "booth" || studioStageRef.current === "booth") {
-      setStudioStage("setup");
+    setIsClearingCache(true);
+    try {
+      const nextStats = await clearTtsCache();
+      setCacheStats(nextStats);
+      setPreparedAudio(null);
+      if (studioStage === "booth" || studioStageRef.current === "booth") {
+        setStudioStage("setup");
+      }
+    } finally {
+      setIsClearingCache(false);
     }
   }, [
     isExportingMix,
@@ -2279,6 +2295,30 @@ export function App() {
     [isBoothView, isExportingMix, isRecording, isStartingPractice],
   );
 
+  const handleTrashAllSessions = useCallback(async () => {
+    if (isRecording || isBoothView || isStartingPractice || isExportingMix) {
+      return;
+    }
+    const previousIds = sessionsRef.current.map((item) => item.id);
+    const remaining = await trashAllSessions();
+    try {
+      for (const id of previousIds) {
+        window.localStorage.removeItem(`kabin.markers.v1.${id}`);
+        window.localStorage.removeItem(`kabin.rubric.v1.${id}`);
+        window.localStorage.removeItem(`kabin.wavSaved.v1.${id}`);
+      }
+    } catch {
+      // Ignore storage access errors in restricted webviews.
+    }
+    sessionsRef.current = remaining;
+    setSessions(remaining);
+    setHasUnsavedMix(false);
+    setPendingNavigation(null);
+    const nextId = remaining[0]?.id ?? null;
+    selectedSessionIdRef.current = nextId;
+    setSelectedSessionId(nextId);
+  }, [isBoothView, isExportingMix, isRecording, isStartingPractice]);
+
   const handleRetryWithSameText = (session: SessionMetadata) => {
     if (isRecording || isBoothView || isStartingPractice || isExportingMix) {
       return;
@@ -2362,6 +2402,9 @@ export function App() {
           selectedSessionId={selectedSession?.id ?? null}
           onSelectSession={handleSelectSession}
           onTrashSession={handleTrashSession}
+          onTrashAllSessions={handleTrashAllSessions}
+          onClearCache={handleClearCache}
+          isClearingCache={isClearingCache}
           cacheStats={cacheStats}
           isRecording={isRecording}
           boothLocked={isBoothView || isStartingPractice || isExportingMix}
@@ -2398,9 +2441,9 @@ export function App() {
 
       <main
         inert={anyModalOpen}
-        className="studio-scrollbar min-w-0 flex-1 overflow-y-auto px-4 py-4 lg:px-6 lg:py-5"
+        className="studio-scrollbar min-w-0 flex-1 overflow-y-auto px-4 py-4 lg:px-5 lg:py-4 xl:px-6 xl:py-5"
       >
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
+        <div className="flex min-h-full w-full flex-col gap-4">
           {!isBoothView && (
             <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-line-subtle pb-3">
               <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -2645,15 +2688,9 @@ export function App() {
           {activeView === "studio" && studioStage === "setup" && (
             <div
               key="studio-setup"
-              className="studio-view-enter grid grid-cols-1 items-start gap-4 lg:grid-cols-12"
+              className="studio-view-enter grid min-h-0 flex-1 grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_336px] lg:items-stretch xl:grid-cols-[minmax(0,1fr)_348px]"
             >
-              <div
-                className={
-                  settings.uiMode === "simple"
-                    ? "lg:sticky lg:top-0 lg:col-span-8"
-                    : "lg:sticky lg:top-0 lg:col-span-7"
-                }
-              >
+              <div className="flex min-w-0 flex-col lg:h-full">
                 <SourceInputPanel
                   uiMode={settings.uiMode}
                   title={sourceTitle}
@@ -2704,11 +2741,7 @@ export function App() {
                 />
               </div>
 
-              <div
-                className={
-                  settings.uiMode === "simple" ? "lg:col-span-4" : "lg:col-span-5"
-                }
-              >
+              <div className="min-w-0">
                 <SpeechControls
                   uiMode={settings.uiMode}
                   language={language}
@@ -2875,7 +2908,9 @@ export function App() {
 
       <WelcomeOnboardingModal
         isOpen={isWelcomeOpen}
+        theme={settings.theme}
         onSelectLanguage={handleSelectLanguage}
+        onSelectTheme={handleSelectTheme}
         onChooseGeminiSetup={handleChooseGeminiSetup}
         onContinueWithEdge={handleContinueWithEdge}
         onDismiss={handleContinueWithEdge}
@@ -2899,6 +2934,8 @@ export function App() {
         onSaveApiKey={handleSaveApiKey}
         onClearApiKey={handleClearApiKey}
         onClearCache={handleClearCache}
+        sessionsCount={sessions.length}
+        onTrashAllSessions={handleTrashAllSessions}
         onRefreshDiagnostics={refreshDiagnostics}
       />
 

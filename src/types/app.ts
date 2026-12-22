@@ -373,6 +373,26 @@ export interface AppSettings {
   onboardingCompleted: boolean;
 }
 
+export const DEPRECATED_EDGE_VOICES_EN = [
+  "en-US-AndrewMultilingualNeural",
+  "en-US-AvaMultilingualNeural",
+] as const;
+
+export const DEFAULT_EDGE_VOICE_EN = "en-US-AriaNeural";
+
+export function normalizeEdgeVoiceEn(voice: string | null | undefined): string {
+  const trimmed = (voice ?? "").trim();
+  if (
+    !trimmed ||
+    DEPRECATED_EDGE_VOICES_EN.some(
+      (deprecated) => deprecated.toLowerCase() === trimmed.toLowerCase(),
+    )
+  ) {
+    return DEFAULT_EDGE_VOICE_EN;
+  }
+  return trimmed;
+}
+
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   geminiApiKey: "",
   hasApiKey: false,
@@ -381,7 +401,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   keyringWarning: null,
   defaultGeminiModel: "gemini-3.8-flash-lite-tts",
   defaultGeminiVoice: "Kore",
-  defaultEdgeVoiceEn: "en-US-AndrewMultilingualNeural",
+  defaultEdgeVoiceEn: DEFAULT_EDGE_VOICE_EN,
   defaultEdgeVoiceTr: "tr-TR-AhmetNeural",
   preferredMicId: "",
   defaultOriginalGain: 0.3,

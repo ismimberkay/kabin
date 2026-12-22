@@ -4,12 +4,19 @@ All notable changes to Kabin are documented in this file.
 
 ## [1.1.1] - 2026-12-22
 
+### Added
+- **Clear All Recent Sessions:** Added a one-click clear button with confirmation dialog next to the Recent Sessions header (and in Settings → Session History) that moves all saved sessions to Recycle Bin/Trash and immediately resets the archive list, counter, and 7-day practice stats.
+- **Sidebar Audio Cache Clear Button:** Added a one-click clear button directly beside the Audio Cache size in the bottom-left sidebar (in addition to Settings) that clears cached audio and immediately resets the displayed size to `0 MB`.
+- **Onboarding Theme Picker Step:** Added a live-preview theme selection step immediately after the speech engine choice in the first-run welcome wizard, saving the chosen theme persistently.
+
 ### Fixed
 - **Edge TTS HTTP 403 Resolution (`Sec-MS-GEC` v2):** Replaced the unmaintained `kothok-edge-tts` dependency with a direct pure-Rust WebSocket client in `src-tauri/src/tts/edge.rs` implementing Microsoft's `Sec-MS-GEC` v2 token protocol (`Sec-MS-GEC-Version: 2-143.0.3650.75`) and automatic RFC 2822 server `Date` clock-skew retries across Windows, macOS, and Linux.
+- **Edge TTS Voice Defaults, Cleanup & Resilience:** Switched the default English Edge voice to `en-US-AriaNeural`, ordered fast standard Neural voices (`Aria`, `Guy`, `Jenny`, `Ryan`, `Sonia`) at the top, removed unreliable `en-US-AndrewMultilingualNeural` and `en-US-AvaMultilingualNeural` from the picker with automatic startup migration to `en-US-AriaNeural`, lowered chunk sizes (650 chars) for remaining Multilingual voices (`Brian`, `Emma`), and added short-backoff retries (up to 2 retries) on transient disconnects (`Connection reset by peer`, `EOF`, empty audio) with localized TR/EN fallback errors.
 - **macOS Release Code Signing:** Configured ad-hoc signing (and optional Apple Developer ID signing + notarization when secrets are present) in the Release workflow so macOS `.dmg` builds launch cleanly without corrupt bundle signature errors.
 - **Audio Recording & Stereo Mix Limits:** Aligned recording and stereo mix size guards to the 150 MB cap and switched Web Worker audio encoding/mixing to zero-copy `ArrayBuffer` transfers.
 
 ### Improved
+- **Rebalanced 3-Column Layout & Fullscreen Scaling:** Removed the `max-w-6xl` outer cap, kept the left sidebar compact (`240px`/`252px`), narrowed the right controls panel (`336px`/`348px`), and made the center Speech Text panel expand smoothly (`minmax(0,1fr)`) in both width and height across maximized/fullscreen and 1920px+ screens while keeping smaller windows stacked cleanly.
 - **Faster Multi-Chunk Edge TTS & Session Skew Cache:** Cached detected clock skew for the session (`AtomicI64`), eliminated blocking remote WebSocket close waits after `turn.end`, and added bounded concurrency (up to 3 chunks in parallel with deterministic ordered assembly).
 - **Live Synthesis Progress & Edge Notice:** Streamed `tts-progress` chunk events from Rust to the UI, added live chunk/elapsed-time indicators (`Preparing chunk 2/5… (4s)` / `Parça 2/5 hazırlanıyor… (4 sn)`), and displayed a localized TR/EN info notice when Edge TTS synthesis exceeds 3 seconds.
 

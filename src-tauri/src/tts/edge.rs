@@ -13,10 +13,15 @@ use tokio_tungstenite::{
 };
 use uuid::Uuid;
 
-const DEFAULT_EDGE_VOICE_EN: &str = "en-US-AndrewMultilingualNeural";
+pub const DEFAULT_EDGE_VOICE_EN: &str = "en-US-AriaNeural";
 const DEFAULT_EDGE_VOICE_TR: &str = "tr-TR-AhmetNeural";
+pub const DEPRECATED_EDGE_VOICES: &[&str] = &[
+    "en-US-AndrewMultilingualNeural",
+    "en-US-AvaMultilingualNeural",
+];
 const EDGE_CHUNK_TIMEOUT_SECS: u64 = 45;
 const EDGE_MAX_CONCURRENT_CHUNKS: usize = 3;
+const EDGE_RETRY_BACKOFF_MS: [u64; 2] = [750, 1_500];
 
 const EDGE_ENDPOINT_BASE: &str = "speech.platform.bing.com/consumer/speech/synthesize/readaloud";
 const TRUSTED_CLIENT_TOKEN: &str = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
@@ -756,6 +761,20 @@ pub fn map_speed_to_edge_rate(speed: &str) -> &'static str {
     }
 }
 
+pub fn is_deprecated_edge_voice(voice: &str) -> bool {
+    let trimmed = voice.trim();
+    DEPRECATED_EDGE_VOICES
+        .iter()
+        .any(|deprecated| deprecated.eq_ignore_ascii_case(trimmed))
+}
+
+pub fn is_multilingual_edge_voice(voice: &str) -> bool {
+    let trimmed = voice.trim();
+    trimmed.len() > "MultilingualNeural".len()
+        && trimmed[trimmed.len() - "MultilingualNeural".len()..]
+            .eq_ignore_ascii_case("MultilingualNeural")
+}
+
 pub fn is_valid_edge_voice(voice: &str) -> bool {
     let trimmed = voice.trim();
     if trimmed.is_empty()
@@ -776,12 +795,66 @@ pub fn is_valid_edge_voice(voice: &str) -> bool {
 
 pub fn resolve_edge_voice<'a>(voice: &'a str, language: &str) -> &'a str {
     let trimmed = voice.trim();
-    if is_valid_edge_voice(trimmed) {
+    if is_valid_edge_voice(trimmed) && !is_deprecated_edge_voice(trimmed) {
         trimmed
     } else if language.trim().eq_ignore_ascii_case("tr-en") {
         DEFAULT_EDGE_VOICE_TR
     } else {
         DEFAULT_EDGE_VOICE_EN
+    }
+}
+
+fn is_retryable_edge_chunk_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("connection reset")
+        || lower.contains("reset without closing handshake")
+        || lower.contains("unexpected eof")
+        || lower.contains("early eof")
+        || lower.contains("broken pipe")
+        || lower.contains("returned no audio frames")
+        || lower.contains("websocket receive error")
+        || lower.contains("failed to send speech.config")
+        || lower.contains("failed to send ssml request")
+        || lower.contains("connection closed")
+        || lower.contains("os error 54")
+        || lower.contains("os error 10054")
+}
+
+fn format_edge_chunk_error(chunk_index: usize, voice: &str, err: &str, attempts: usize) -> String {
+    let multilingual_hint = if is_multilingual_edge_voice(voice) {
+        " Try switching to a faster standard voice (Aria, Guy, Jenny, Ryan, or Sonia)."
+    } else {
+        ""
+    };
+    if attempts > 1 {
+        format!(
+            "Edge TTS failed on chunk {chunk_index} after {attempts} attempts: {err}.{multilingual_hint}"
+        )
+    } else {
+        format!("Edge TTS failed on chunk {chunk_index}: {err}{multilingual_hint}")
+    }
+}
+
+async fn synthesize_edge_chunk_with_retry(
+    text: &str,
+    voice: &str,
+    rate: &str,
+    lang: &str,
+) -> Result<Vec<EdgeTtsEvent>, (String, usize)> {
+    let mut attempt = 0usize;
+    loop {
+        attempt += 1;
+        match synthesize_edge_chunk(text, voice, rate, lang).await {
+            Ok(events) => return Ok(events),
+            Err(err) => {
+                if attempt <= EDGE_RETRY_BACKOFF_MS.len() && is_retryable_edge_chunk_error(&err) {
+                    let delay_ms = EDGE_RETRY_BACKOFF_MS[attempt - 1];
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    continue;
+                }
+                return Err((err, attempt));
+            }
+        }
     }
 }
 
@@ -851,17 +924,25 @@ pub async fn synthesize_edge_with_progress(
             async move {
                 let events = tokio::time::timeout(
                     Duration::from_secs(EDGE_CHUNK_TIMEOUT_SECS),
-                    synthesize_edge_chunk(&text, effective_voice, rate, lang_ref),
+                    synthesize_edge_chunk_with_retry(&text, effective_voice, rate, lang_ref),
                 )
                 .await
                 .map_err(|_| {
+                    let hint = if is_multilingual_edge_voice(effective_voice) {
+                        " Try switching to a faster standard voice (Aria, Guy, Jenny, Ryan, or Sonia)."
+                    } else {
+                        ""
+                    };
                     TtsSynthError::ProviderError(format!(
-                        "Edge TTS timed out after {EDGE_CHUNK_TIMEOUT_SECS}s on chunk {chunk_index}"
+                        "Edge TTS timed out after {EDGE_CHUNK_TIMEOUT_SECS}s on chunk {chunk_index}.{hint}"
                     ))
                 })?
-                .map_err(|err| {
-                    TtsSynthError::ProviderError(format!(
-                        "Edge TTS failed on chunk {chunk_index}: {err}"
+                .map_err(|(err, attempts)| {
+                    TtsSynthError::ProviderError(format_edge_chunk_error(
+                        chunk_index,
+                        effective_voice,
+                        &err,
+                        attempts,
                     ))
                 })?;
                 Ok::<(usize, usize, Vec<EdgeTtsEvent>), TtsSynthError>((pos, chunk_index, events))
@@ -1263,12 +1344,14 @@ mod tests {
 
     #[test]
     fn resolves_bcp47_lang_from_voice_or_fallback() {
+        assert_eq!(resolve_edge_lang("en-US-AriaNeural", false), "en-US");
+        assert_eq!(resolve_edge_lang("en-US-AriaNeural", true), "en-US");
         assert_eq!(
-            resolve_edge_lang("en-US-AndrewMultilingualNeural", false),
+            resolve_edge_lang("en-US-EmmaMultilingualNeural", false),
             "en-US"
         );
         assert_eq!(
-            resolve_edge_lang("en-US-AndrewMultilingualNeural", true),
+            resolve_edge_lang("en-US-EmmaMultilingualNeural", true),
             "tr-TR"
         );
         assert_eq!(
@@ -1438,8 +1521,14 @@ mod tests {
 
     #[test]
     fn resolves_invalid_edge_voice_to_language_default() {
-        assert!(is_valid_edge_voice("en-US-AndrewMultilingualNeural"));
+        assert!(is_valid_edge_voice("en-US-AriaNeural"));
         assert!(is_valid_edge_voice("tr-TR-AhmetNeural"));
+        assert!(is_deprecated_edge_voice("en-US-AndrewMultilingualNeural"));
+        assert!(is_deprecated_edge_voice("en-US-AvaMultilingualNeural"));
+        assert!(!is_deprecated_edge_voice("en-US-AriaNeural"));
+        assert!(is_multilingual_edge_voice("en-US-BrianMultilingualNeural"));
+        assert!(is_multilingual_edge_voice("en-US-EmmaMultilingualNeural"));
+        assert!(!is_multilingual_edge_voice("en-US-AriaNeural"));
         assert!(!is_valid_edge_voice("Kore"));
         assert!(!is_valid_edge_voice(""));
         assert!(!is_valid_edge_voice("   "));
@@ -1449,15 +1538,45 @@ mod tests {
         assert!(!is_valid_edge_voice("en-US-Bad VoiceNeural"));
         assert!(!is_valid_edge_voice("en-US-Bad<tag>Neural"));
 
+        assert_eq!(resolve_edge_voice("Kore", "en-tr"), "en-US-AriaNeural");
         assert_eq!(
-            resolve_edge_voice("Kore", "en-tr"),
-            "en-US-AndrewMultilingualNeural"
+            resolve_edge_voice("en-US-AndrewMultilingualNeural", "en-tr"),
+            "en-US-AriaNeural"
+        );
+        assert_eq!(
+            resolve_edge_voice("en-US-AvaMultilingualNeural", "en-tr"),
+            "en-US-AriaNeural"
         );
         assert_eq!(resolve_edge_voice("Kore", "tr-en"), "tr-TR-AhmetNeural");
         assert_eq!(resolve_edge_voice("Kore", "TR-EN"), "tr-TR-AhmetNeural");
         assert_eq!(
             resolve_edge_voice("  en-GB-RyanNeural  ", "en-tr"),
             "en-GB-RyanNeural"
+        );
+    }
+
+    #[test]
+    fn retry_classifier_matches_transient_disconnects_and_empty_audio() {
+        assert!(is_retryable_edge_chunk_error(
+            "WebSocket receive error: IO error: Connection reset by peer (os error 54)"
+        ));
+        assert!(is_retryable_edge_chunk_error(
+            "WebSocket receive error: WebSocket protocol error: Connection reset without closing handshake"
+        ));
+        assert!(is_retryable_edge_chunk_error(
+            "Edge TTS returned no audio frames."
+        ));
+        assert!(is_retryable_edge_chunk_error("unexpected eof"));
+        assert!(!is_retryable_edge_chunk_error(
+            "Edge TTS WebSocket handshake failed: HTTP error: 403"
+        ));
+        assert!(!is_retryable_edge_chunk_error("invalid voice"));
+        assert!(
+            format_edge_chunk_error(0, "en-US-EmmaMultilingualNeural", "EOF", 3)
+                .contains("after 3 attempts")
+        );
+        assert!(
+            format_edge_chunk_error(0, "en-US-EmmaMultilingualNeural", "EOF", 3).contains("Aria")
         );
     }
 
@@ -1564,12 +1683,12 @@ mod tests {
     fn build_edge_ssml_escapes_text_and_attributes() {
         let ssml = build_edge_ssml(
             "A & B <tag> \"quote\" 'single'\x07",
-            "en-US-AndrewMultilingualNeural",
+            "en-US-AriaNeural",
             "+6%",
             "en-US",
         );
         assert!(ssml.contains("xml:lang='en-US'"));
-        assert!(ssml.contains("name='en-US-AndrewMultilingualNeural'"));
+        assert!(ssml.contains("name='en-US-AriaNeural'"));
         assert!(ssml.contains("rate='+6%'"));
         assert!(ssml.contains("A &amp; B &lt;tag&gt; &quot;quote&quot; &apos;single&apos;"));
         assert!(!ssml.contains('\x07'));
@@ -1649,14 +1768,9 @@ mod tests {
             speech_end_sec: None,
             word_timings: None,
         }];
-        let audio = synthesize_edge(
-            "en-US-AndrewMultilingualNeural",
-            "en-tr",
-            "intermediate",
-            &chunks,
-        )
-        .await
-        .expect("live Edge TTS synthesis should succeed without 403");
+        let audio = synthesize_edge("en-US-AriaNeural", "en-tr", "intermediate", &chunks)
+            .await
+            .expect("live Edge TTS synthesis should succeed without 403");
         assert_eq!(audio.mime_type, "audio/mpeg");
         assert_eq!(audio.extension, "mp3");
         assert!(audio.bytes.len() > 1000, "expected valid MP3 bytes");

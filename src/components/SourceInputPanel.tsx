@@ -819,7 +819,7 @@ export function SourceInputPanel({
   };
 
   return (
-    <section className="studio-card flex flex-col overflow-visible" aria-labelledby="source-panel-heading">
+    <section className="studio-card flex h-full flex-col overflow-visible" aria-labelledby="source-panel-heading">
       <input
         ref={externalAudioInputRef}
         type="file"
@@ -952,7 +952,7 @@ export function SourceInputPanel({
         </div>
       </div>
 
-      <div className="flex flex-col gap-2.5 p-4">
+      <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-4">
         {isLoadingExternalAudio && !hasExternalAudio && (
           <div
             role="status"
@@ -1354,7 +1354,7 @@ export function SourceInputPanel({
                 setFileError(messages.source.errors.dropUnsupported);
               }
             }}
-            className="flex min-h-[188px] flex-col items-center justify-center gap-3 rounded-[var(--radius-control)] border border-dashed border-accent-amber-border bg-surface-input px-6 py-8 text-center outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] xl:min-h-[272px]"
+            className="flex min-h-[220px] flex-1 flex-col items-center justify-center gap-3 rounded-[var(--radius-control)] border border-dashed border-accent-amber-border bg-surface-input px-6 py-8 text-center outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
           >
             <span className="flex h-11 w-11 items-center justify-center rounded-full border border-accent-amber-border bg-accent-amber-soft text-accent-amber">
               <EyeOff className="h-5 w-5" aria-hidden="true" />
@@ -1403,7 +1403,7 @@ export function SourceInputPanel({
             </div>
           </div>
         ) : effectiveBlindMode && hasText ? (
-          <div className="flex min-h-[188px] flex-col items-center justify-center gap-3 rounded-[var(--radius-control)] border border-accent-amber-border bg-surface-input px-6 py-8 text-center xl:min-h-[272px]">
+          <div className="flex min-h-[220px] flex-1 flex-col items-center justify-center gap-3 rounded-[var(--radius-control)] border border-accent-amber-border bg-surface-input px-6 py-8 text-center">
             <span className="flex h-11 w-11 items-center justify-center rounded-full border border-accent-amber-border bg-accent-amber-soft text-accent-amber">
               <EyeOff className="h-5 w-5" aria-hidden="true" />
             </span>
@@ -1437,7 +1437,7 @@ export function SourceInputPanel({
             </button>
           </div>
         ) : (
-          <div ref={editorWrapperRef} className="studio-diff-editor relative">
+          <div ref={editorWrapperRef} className="studio-diff-editor relative flex min-h-[220px] flex-1 flex-col">
             <label htmlFor="source-text-input" className="sr-only">
               {messages.source.textareaLabel}
             </label>
@@ -1489,7 +1489,7 @@ export function SourceInputPanel({
                   ? messages.source.textareaPlaceholderBlind
                   : messages.source.textareaPlaceholder
               }
-              className="studio-diff-layer studio-scrollbar relative z-10 block h-[188px] min-h-[160px] w-full resize-y border-0 bg-transparent text-ink-primary outline-none placeholder:font-sans placeholder:text-sm placeholder:text-ink-muted disabled:opacity-60 xl:h-[272px]"
+              className="studio-diff-layer studio-scrollbar relative z-10 block min-h-[220px] w-full flex-1 resize-y border-0 bg-transparent text-ink-primary outline-none placeholder:font-sans placeholder:text-sm placeholder:text-ink-muted disabled:opacity-60 lg:resize-none"
             />
 
             {!isSimple && activePopover && activeChange && (

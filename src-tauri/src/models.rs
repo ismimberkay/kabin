@@ -257,7 +257,7 @@ impl Default for AppSettings {
             gemini_api_key: String::new(),
             default_gemini_model: "gemini-3.8-flash-lite-tts".to_string(),
             default_gemini_voice: "Kore".to_string(),
-            default_edge_voice_en: "en-US-AndrewMultilingualNeural".to_string(),
+            default_edge_voice_en: "en-US-AriaNeural".to_string(),
             default_edge_voice_tr: "tr-TR-AhmetNeural".to_string(),
             preferred_mic_id: String::new(),
             default_original_gain: 0.30,

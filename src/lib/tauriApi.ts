@@ -281,6 +281,18 @@ export async function trashSession(sessionId: string): Promise<SessionMetadata[]
   return raw.map((item) => assertSessionMetadata(item, "trash_session"));
 }
 
+export async function trashAllSessions(): Promise<SessionMetadata[]> {
+  const raw = await invokeTauri<unknown>("trash_all_sessions");
+  if (!Array.isArray(raw)) {
+    throw new Error(
+      interpolate(getCatalog().tauriApi.invalidSessionListResponse, {
+        context: "trash_all_sessions",
+      })
+    );
+  }
+  return raw.map((item) => assertSessionMetadata(item, "trash_all_sessions"));
+}
+
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
   return invokeTauri<UpdateCheckResult>("check_for_updates");
 }

@@ -1080,6 +1080,71 @@ pub fn trash_session(
     })
 }
 
+pub fn trash_all_sessions_with<F>(
+    sessions_dir: &Path,
+    mut trash_fn: F,
+) -> Result<Vec<SessionMetadata>, String>
+where
+    F: FnMut(&Path) -> Result<(), String>,
+{
+    let _guard = sessions_lock().lock().unwrap_or_else(|e| e.into_inner());
+    if !sessions_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let canonical_sessions_dir = fs::canonicalize(sessions_dir).map_err(|e| {
+        format!(
+            "Failed to resolve sessions directory {}: {e}",
+            sessions_dir.display()
+        )
+    })?;
+    reject_unc_or_device_canonical(&canonical_sessions_dir)?;
+
+    let entries = fs::read_dir(&canonical_sessions_dir)
+        .map_err(|e| format!("Failed to read sessions directory: {e}"))?;
+    let mut folders_to_trash = Vec::new();
+    for entry in entries.flatten() {
+        if entry.file_type().map(|ft| ft.is_symlink()).unwrap_or(true) {
+            continue;
+        }
+        let folder_path = entry.path();
+        if !folder_path.is_dir() {
+            continue;
+        }
+        let Ok(canonical_folder) =
+            verify_contained_session_folder(&canonical_sessions_dir, &folder_path)
+        else {
+            continue;
+        };
+        if !canonical_folder.is_dir() {
+            continue;
+        }
+        let Some(content) = read_session_json_bounded(&canonical_folder) else {
+            continue;
+        };
+        let Ok(probe) = serde_json::from_str::<SessionIdProbe>(&content) else {
+            continue;
+        };
+        if probe.id.trim().is_empty() {
+            continue;
+        }
+        folders_to_trash.push(canonical_folder);
+    }
+
+    for folder in folders_to_trash {
+        trash_fn(&folder)?;
+    }
+
+    list_sessions_unlocked(sessions_dir)
+}
+
+pub fn trash_all_sessions(sessions_dir: &Path) -> Result<Vec<SessionMetadata>, String> {
+    trash_all_sessions_with(sessions_dir, |folder_path| {
+        let clean_path = strip_windows_verbatim_prefix(folder_path);
+        trash::delete(&clean_path)
+            .map_err(|e| format!("Failed to move session to Recycle Bin: {e}"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2050,5 +2115,45 @@ mod tests {
                 .unwrap_err();
         assert!(settings_err.contains("4 MB"));
         assert_eq!(list_sessions(&sessions_dir).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn trash_all_sessions_removes_only_valid_session_folders() {
+        let dir = tempdir().unwrap();
+        let sessions_dir = dir.path().join("sessions");
+        let cache_dir = dir.path().join("cache");
+        fs::create_dir_all(&sessions_dir).unwrap();
+        let cached = write_cache(&cache_dir, "k1", "mp3", b"MP3DATA").unwrap();
+
+        save_session(
+            &sessions_dir,
+            &cache_dir,
+            sample_payload("Birinci Konuşma", &cached),
+        )
+        .unwrap();
+        save_session(
+            &sessions_dir,
+            &cache_dir,
+            sample_payload("İkinci Konuşma", &cached),
+        )
+        .unwrap();
+
+        let unrelated = sessions_dir.join("not-a-session");
+        fs::create_dir_all(&unrelated).unwrap();
+        fs::write(unrelated.join("keep.txt"), b"keep").unwrap();
+
+        assert_eq!(list_sessions(&sessions_dir).unwrap().len(), 2);
+
+        let mut trashed = Vec::new();
+        let remaining = trash_all_sessions_with(&sessions_dir, |folder| {
+            trashed.push(folder.to_path_buf());
+            fs::remove_dir_all(folder).map_err(|e| e.to_string())
+        })
+        .unwrap();
+
+        assert_eq!(trashed.len(), 2);
+        assert!(remaining.is_empty());
+        assert!(list_sessions(&sessions_dir).unwrap().is_empty());
+        assert!(unrelated.join("keep.txt").exists());
     }
 }

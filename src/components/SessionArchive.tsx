@@ -30,6 +30,9 @@ export interface SessionArchiveProps {
   selectedSessionId: string | null;
   onSelectSession: (session: SessionMetadata) => void;
   onTrashSession: (sessionId: string) => Promise<void>;
+  onTrashAllSessions?: () => Promise<void>;
+  onClearCache?: () => Promise<void>;
+  isClearingCache?: boolean;
   cacheStats: CacheStats | null;
   isRecording: boolean;
   boothLocked?: boolean;
@@ -106,6 +109,9 @@ export function SessionArchive({
   selectedSessionId,
   onSelectSession,
   onTrashSession,
+  onTrashAllSessions,
+  onClearCache,
+  isClearingCache = false,
   cacheStats,
   isRecording,
   boothLocked = false,
@@ -123,8 +129,13 @@ export function SessionArchive({
   const [confirmTrashId, setConfirmTrashId] = useState<string | null>(null);
   const [trashingId, setTrashingId] = useState<string | null>(null);
   const [trashError, setTrashError] = useState<string | null>(null);
+  const [isConfirmClearAllOpen, setIsConfirmClearAllOpen] = useState(false);
+  const [isClearingAll, setIsClearingAll] = useState(false);
+  const [sidebarCacheError, setSidebarCacheError] = useState<string | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const cancelTrashButtonRef = useRef<HTMLButtonElement | null>(null);
+  const cancelClearAllButtonRef = useRef<HTMLButtonElement | null>(null);
+  const clearAllTriggerRef = useRef<HTMLButtonElement | null>(null);
   const trashTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const sessionButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const archiveNavButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -158,8 +169,37 @@ export function SessionArchive({
   useEffect(() => {
     if (navLocked) {
       setConfirmTrashId(null);
+      setIsConfirmClearAllOpen(false);
     }
   }, [navLocked]);
+
+  useEffect(() => {
+    if (sessions.length === 0 && isConfirmClearAllOpen && !isClearingAll) {
+      setIsConfirmClearAllOpen(false);
+    }
+  }, [isClearingAll, isConfirmClearAllOpen, sessions.length]);
+
+  useEffect(() => {
+    if (isConfirmClearAllOpen) {
+      cancelClearAllButtonRef.current?.focus();
+    }
+  }, [isConfirmClearAllOpen]);
+
+  useEffect(() => {
+    if (!isConfirmClearAllOpen) {
+      return;
+    }
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !isClearingAll) {
+        event.preventDefault();
+        event.stopPropagation();
+        setIsConfirmClearAllOpen(false);
+        clearAllTriggerRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", handleEsc);
+    return () => window.removeEventListener("keydown", handleEsc);
+  }, [isClearingAll, isConfirmClearAllOpen]);
 
   useEffect(() => {
     if (confirmTrashId && !sessions.some((item) => item.id === confirmTrashId)) {
@@ -337,6 +377,51 @@ export function SessionArchive({
           }
         });
       }
+    }
+  };
+
+  const handleConfirmClearAll = async () => {
+    if (!onTrashAllSessions || isClearingAll || navLocked || sessions.length === 0) {
+      return;
+    }
+    setIsClearingAll(true);
+    setTrashError(null);
+    try {
+      await onTrashAllSessions();
+      setConfirmTrashId(null);
+      setIsConfirmClearAllOpen(false);
+      setSearchQuery("");
+      setLangFilter("all");
+    } catch (err) {
+      setTrashError(
+        err instanceof Error
+          ? format.backendMessage(err.message)
+          : messages.sidebar.clearAllFailed,
+      );
+    } finally {
+      setIsClearingAll(false);
+    }
+  };
+
+  const handleSidebarClearCache = async () => {
+    if (
+      !onClearCache ||
+      isClearingCache ||
+      navLocked ||
+      !cacheStats ||
+      cacheStats.totalBytes === 0
+    ) {
+      return;
+    }
+    setSidebarCacheError(null);
+    try {
+      await onClearCache();
+    } catch (err) {
+      setSidebarCacheError(
+        err instanceof Error
+          ? format.backendMessage(err.message)
+          : messages.sidebar.clearCacheFailed,
+      );
     }
   };
 
@@ -521,7 +606,7 @@ export function SessionArchive({
     <aside
       aria-label={collapsed ? messages.sidebar.collapsedAsideAria : messages.sidebar.expandedAsideAria}
       className={`flex h-full shrink-0 flex-col overflow-hidden border-r border-line-subtle bg-surface-sidebar transition-[width] duration-[var(--dur-panel)] ease-[var(--ease-out)] ${
-        collapsed ? "w-[56px]" : "w-[228px] xl:w-[252px]"
+        collapsed ? "w-[56px]" : "w-[240px] xl:w-[252px]"
       }`}
     >
       {collapsed ? (
@@ -744,11 +829,28 @@ export function SessionArchive({
           </nav>
 
           <div className="flex min-h-0 flex-1 flex-col border-t border-line-subtle">
-            <div className="flex items-center justify-between px-4 pb-2 pt-3">
+            <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-3">
               <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
                 <Archive className="h-3.5 w-3.5" aria-hidden="true" />
                 {messages.sidebar.recentSessions}
               </span>
+              {onTrashAllSessions && sessions.length > 0 && !navLocked && (
+                <button
+                  ref={clearAllTriggerRef}
+                  type="button"
+                  disabled={isClearingAll}
+                  onClick={() => {
+                    setConfirmTrashId(null);
+                    setTrashError(null);
+                    setIsConfirmClearAllOpen(true);
+                  }}
+                  title={messages.sidebar.clearAllSessionsTitle}
+                  aria-label={messages.sidebar.clearAllSessionsAria}
+                  className="studio-btn flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-studio-crimson-soft hover:text-studio-crimson disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
             </div>
 
             {sessions.length > 0 && !isSimple && (
@@ -981,14 +1083,48 @@ export function SessionArchive({
 
           <div className="space-y-2 border-t border-line-subtle p-2.5">
             {isDetailed && cacheStats && (
-              <div className="flex items-center justify-between rounded-lg bg-surface-input px-3 py-1.5 text-[11px] text-ink-muted">
-                <span className="flex items-center gap-1.5">
-                  <HardDrive className="h-3 w-3" aria-hidden="true" />
-                  {messages.sidebar.audioCache}
-                </span>
-                <span className="font-mono tabular-nums text-ink-secondary">
-                  {format.bytes(cacheStats.totalBytes, true)}
-                </span>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-surface-input px-2.5 py-1.5 text-[11px] text-ink-muted">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <HardDrive className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{messages.sidebar.audioCache}</span>
+                  </span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span className="font-mono tabular-nums text-ink-secondary">
+                      {cacheStats.totalBytes === 0
+                        ? "0 MB"
+                        : format.bytes(cacheStats.totalBytes, true)}
+                    </span>
+                    {onClearCache && (
+                      <button
+                        type="button"
+                        disabled={isClearingCache || navLocked || cacheStats.totalBytes === 0}
+                        onClick={() => void handleSidebarClearCache()}
+                        title={
+                          isClearingCache
+                            ? messages.sidebar.clearingCache
+                            : messages.sidebar.clearCacheTitle
+                        }
+                        aria-label={messages.sidebar.clearCacheAria}
+                        className="studio-btn flex h-5 w-5 items-center justify-center rounded text-ink-muted hover:bg-studio-crimson-soft hover:text-studio-crimson disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        {isClearingCache ? (
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {sidebarCacheError && (
+                  <p
+                    role="alert"
+                    className="rounded-md border border-studio-crimson-border bg-studio-crimson-soft px-2 py-1 text-[10px] leading-snug text-ink-primary"
+                  >
+                    {sidebarCacheError}
+                  </p>
+                )}
               </div>
             )}
 
@@ -1024,6 +1160,73 @@ export function SessionArchive({
                   {isDetailed && <kbd className="studio-kbd shrink-0">?</kbd>}
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isConfirmClearAllOpen && (
+        <div
+          className="studio-backdrop-enter fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "var(--color-surface-overlay)" }}
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="clear-all-sessions-dialog-title"
+          aria-describedby="clear-all-sessions-dialog-desc"
+          onClick={() => {
+            if (!isClearingAll) {
+              setIsConfirmClearAllOpen(false);
+              clearAllTriggerRef.current?.focus();
+            }
+          }}
+        >
+          <div
+            className="studio-modal-enter origin-center w-full max-w-sm space-y-4 border border-line-default bg-surface-card p-5"
+            style={{ borderRadius: "var(--radius-panel)", boxShadow: "var(--shadow-modal)" }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="space-y-1.5">
+              <h2
+                id="clear-all-sessions-dialog-title"
+                className="text-sm font-semibold text-ink-primary"
+              >
+                {messages.sidebar.clearAllConfirmTitle}
+              </h2>
+              <p
+                id="clear-all-sessions-dialog-desc"
+                className="text-xs leading-relaxed text-ink-secondary"
+              >
+                {t(messages.sidebar.clearAllConfirmDesc, { count: sessions.length })}
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                ref={cancelClearAllButtonRef}
+                type="button"
+                disabled={isClearingAll}
+                onClick={() => {
+                  setIsConfirmClearAllOpen(false);
+                  clearAllTriggerRef.current?.focus();
+                }}
+                className="studio-btn rounded-[10px] border border-line-default bg-surface-raised px-3.5 py-2 text-xs font-medium text-ink-primary hover:border-line-strong disabled:opacity-45"
+              >
+                {messages.sidebar.trashCancel}
+              </button>
+              <button
+                type="button"
+                disabled={isClearingAll}
+                onClick={() => void handleConfirmClearAll()}
+                className="studio-btn inline-flex items-center gap-1.5 rounded-[10px] border border-studio-crimson-border bg-studio-crimson-fill px-3.5 py-2 text-xs font-semibold text-ink-on-crimson hover:bg-studio-crimson-fill-hover disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {isClearingAll ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {isClearingAll
+                  ? messages.sidebar.clearAllClearing
+                  : messages.sidebar.clearAllConfirmAction}
+              </button>
             </div>
           </div>
         </div>

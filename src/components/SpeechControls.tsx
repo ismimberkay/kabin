@@ -396,8 +396,17 @@ export function SpeechControls({
     if (!option.accent) {
       return undefined;
     }
-    if (option.id.startsWith("en-US-")) {
-      return messages.settings.edgeEnGroups.usMultilingual;
+    if (option.id.endsWith("MultilingualNeural")) {
+      return messages.settings.edgeEnGroups.multilingualSlow;
+    }
+    if (
+      option.id === "en-US-AriaNeural" ||
+      option.id === "en-US-GuyNeural" ||
+      option.id === "en-US-JennyNeural" ||
+      option.id === "en-GB-RyanNeural" ||
+      option.id === "en-GB-SoniaNeural"
+    ) {
+      return messages.settings.edgeEnGroups.recommendedFast;
     }
     if (option.id.startsWith("en-GB-")) {
       return messages.settings.edgeEnGroups.uk;

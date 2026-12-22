@@ -50,6 +50,10 @@ fn normalize_theme_and_ui_mode(settings: &mut AppSettings) {
     if !VALID_UI_LANGUAGES.contains(&settings.ui_language.as_str()) {
         settings.ui_language = DEFAULT_UI_LANGUAGE.to_string();
     }
+    let trimmed_edge_en = settings.default_edge_voice_en.trim();
+    if trimmed_edge_en.is_empty() || crate::tts::edge::is_deprecated_edge_voice(trimmed_edge_en) {
+        settings.default_edge_voice_en = crate::tts::edge::DEFAULT_EDGE_VOICE_EN.to_string();
+    }
 }
 
 fn validate_app_settings_bounds(settings: &AppSettings) -> Result<(), String> {
@@ -1008,6 +1012,7 @@ mod tests {
         let loaded = load_settings_with_store(&config_dir, &store);
         assert!(!loaded.onboarding_completed);
         assert!(loaded.hide_text_during_practice);
+        assert_eq!(loaded.default_edge_voice_en, "en-US-AriaNeural");
         assert!(loaded.api_key_in_keyring);
         assert_eq!(loaded.gemini_api_key, "legacy-key-456");
         assert_eq!(loaded.preferred_mic_id, "mic-legacy");
@@ -1019,6 +1024,36 @@ mod tests {
         assert!(!disk_raw.contains("legacy-key-456"));
         let disk_parsed: AppSettings = serde_json::from_str(&disk_raw).unwrap();
         assert!(disk_parsed.gemini_api_key.is_empty());
+    }
+
+    #[test]
+    fn load_settings_migrates_deprecated_edge_voices_and_preserves_valid_ones() {
+        let dir = tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        let store = MockSecretStore::new();
+
+        for deprecated in [
+            "en-US-AndrewMultilingualNeural",
+            "en-US-AvaMultilingualNeural",
+            "  ",
+        ] {
+            let json = format!(r#"{{"defaultEdgeVoiceEn": "{deprecated}"}}"#);
+            fs::write(config_dir.join("settings.json"), json).unwrap();
+            let loaded = load_settings_with_store(&config_dir, &store);
+            assert_eq!(
+                loaded.default_edge_voice_en, "en-US-AriaNeural",
+                "expected '{deprecated}' to migrate to Aria"
+            );
+        }
+
+        fs::write(
+            config_dir.join("settings.json"),
+            r#"{"defaultEdgeVoiceEn": "en-GB-RyanNeural"}"#,
+        )
+        .unwrap();
+        let loaded = load_settings_with_store(&config_dir, &store);
+        assert_eq!(loaded.default_edge_voice_en, "en-GB-RyanNeural");
     }
 
     #[test]

@@ -140,6 +140,7 @@ pub fn run() {
             commands::save_session_mp3,
             commands::list_sessions,
             commands::trash_session,
+            commands::trash_all_sessions,
             commands::check_for_updates,
             commands::get_settings,
             commands::save_settings,

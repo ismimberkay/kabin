@@ -65,6 +65,8 @@ export interface SettingsModalProps {
   onSaveApiKey: (apiKey: string) => Promise<void>;
   onClearApiKey: () => Promise<void>;
   onClearCache: () => Promise<void>;
+  sessionsCount?: number;
+  onTrashAllSessions?: () => Promise<void>;
   onRefreshDiagnostics?: () => Promise<void> | void;
 }
 
@@ -115,24 +117,20 @@ export const GEMINI_VOICE_OPTIONS = GEMINI_VOICES;
 
 const EDGE_EN_VOICE_GROUPS = [
   {
-    groupKey: "usMultilingual" as const,
-    group: "ABD ve Çok Dilli (Euro / Uluslararası)",
+    groupKey: "recommendedFast" as const,
+    group: "Önerilen (Hızlı Standart)",
     voices: [
-      { id: "en-US-AndrewMultilingualNeural" as const, label: "Andrew (ABD · Erkek · Çok Dilli)" },
-      { id: "en-US-AvaMultilingualNeural" as const, label: "Ava (ABD · Kadın · Çok Dilli)" },
-      { id: "en-US-BrianMultilingualNeural" as const, label: "Brian (ABD · Erkek · Çok Dilli)" },
-      { id: "en-US-EmmaMultilingualNeural" as const, label: "Emma (ABD · Kadın · Çok Dilli)" },
       { id: "en-US-AriaNeural" as const, label: "Aria (ABD · Kadın · Doğal)" },
       { id: "en-US-GuyNeural" as const, label: "Guy (ABD · Erkek · Haber)" },
       { id: "en-US-JennyNeural" as const, label: "Jenny (ABD · Kadın · Konuşma)" },
+      { id: "en-GB-RyanNeural" as const, label: "Ryan (İngiltere · Erkek · Britanya)" },
+      { id: "en-GB-SoniaNeural" as const, label: "Sonia (İngiltere · Kadın · Britanya)" },
     ],
   },
   {
     groupKey: "uk" as const,
     group: "Britanya Aksanı (Birleşik Krallık)",
     voices: [
-      { id: "en-GB-SoniaNeural" as const, label: "Sonia (İngiltere · Kadın · Britanya)" },
-      { id: "en-GB-RyanNeural" as const, label: "Ryan (İngiltere · Erkek · Britanya)" },
       { id: "en-GB-LibbyNeural" as const, label: "Libby (İngiltere · Kadın · Britanya)" },
     ],
   },
@@ -160,6 +158,20 @@ const EDGE_EN_VOICE_GROUPS = [
       { id: "en-IE-ConnorNeural" as const, label: "Connor (İrlanda · Erkek)" },
       { id: "en-CA-ClaraNeural" as const, label: "Clara (Kanada · Kadın)" },
       { id: "en-CA-LiamNeural" as const, label: "Liam (Kanada · Erkek)" },
+    ],
+  },
+  {
+    groupKey: "multilingualSlow" as const,
+    group: "Çok Dilli (Daha Yavaş / Deneysel)",
+    voices: [
+      {
+        id: "en-US-BrianMultilingualNeural" as const,
+        label: "Brian (ABD · Erkek · Çok Dilli — Yavaş)",
+      },
+      {
+        id: "en-US-EmmaMultilingualNeural" as const,
+        label: "Emma (ABD · Kadın · Çok Dilli — Yavaş)",
+      },
     ],
   },
 ] as const;
@@ -191,6 +203,8 @@ export function SettingsModal({
   onSaveApiKey,
   onClearApiKey,
   onClearCache,
+  sessionsCount = 0,
+  onTrashAllSessions,
   onRefreshDiagnostics,
 }: SettingsModalProps) {
   const { lang, messages, t, tp, format } = useI18n();
@@ -207,6 +221,10 @@ export function SettingsModal({
   const [isClearingCache, setIsClearingCache] = useState(false);
   const [cacheNotice, setCacheNotice] = useState<string | null>(null);
   const [cacheError, setCacheError] = useState<string | null>(null);
+  const [isConfirmingClearSessions, setIsConfirmingClearSessions] = useState(false);
+  const [isClearingSessions, setIsClearingSessions] = useState(false);
+  const [sessionsNotice, setSessionsNotice] = useState<string | null>(null);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loadingPreviewSlot, setLoadingPreviewSlot] = useState<PreviewSlot | null>(null);
   const [playingPreviewSlot, setPlayingPreviewSlot] = useState<PreviewSlot | null>(null);
@@ -239,7 +257,7 @@ export function SettingsModal({
   const onBusyChangeRef = useRef(onBusyChange);
   onBusyChangeRef.current = onBusyChange;
 
-  const isBusy = isSaving || isUpdatingApiKey || isClearingCache;
+  const isBusy = isSaving || isUpdatingApiKey || isClearingCache || isClearingSessions;
   const isBusyRef = useRef(isBusy);
   isBusyRef.current = isBusy;
 
@@ -302,6 +320,9 @@ export function SettingsModal({
       setErrorMsg(null);
       setCacheNotice(null);
       setCacheError(null);
+      setIsConfirmingClearSessions(false);
+      setSessionsNotice(null);
+      setSessionsError(null);
       setPreviewError(null);
       setPreviewNotice(null);
       setUpdateError(null);
@@ -1768,6 +1789,102 @@ export function SettingsModal({
                 </p>
               )}
             </section>
+
+            {onTrashAllSessions && (
+              <section className="space-y-3 border-t border-line-subtle pt-4">
+                <h3 className="text-xs font-semibold tracking-wide text-ink-secondary">
+                  {messages.settings.clearAllSessionsHeading}
+                </h3>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Trash2 className="h-4 w-4 text-ink-muted" aria-hidden="true" />
+                    <p className="text-xs tabular-nums text-ink-muted">
+                      {sessionsCount > 0
+                        ? tp(messages.settings.clearAllSessionsCount, sessionsCount)
+                        : messages.settings.clearAllSessionsEmpty}
+                    </p>
+                  </div>
+                  {isConfirmingClearSessions ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isClearingSessions}
+                        onClick={() => setIsConfirmingClearSessions(false)}
+                        className="studio-btn rounded-[var(--radius-control)] border border-line-default bg-surface-raised px-3 py-1.5 text-xs font-medium text-ink-secondary hover:border-line-strong hover:text-ink-primary disabled:opacity-45"
+                      >
+                        {messages.sidebar.trashCancel}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isClearingSessions || sessionsCount === 0}
+                        onClick={() => {
+                          setIsClearingSessions(true);
+                          setSessionsNotice(null);
+                          setSessionsError(null);
+                          void onTrashAllSessions()
+                            .then(() => {
+                              setIsConfirmingClearSessions(false);
+                              setSessionsNotice(messages.settings.clearAllSessionsCleared);
+                            })
+                            .catch((err) => {
+                              setSessionsError(
+                                err instanceof Error
+                                  ? format.backendMessage(err.message)
+                                  : messages.settings.clearAllSessionsFailed,
+                              );
+                            })
+                            .finally(() => {
+                              setIsClearingSessions(false);
+                            });
+                        }}
+                        className="studio-btn inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-studio-crimson-border bg-studio-crimson-fill px-3 py-1.5 text-xs font-semibold text-ink-on-crimson hover:bg-studio-crimson-fill-hover disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        {isClearingSessions ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        {isClearingSessions
+                          ? messages.sidebar.clearAllClearing
+                          : messages.settings.clearAllSessionsConfirm}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isClearingSessions || isPreparingTts || sessionsCount === 0}
+                      onClick={() => {
+                        setSessionsNotice(null);
+                        setSessionsError(null);
+                        setIsConfirmingClearSessions(true);
+                      }}
+                      className="studio-btn inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-studio-crimson-border bg-studio-crimson-fill px-3 py-1.5 text-xs font-medium text-ink-on-crimson hover:bg-studio-crimson-fill-hover disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      {messages.settings.clearAllSessionsButton}
+                    </button>
+                  )}
+                </div>
+                {sessionsNotice && (
+                  <p
+                    role="status"
+                    aria-live="polite"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-studio-emerald"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    {sessionsNotice}
+                  </p>
+                )}
+                {sessionsError && (
+                  <p
+                    role="alert"
+                    className="rounded-[var(--radius-control)] border border-studio-crimson-border bg-studio-crimson-soft px-3 py-2 text-xs text-ink-primary"
+                  >
+                    {sessionsError}
+                  </p>
+                )}
+              </section>
+            )}
 
             <section className="space-y-3 border-t border-line-subtle pt-4">
               <h3 className="text-xs font-semibold tracking-wide text-ink-secondary">

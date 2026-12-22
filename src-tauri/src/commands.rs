@@ -46,6 +46,7 @@ const MAX_POLISH_TEXT_CHARS: usize = 100_000;
 const MAX_TONE_CHARS: usize = 200;
 const GEMINI_CHUNK_MAX_CHARS: usize = 3_000;
 const EDGE_CHUNK_MAX_CHARS: usize = 1_800;
+const EDGE_MULTILINGUAL_CHUNK_MAX_CHARS: usize = 650;
 const ALLOWED_AI_STUDIO_API_KEY_URL: &str = "https://aistudio.google.com/apikey";
 const SOURCE_FILE_READ_TIMEOUT_SECS: u64 = 20;
 const MAX_CONCURRENT_PDF_WORKERS: usize = 2;
@@ -145,7 +146,8 @@ fn edge_voice_for_language(
 ) -> String {
     if let Some(v) = request_voice {
         let trimmed = v.trim();
-        if tts::edge::is_valid_edge_voice(trimmed) {
+        if tts::edge::is_valid_edge_voice(trimmed) && !tts::edge::is_deprecated_edge_voice(trimmed)
+        {
             return trimmed.to_string();
         }
     }
@@ -155,6 +157,14 @@ fn edge_voice_for_language(
         &app_settings.default_edge_voice_en
     };
     tts::edge::resolve_edge_voice(configured, language).to_string()
+}
+
+fn edge_chunk_max_chars_for_voice(voice: &str) -> usize {
+    if tts::edge::is_multilingual_edge_voice(voice) {
+        EDGE_MULTILINGUAL_CHUNK_MAX_CHARS
+    } else {
+        EDGE_CHUNK_MAX_CHARS
+    }
 }
 
 fn timing_sidecar_path(cache_dir: &Path, key: &str) -> PathBuf {
@@ -935,12 +945,13 @@ async fn prepare_tts_inner(
     let normalized_engine = request.engine.trim();
 
     if normalized_engine == EDGE_PROVIDER_ID {
-        let edge_chunks = tts::chunker::chunk_text(trimmed_text, EDGE_CHUNK_MAX_CHARS);
+        let voice =
+            edge_voice_for_language(request.voice.as_deref(), &request.language, &app_settings);
+        let edge_chunks =
+            tts::chunker::chunk_text(trimmed_text, edge_chunk_max_chars_for_voice(&voice));
         if edge_chunks.is_empty() {
             return Err("Metin parçalanamadı.".to_string());
         }
-        let voice =
-            edge_voice_for_language(request.voice.as_deref(), &request.language, &app_settings);
         return synthesize_with_edge_cached(
             app,
             http_client,
@@ -968,9 +979,10 @@ async fn prepare_tts_inner(
     let provider_info = provider.info();
 
     if provider_info.id == EDGE_PROVIDER_ID {
-        let edge_chunks = tts::chunker::chunk_text(trimmed_text, EDGE_CHUNK_MAX_CHARS);
         let voice =
             edge_voice_for_language(request.voice.as_deref(), &request.language, &app_settings);
+        let edge_chunks =
+            tts::chunker::chunk_text(trimmed_text, edge_chunk_max_chars_for_voice(&voice));
         return synthesize_with_edge_cached(
             app,
             http_client,
@@ -1051,8 +1063,9 @@ async fn prepare_tts_inner(
 
     let api_key = app_settings.gemini_api_key.trim();
     if provider_info.requires_api_key && api_key.is_empty() {
-        let edge_chunks = tts::chunker::chunk_text(trimmed_text, EDGE_CHUNK_MAX_CHARS);
         let edge_voice = edge_voice_for_language(None, &request.language, &app_settings);
+        let edge_chunks =
+            tts::chunker::chunk_text(trimmed_text, edge_chunk_max_chars_for_voice(&edge_voice));
         return synthesize_with_edge_cached(
             app,
             http_client,
@@ -1129,8 +1142,9 @@ async fn prepare_tts_inner(
                 usage::record_gemini_rate_limited(&config_dir_owned);
             })
             .await;
-            let edge_chunks = tts::chunker::chunk_text(trimmed_text, EDGE_CHUNK_MAX_CHARS);
             let edge_voice = edge_voice_for_language(None, &request.language, &app_settings);
+            let edge_chunks =
+                tts::chunker::chunk_text(trimmed_text, edge_chunk_max_chars_for_voice(&edge_voice));
             synthesize_with_edge_cached(
                 app,
                 http_client,
@@ -1474,6 +1488,39 @@ pub async fn trash_session(
             let app_settings = settings::load_settings_without_secret(&config_dir);
             let sessions_dir = resolve_sessions_dir(&app_clone, &app_settings)?;
             sessions::trash_session(&sessions_dir, &session_id)
+        })
+        .await
+        .map_err(|e| format!("Oturum silme görevi başarısız: {e}"))?
+    }
+}
+
+#[tauri::command]
+pub async fn trash_all_sessions(app: AppHandle) -> Result<Vec<SessionMetadata>, String> {
+    let config_dir = resolve_app_data_dir(&app)?;
+    let app_clone = app.clone();
+    #[cfg(target_os = "windows")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("kabin-trash-all-sta".to_string())
+            .spawn(move || {
+                let result = (|| {
+                    let app_settings = settings::load_settings_without_secret(&config_dir);
+                    let sessions_dir = resolve_sessions_dir(&app_clone, &app_settings)?;
+                    sessions::trash_all_sessions(&sessions_dir)
+                })();
+                let _ = tx.send(result);
+            })
+            .map_err(|e| format!("Oturum silme iş parçacığı başlatılamadı: {e}"))?;
+        rx.await
+            .map_err(|_| "Oturum silme görevi beklenmedik şekilde sonlandı.".to_string())?
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        tokio::task::spawn_blocking(move || {
+            let app_settings = settings::load_settings_without_secret(&config_dir);
+            let sessions_dir = resolve_sessions_dir(&app_clone, &app_settings)?;
+            sessions::trash_all_sessions(&sessions_dir)
         })
         .await
         .map_err(|e| format!("Oturum silme görevi başarısız: {e}"))?
@@ -1932,7 +1979,15 @@ mod tests {
         let mut settings = AppSettings::default();
         assert_eq!(
             edge_voice_for_language(Some("Kore"), "en-tr", &settings),
-            "en-US-AndrewMultilingualNeural"
+            "en-US-AriaNeural"
+        );
+        assert_eq!(
+            edge_voice_for_language(Some("en-US-AndrewMultilingualNeural"), "en-tr", &settings),
+            "en-US-AriaNeural"
+        );
+        assert_eq!(
+            edge_voice_for_language(Some("en-US-AvaMultilingualNeural"), "en-tr", &settings),
+            "en-US-AriaNeural"
         );
         assert_eq!(
             edge_voice_for_language(Some("Kore"), "TR-EN", &settings),
@@ -1947,11 +2002,19 @@ mod tests {
         settings.default_edge_voice_tr = "Puck".to_string();
         assert_eq!(
             edge_voice_for_language(None, "en-tr", &settings),
-            "en-US-AndrewMultilingualNeural"
+            "en-US-AriaNeural"
         );
         assert_eq!(
             edge_voice_for_language(None, " tr-en ", &settings),
             "tr-TR-AhmetNeural"
+        );
+        assert_eq!(
+            edge_chunk_max_chars_for_voice("en-US-AriaNeural"),
+            EDGE_CHUNK_MAX_CHARS
+        );
+        assert_eq!(
+            edge_chunk_max_chars_for_voice("en-US-EmmaMultilingualNeural"),
+            EDGE_MULTILINGUAL_CHUNK_MAX_CHARS
         );
     }
 
@@ -2261,7 +2324,7 @@ mod tests {
 
         let blank_model_req = build_preview_tts_request(
             "edge",
-            "en-US-AndrewMultilingualNeural",
+            "en-US-AriaNeural",
             "en-tr".to_string(),
             Some("   ".to_string()),
         );

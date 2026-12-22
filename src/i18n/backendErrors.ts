@@ -715,18 +715,57 @@ const PATTERN_RULES: readonly PatternRule[] = [
         : `Edge seslendirme başarısız: ${m[1]}`,
   },
   {
-    regex: /^Edge TTS timed out after (\d+)s on chunk (\d+)$/,
-    format: (m, lang) =>
-      lang === "en"
-        ? `Edge TTS timed out after ${m[1]}s on chunk ${m[2]}.`
-        : `Edge seslendirme ${m[2]}. parçada ${m[1]} sn sonra zaman aşımına uğradı.`,
+    regex: /^Edge TTS timed out after (\d+)s on chunk (\d+)\.?(.*)$/,
+    format: (m, lang) => {
+      const suggestFast = /switching to a faster standard voice/i.test(m[3] ?? "");
+      if (lang === "en") {
+        return suggestFast
+          ? `Edge TTS timed out after ${m[1]}s on chunk ${m[2]}. Try switching to a faster standard voice (Aria, Guy, Jenny, Ryan, or Sonia).`
+          : `Edge TTS timed out after ${m[1]}s on chunk ${m[2]}. Please try again or pick another Edge voice.`;
+      }
+      return suggestFast
+        ? `Edge seslendirme ${m[2]}. parçada ${m[1]} sn sonra zaman aşımına uğradı. Daha hızlı standart bir sese (Aria, Guy, Jenny, Ryan veya Sonia) geçmeyi dene.`
+        : `Edge seslendirme ${m[2]}. parçada ${m[1]} sn sonra zaman aşımına uğradı. Tekrar dene veya başka bir Edge sesi seç.`;
+    },
+  },
+  {
+    regex: /^Edge TTS failed on chunk (\d+) after (\d+) attempts: (.+?)\.?(?:\s*Try switching to a faster standard voice.*)?$/,
+    format: (m, lang) => {
+      const rawErr = m[3] ?? "";
+      const isEmptyAudio = /no audio frames/i.test(rawErr);
+      const isDisconnect = /connection reset|reset without closing|eof|broken pipe|connection closed|os error 54|os error 10054/i.test(rawErr);
+      if (lang === "en") {
+        if (isEmptyAudio) {
+          return `Edge TTS returned no audio on chunk ${m[1]} after ${m[2]} attempts. Try switching to a faster standard voice (Aria, Guy, Jenny, Ryan, or Sonia).`;
+        }
+        if (isDisconnect) {
+          return `Edge TTS connection dropped repeatedly on chunk ${m[1]} (${m[2]} attempts). Check your connection or switch to a faster standard voice (Aria, Guy, Jenny, Ryan, or Sonia).`;
+        }
+        return `Edge TTS failed on chunk ${m[1]} after ${m[2]} attempts: ${rawErr}`;
+      }
+      if (isEmptyAudio) {
+        return `Edge sunucusu ${m[1]}. parçada ${m[2]} denemede ses verisi döndürmedi. Daha hızlı standart bir sese (Aria, Guy, Jenny, Ryan veya Sonia) geçmeyi dene.`;
+      }
+      if (isDisconnect) {
+        return `Edge bağlantısı ${m[1]}. parçada art arda koptu (${m[2]} deneme). İnternet bağlantını kontrol et veya daha hızlı standart bir sese (Aria, Guy, Jenny, Ryan veya Sonia) geç.`;
+      }
+      return `Edge seslendirme ${m[1]}. parçada ${m[2]} denemeden sonra başarısız oldu: ${rawErr}`;
+    },
   },
   {
     regex: /^Edge TTS failed on chunk (\d+): (.+)$/,
-    format: (m, lang) =>
-      lang === "en"
-        ? `Edge TTS failed on chunk ${m[1]}: ${m[2]}`
-        : `Edge seslendirme ${m[1]}. parçada başarısız oldu: ${m[2]}`,
+    format: (m, lang) => {
+      const rawErr = m[2] ?? "";
+      const isDisconnect = /connection reset|reset without closing|eof|broken pipe|connection closed|os error 54|os error 10054/i.test(rawErr);
+      if (lang === "en") {
+        return isDisconnect
+          ? `Edge TTS connection dropped on chunk ${m[1]}. Please try again or switch to another voice.`
+          : `Edge TTS failed on chunk ${m[1]}: ${rawErr}`;
+      }
+      return isDisconnect
+        ? `Edge bağlantısı ${m[1]}. parçada kesildi. Tekrar dene veya başka bir ses seç.`
+        : `Edge seslendirme ${m[1]}. parçada başarısız oldu: ${rawErr}`;
+    },
   },
   {
     regex: /^Yeni sürüm mevcut: v(.+)$/,
