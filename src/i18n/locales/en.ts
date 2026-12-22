@@ -337,6 +337,11 @@ export const en: Messages = {
     prepareDisabledTitle: "Enter a script or import a file first",
     startDisabledTitle: "Enter a script or load an audio file first",
     preparingAudio: "Preparing Audio…",
+    preparingAudioElapsed: "Preparing Audio… ({seconds}s)",
+    preparingChunk: "Preparing chunk {current}/{total}…",
+    preparingChunkElapsed: "Preparing chunk {current}/{total}… ({seconds}s)",
+    edgeSlowSynthesisHint:
+      "Longer scripts can take 10–30s on free Edge servers; synthesis is still in progress.",
     reprepareAudio: "Regenerate Audio",
     prepareAudio: "Prepare Audio",
     startPractice: "Start Practice",

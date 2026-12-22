@@ -12,6 +12,8 @@ pub const EDGE_PROVIDER_ID: &str = "edge";
 pub const GEMINI_LITE_DEFAULT_MODEL: &str = "gemini-3.8-flash-lite-tts";
 pub const GEMINI_FLASH_DEFAULT_MODEL: &str = "gemini-3.8-flash-tts";
 
+pub type ProgressCallback<'a> = &'a (dyn Fn(usize, usize) + Send + Sync);
+
 #[derive(Clone, Copy)]
 pub struct TtsSynthesisContext<'a> {
     pub http_client: &'a reqwest::Client,
@@ -22,6 +24,7 @@ pub struct TtsSynthesisContext<'a> {
     pub speed: &'a str,
     pub tone: &'a str,
     pub chunks: &'a [TextChunkMeta],
+    pub on_progress: Option<ProgressCallback<'a>>,
 }
 
 impl fmt::Debug for TtsSynthesisContext<'_> {
@@ -35,6 +38,7 @@ impl fmt::Debug for TtsSynthesisContext<'_> {
             .field("speed", &self.speed)
             .field("tone", &self.tone)
             .field("chunks", &self.chunks)
+            .field("has_progress_callback", &self.on_progress.is_some())
             .finish()
     }
 }
@@ -135,11 +139,12 @@ impl TtsProvider for EdgeProvider {
         &'a self,
         ctx: &'a TtsSynthesisContext<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<SynthesizedAudio, TtsSynthError>> + Send + 'a>> {
-        Box::pin(edge::synthesize_edge(
+        Box::pin(edge::synthesize_edge_with_progress(
             ctx.voice,
             ctx.language,
             ctx.speed,
             ctx.chunks,
+            ctx.on_progress,
         ))
     }
 }
@@ -335,6 +340,7 @@ mod tests {
             speed: "intermediate",
             tone: "diplomatic",
             chunks: &chunks,
+            on_progress: None,
         };
 
         let audio = provider
@@ -375,6 +381,7 @@ mod tests {
             speed: "intermediate",
             tone: "diplomatic",
             chunks: &[],
+            on_progress: None,
         };
         let formatted = format!("{ctx:?}");
         assert!(!formatted.contains("AIzaSySuperSecretKey123456"));

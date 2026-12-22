@@ -46,6 +46,7 @@ import {
   getSettings,
   isTauriRuntime,
   listSessions,
+  listenTtsProgress,
   pickExternalAudioFile,
   pickSourceFile,
   polishSpeechText,
@@ -83,6 +84,7 @@ import type {
   SpeedLevel,
   ThemeId,
   TtsEngine,
+  TtsProgressEvent,
   TtsResult,
   UiLanguage,
   UiMode,
@@ -482,7 +484,32 @@ export function App() {
   const [noiseSuppression, setNoiseSuppression] = useState(false);
 
   const [isPreparingTts, setIsPreparingTts] = useState(false);
+  const [ttsProgress, setTtsProgress] = useState<TtsProgressEvent | null>(null);
   const [isStartingPractice, setIsStartingPractice] = useState(false);
+
+  useEffect(() => {
+    if (!isPreparingTts) {
+      setTtsProgress(null);
+      return;
+    }
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    void listenTtsProgress((event) => {
+      if (!cancelled) {
+        setTtsProgress(event);
+      }
+    }).then((fn) => {
+      if (cancelled) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [isPreparingTts]);
   const [isLoadingSourceFile, setIsLoadingSourceFile] = useState(false);
   const [isLoadingExternalAudio, setIsLoadingExternalAudio] = useState(false);
   const [isExportingMix, setIsExportingMix] = useState(false);
@@ -2668,6 +2695,8 @@ export function App() {
                   }}
                   isPreparingTts={isPreparingTts}
                   isStartingPractice={isStartingPractice}
+                  engine={engine}
+                  ttsProgress={ttsProgress}
                   prepareError={prepareError}
                   preparedSummary={preparedSummary}
                   filePickerTriggerRef={filePickerTriggerRef}

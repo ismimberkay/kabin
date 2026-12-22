@@ -1,9 +1,11 @@
 use crate::models::{TextChunkMeta, WordTiming};
+use crate::tts::provider::ProgressCallback;
 use crate::tts::{ChunkTiming, SynthesizedAudio, TtsSynthError};
 use chrono::{DateTime, Utc};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{stream, SinkExt, StreamExt};
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 use tokio_tungstenite::{
     connect_async,
@@ -14,6 +16,7 @@ use uuid::Uuid;
 const DEFAULT_EDGE_VOICE_EN: &str = "en-US-AndrewMultilingualNeural";
 const DEFAULT_EDGE_VOICE_TR: &str = "tr-TR-AhmetNeural";
 const EDGE_CHUNK_TIMEOUT_SECS: u64 = 45;
+const EDGE_MAX_CONCURRENT_CHUNKS: usize = 3;
 
 const EDGE_ENDPOINT_BASE: &str = "speech.platform.bing.com/consumer/speech/synthesize/readaloud";
 const TRUSTED_CLIENT_TOKEN: &str = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
@@ -27,6 +30,8 @@ const EDGE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const EDGE_RECEIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const EDGE_MAX_CONNECT_ATTEMPTS: u8 = 3;
 const EDGE_FALLBACK_SKEW_NUDGE_SECS: f64 = 60.0;
+
+static CACHED_CLOCK_SKEW_MS: AtomicI64 = AtomicI64::new(0);
 
 const WIN_EPOCH_SECS: f64 = 11_644_473_600.0;
 const WINDOWS_TICKS_PER_SECOND: f64 = 1e9 / 100.0;
@@ -546,11 +551,24 @@ fn parse_server_date_skew_secs(date_header: &str, client_now_secs: f64) -> Optio
     Some(server_secs - client_now_secs)
 }
 
+fn cached_clock_skew_secs() -> f64 {
+    CACHED_CLOCK_SKEW_MS.load(Ordering::Relaxed) as f64 / 1000.0
+}
+
+fn store_clock_skew_secs(skew_secs: f64) {
+    if !skew_secs.is_finite() {
+        return;
+    }
+    let ms = (skew_secs * 1000.0).round();
+    let clamped = ms.clamp(i64::MIN as f64, i64::MAX as f64) as i64;
+    CACHED_CLOCK_SKEW_MS.store(clamped, Ordering::Relaxed);
+}
+
 type EdgeWsStream =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn connect_edge_ws() -> Result<EdgeWsStream, String> {
-    let mut skew_secs = 0.0_f64;
+    let mut skew_secs = cached_clock_skew_secs();
     let mut last_err = String::new();
 
     for attempt in 0..EDGE_MAX_CONNECT_ATTEMPTS {
@@ -590,7 +608,10 @@ async fn connect_edge_ws() -> Result<EdgeWsStream, String> {
         );
 
         match tokio::time::timeout(EDGE_CONNECT_TIMEOUT, connect_async(req)).await {
-            Ok(Ok((ws, _resp))) => return Ok(ws),
+            Ok(Ok((ws, _resp))) => {
+                store_clock_skew_secs(skew_secs);
+                return Ok(ws);
+            }
             Ok(Err(WsError::Http(resp))) => {
                 let status = resp.status();
                 last_err = format!("HTTP error: {status}");
@@ -602,6 +623,7 @@ async fn connect_edge_ws() -> Result<EdgeWsStream, String> {
                         .and_then(|d| parse_server_date_skew_secs(d, current_unix_timestamp()));
                     if let Some(exact_skew) = server_skew {
                         skew_secs = exact_skew;
+                        store_clock_skew_secs(exact_skew);
                     } else {
                         skew_secs += EDGE_FALLBACK_SKEW_NUDGE_SECS;
                     }
@@ -715,7 +737,8 @@ async fn synthesize_edge_chunk(
         }
     }
 
-    let _ = ws.close(None).await;
+    // Drop WebSocket immediately after `turn.end` instead of blocking on a remote close handshake.
+    drop(ws);
 
     if !got_audio {
         return Err("Edge TTS returned no audio frames.".to_string());
@@ -775,6 +798,16 @@ pub async fn synthesize_edge(
     speed: &str,
     chunks: &[TextChunkMeta],
 ) -> Result<SynthesizedAudio, TtsSynthError> {
+    synthesize_edge_with_progress(voice, language, speed, chunks, None).await
+}
+
+pub async fn synthesize_edge_with_progress(
+    voice: &str,
+    language: &str,
+    speed: &str,
+    chunks: &[TextChunkMeta],
+    on_progress: Option<ProgressCallback<'_>>,
+) -> Result<SynthesizedAudio, TtsSynthError> {
     if chunks.is_empty() {
         return Err(TtsSynthError::ProviderError(
             "No text chunks provided for Edge TTS synthesis.".to_string(),
@@ -789,9 +822,6 @@ pub async fn synthesize_edge(
     let lang = resolve_edge_lang(effective_voice, is_turkish);
     let rate = map_speed_to_edge_rate(speed);
 
-    let mut mp3_bytes = Vec::new();
-    let mut chunk_timings = Vec::with_capacity(chunks.len());
-    let mut cumulative_sec = 0.0_f64;
     let sanitized_chunks: Vec<(usize, String)> = chunks
         .iter()
         .filter_map(|chunk| {
@@ -804,25 +834,60 @@ pub async fn synthesize_edge(
             }
         })
         .collect();
-    let strip_for_concat = sanitized_chunks.len() > 1;
+    let total_chunks = sanitized_chunks.len();
+    let strip_for_concat = total_chunks > 1;
 
-    for (chunk_index, text) in &sanitized_chunks {
-        let events = tokio::time::timeout(
-            Duration::from_secs(EDGE_CHUNK_TIMEOUT_SECS),
-            synthesize_edge_chunk(text, effective_voice, rate, &lang),
-        )
-        .await
-        .map_err(|_| {
-            TtsSynthError::ProviderError(format!(
-                "Edge TTS timed out after {EDGE_CHUNK_TIMEOUT_SECS}s on chunk {chunk_index}"
-            ))
-        })?
-        .map_err(|err| {
-            TtsSynthError::ProviderError(format!("Edge TTS failed on chunk {chunk_index}: {err}"))
-        })?;
+    if let Some(cb) = on_progress {
+        cb(0, total_chunks);
+    }
 
+    let mut completed_chunks = 0usize;
+    let mut ordered_results: Vec<(usize, usize, Vec<EdgeTtsEvent>)> =
+        Vec::with_capacity(total_chunks);
+
+    let mut pending = stream::iter(sanitized_chunks.into_iter().enumerate().map(
+        |(pos, (chunk_index, text))| {
+            let lang_ref = &lang;
+            async move {
+                let events = tokio::time::timeout(
+                    Duration::from_secs(EDGE_CHUNK_TIMEOUT_SECS),
+                    synthesize_edge_chunk(&text, effective_voice, rate, lang_ref),
+                )
+                .await
+                .map_err(|_| {
+                    TtsSynthError::ProviderError(format!(
+                        "Edge TTS timed out after {EDGE_CHUNK_TIMEOUT_SECS}s on chunk {chunk_index}"
+                    ))
+                })?
+                .map_err(|err| {
+                    TtsSynthError::ProviderError(format!(
+                        "Edge TTS failed on chunk {chunk_index}: {err}"
+                    ))
+                })?;
+                Ok::<(usize, usize, Vec<EdgeTtsEvent>), TtsSynthError>((pos, chunk_index, events))
+            }
+        },
+    ))
+    .buffer_unordered(EDGE_MAX_CONCURRENT_CHUNKS);
+
+    while let Some(result) = pending.next().await {
+        let item = result?;
+        completed_chunks += 1;
+        if let Some(cb) = on_progress {
+            cb(completed_chunks, total_chunks);
+        }
+        ordered_results.push(item);
+    }
+
+    ordered_results.sort_by_key(|(pos, _, _)| *pos);
+
+    let mut mp3_bytes = Vec::new();
+    let mut chunk_timings = Vec::with_capacity(chunks.len());
+    let mut cumulative_sec = 0.0_f64;
+
+    for (_, chunk_index, events) in ordered_results {
         let (chunk_mp3, timing) =
-            collect_edge_chunk_events(events, *chunk_index, cumulative_sec, strip_for_concat);
+            collect_edge_chunk_events(events, chunk_index, cumulative_sec, strip_for_concat);
         cumulative_sec += timing.duration_sec;
         mp3_bytes.extend_from_slice(&chunk_mp3);
         chunk_timings.push(timing);
@@ -1554,6 +1619,19 @@ mod tests {
             .expect("valid RFC 2822 date");
         assert!((skew - 100.0).abs() < 1e-6);
         assert!(parse_server_date_skew_secs("not-a-date", 0.0).is_none());
+    }
+
+    #[test]
+    fn clock_skew_cache_persists_across_reads_and_ignores_non_finite() {
+        let previous = cached_clock_skew_secs();
+        store_clock_skew_secs(12.345);
+        assert!((cached_clock_skew_secs() - 12.345).abs() < 1e-3);
+        store_clock_skew_secs(f64::NAN);
+        store_clock_skew_secs(f64::INFINITY);
+        assert!((cached_clock_skew_secs() - 12.345).abs() < 1e-3);
+        store_clock_skew_secs(-4.25);
+        assert!((cached_clock_skew_secs() - (-4.25)).abs() < 1e-3);
+        store_clock_skew_secs(previous);
     }
 
     #[tokio::test]

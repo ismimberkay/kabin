@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCatalog, interpolate } from "../i18n";
 import type {
   AppSettings,
@@ -13,6 +14,7 @@ import type {
   SourceDocument,
   ThemeId,
   TtsEngine,
+  TtsProgressEvent,
   TtsRequest,
   TtsResult,
   UiLanguage,
@@ -172,6 +174,33 @@ export async function readSourceFile(path: string): Promise<SourceDocument> {
 export async function prepareTts(request: TtsRequest): Promise<TtsResult> {
   const result = await invokeTauri<unknown>("prepare_tts", { request });
   return assertTtsResult(result, "prepare_tts");
+}
+
+export async function listenTtsProgress(
+  onProgress: (event: TtsProgressEvent) => void
+): Promise<() => void> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  const unlisten = await listen<unknown>("tts-progress", (event) => {
+    const payload = event.payload;
+    if (!isPlainRecord(payload)) {
+      return;
+    }
+    const engine = typeof payload.engine === "string" ? payload.engine : "";
+    const completedChunks =
+      typeof payload.completedChunks === "number" && Number.isFinite(payload.completedChunks)
+        ? Math.max(0, Math.floor(payload.completedChunks))
+        : 0;
+    const totalChunks =
+      typeof payload.totalChunks === "number" && Number.isFinite(payload.totalChunks)
+        ? Math.max(0, Math.floor(payload.totalChunks))
+        : 0;
+    if (totalChunks > 0) {
+      onProgress({ engine, completedChunks, totalChunks });
+    }
+  });
+  return unlisten;
 }
 
 export async function previewVoice(

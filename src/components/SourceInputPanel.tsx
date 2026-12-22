@@ -24,11 +24,18 @@ import {
   Zap,
 } from "lucide-react";
 import type { TextDiffChange } from "../audio/textDiff";
-import { useI18n } from "../i18n";
+import { interpolate, useI18n } from "../i18n";
 import type { PluralEntry } from "../i18n";
 import { isTauriRuntime, pickSourceFile, readSourceFile } from "../lib/tauriApi";
 import { SAMPLE_SPEECHES, SPEED_PRESETS } from "../types/app";
-import type { LanguageDirection, SampleSpeech, SpeedLevel, UiMode } from "../types/app";
+import type {
+  LanguageDirection,
+  SampleSpeech,
+  SpeedLevel,
+  TtsEngine,
+  TtsProgressEvent,
+  UiMode,
+} from "../types/app";
 
 export interface PreparedSummary {
   fromCache: boolean;
@@ -78,6 +85,8 @@ export interface SourceInputPanelProps {
   onOpenApiTutorial: () => void;
   isPreparingTts: boolean;
   isStartingPractice?: boolean;
+  engine?: TtsEngine;
+  ttsProgress?: TtsProgressEvent | null;
   isLoadingFile?: boolean;
   isLoadingExternalAudio?: boolean;
   onLoadFile?: () => Promise<boolean>;
@@ -141,6 +150,8 @@ export function SourceInputPanel({
   onOpenApiTutorial,
   isPreparingTts,
   isStartingPractice = false,
+  engine,
+  ttsProgress = null,
   isLoadingFile: isLoadingFileProp,
   isLoadingExternalAudio = false,
   onLoadFile,
@@ -163,6 +174,56 @@ export function SourceInputPanel({
   const isDetailed = uiMode === "detailed";
   const [localIsLoadingFile, setLocalIsLoadingFile] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [prepareElapsedSec, setPrepareElapsedSec] = useState(0);
+  const isSynthesizing = isPreparingTts || isStartingPractice;
+
+  useEffect(() => {
+    if (!isSynthesizing) {
+      setPrepareElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setPrepareElapsedSec(0);
+    const timer = window.setInterval(() => {
+      setPrepareElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [isSynthesizing]);
+
+  const preparingLabel = useMemo(() => {
+    if (ttsProgress && ttsProgress.totalChunks > 1) {
+      const current = Math.min(ttsProgress.completedChunks + 1, ttsProgress.totalChunks);
+      if (prepareElapsedSec >= 1) {
+        return interpolate(messages.source.preparingChunkElapsed, {
+          current,
+          total: ttsProgress.totalChunks,
+          seconds: prepareElapsedSec,
+        });
+      }
+      return interpolate(messages.source.preparingChunk, {
+        current,
+        total: ttsProgress.totalChunks,
+      });
+    }
+    if (prepareElapsedSec >= 1) {
+      return interpolate(messages.source.preparingAudioElapsed, { seconds: prepareElapsedSec });
+    }
+    return messages.source.preparingAudio;
+  }, [
+    messages.source.preparingAudio,
+    messages.source.preparingAudioElapsed,
+    messages.source.preparingChunk,
+    messages.source.preparingChunkElapsed,
+    prepareElapsedSec,
+    ttsProgress,
+  ]);
+
+  const showEdgeSlowHint =
+    isSynthesizing &&
+    prepareElapsedSec >= 3 &&
+    (engine === "edge" || ttsProgress?.engine === "edge");
   const [activePopover, setActivePopover] = useState<ActiveChangePopover | null>(null);
   const [localBlindMode, setLocalBlindMode] = useState(false);
   const [localExternalAudioName, setLocalExternalAudioName] = useState<string | null>(null);
@@ -1639,7 +1700,7 @@ export function SourceInputPanel({
               )}
               <span>
                 {isPreparingTts && !isStartingPractice
-                  ? messages.source.preparingAudio
+                  ? preparingLabel
                   : preparedSummary
                     ? messages.source.reprepareAudio
                     : messages.source.prepareAudio}
@@ -1661,7 +1722,7 @@ export function SourceInputPanel({
               <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
             )}
             <span>
-              {isStartingPractice ? messages.source.preparingAudio : messages.source.startPractice}
+              {isStartingPractice ? preparingLabel : messages.source.startPractice}
             </span>
             {!isSimple && (
               <kbd className="studio-kbd-on-accent hidden sm:inline-flex">{startShortcut}</kbd>
@@ -1669,7 +1730,18 @@ export function SourceInputPanel({
           </button>
         </div>
 
-        {isDetailed && !preparedSummary && !hasExternalAudio && (
+        {showEdgeSlowHint && (
+          <p
+            role="status"
+            aria-live="polite"
+            className="flex items-start gap-1.5 rounded-lg border border-line-subtle bg-surface-raised/60 px-2.5 py-2 text-[11px] leading-snug text-ink-secondary"
+          >
+            <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-amber" aria-hidden="true" />
+            <span>{messages.source.edgeSlowSynthesisHint}</span>
+          </p>
+        )}
+
+        {isDetailed && !preparedSummary && !hasExternalAudio && !showEdgeSlowHint && (
           <p className="flex items-start gap-1.5 text-[11px] leading-snug text-ink-muted">
             <Zap className="mt-0.5 h-3 w-3 shrink-0 text-accent-amber" aria-hidden="true" />
             <span>{messages.source.prePrepareHint}</span>

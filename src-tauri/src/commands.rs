@@ -1,8 +1,8 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -18,6 +18,16 @@ use crate::tts::provider::{
     GEMINI_FLASH_PROVIDER_ID, GEMINI_LITE_PROVIDER_ID,
 };
 use crate::tts::{self, TtsSynthError};
+
+const TTS_PROGRESS_EVENT: &str = "tts-progress";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TtsProgressPayload {
+    engine: String,
+    completed_chunks: usize,
+    total_chunks: usize,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -202,6 +212,7 @@ fn write_cache_with_timings(
 
 #[allow(clippy::too_many_arguments)]
 async fn synthesize_with_edge_cached(
+    app: &AppHandle,
     http_client: &reqwest::Client,
     registry: &ProviderRegistry,
     config_dir: &Path,
@@ -254,6 +265,17 @@ async fn synthesize_with_edge_cached(
         .get(EDGE_PROVIDER_ID)
         .ok_or_else(|| "Edge TTS sağlayıcısı kayıtlı değil.".to_string())?;
 
+    let emit_progress = |completed_chunks: usize, total_chunks: usize| {
+        let _ = app.emit(
+            TTS_PROGRESS_EVENT,
+            TtsProgressPayload {
+                engine: EDGE_PROVIDER_ID.to_string(),
+                completed_chunks,
+                total_chunks,
+            },
+        );
+    };
+
     let ctx = TtsSynthesisContext {
         http_client,
         api_key: "",
@@ -263,6 +285,7 @@ async fn synthesize_with_edge_cached(
         speed: &request.speed,
         tone: "default",
         chunks: &chunks,
+        on_progress: Some(&emit_progress),
     };
 
     let audio = provider
@@ -919,6 +942,7 @@ async fn prepare_tts_inner(
         let voice =
             edge_voice_for_language(request.voice.as_deref(), &request.language, &app_settings);
         return synthesize_with_edge_cached(
+            app,
             http_client,
             registry,
             &config_dir,
@@ -948,6 +972,7 @@ async fn prepare_tts_inner(
         let voice =
             edge_voice_for_language(request.voice.as_deref(), &request.language, &app_settings);
         return synthesize_with_edge_cached(
+            app,
             http_client,
             registry,
             &config_dir,
@@ -1029,6 +1054,7 @@ async fn prepare_tts_inner(
         let edge_chunks = tts::chunker::chunk_text(trimmed_text, EDGE_CHUNK_MAX_CHARS);
         let edge_voice = edge_voice_for_language(None, &request.language, &app_settings);
         return synthesize_with_edge_cached(
+            app,
             http_client,
             registry,
             &config_dir,
@@ -1054,6 +1080,7 @@ async fn prepare_tts_inner(
             speed: &request.speed,
             tone: &request.tone,
             chunks: &chunks,
+            on_progress: None,
         };
         provider.synthesize(&ctx).await
     };
@@ -1105,6 +1132,7 @@ async fn prepare_tts_inner(
             let edge_chunks = tts::chunker::chunk_text(trimmed_text, EDGE_CHUNK_MAX_CHARS);
             let edge_voice = edge_voice_for_language(None, &request.language, &app_settings);
             synthesize_with_edge_cached(
+                app,
                 http_client,
                 registry,
                 &config_dir,

@@ -237,6 +237,12 @@ export interface TtsResult {
   chunks: TextChunkMeta[];
 }
 
+export interface TtsProgressEvent {
+  engine: string;
+  completedChunks: number;
+  totalChunks: number;
+}
+
 export interface CacheStats {
   entryCount: number;
   totalBytes: number;

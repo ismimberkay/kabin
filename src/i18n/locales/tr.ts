@@ -337,6 +337,11 @@ export const tr = {
     prepareDisabledTitle: "Önce konuşma metni gir veya bir dosya yükle",
     startDisabledTitle: "Önce konuşma metni gir veya ses dosyası yükle",
     preparingAudio: "Ses Hazırlanıyor…",
+    preparingAudioElapsed: "Ses Hazırlanıyor… ({seconds} sn)",
+    preparingChunk: "Parça {current}/{total} hazırlanıyor…",
+    preparingChunkElapsed: "Parça {current}/{total} hazırlanıyor… ({seconds} sn)",
+    edgeSlowSynthesisHint:
+      "Ücretsiz Edge sunucularında uzun metinlerin hazırlanması 10–30 sn sürebilir; işlem devam ediyor.",
     reprepareAudio: "Yeniden Hazırla",
     prepareAudio: "Sesi Hazırla",
     startPractice: "Pratiğe Başla",
