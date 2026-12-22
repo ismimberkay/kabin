@@ -390,15 +390,37 @@ jobs:
         if: startsWith(matrix.platform, 'macos-')
         shell: bash
         env:
-          HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          APPLE_CERTIFICATE_SECRET: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD_SECRET: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY_SECRET: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          HAS_APPLE_NOTARIZE: ${{ secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+          APPLE_ID_SECRET: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD_SECRET: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID_SECRET: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          if [ "$HAS_APPLE_CERT" = "true" ]; then
-            if [ -n "$APPLE_SIGNING_IDENTITY_SECRET" ]; then
-              echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY_SECRET" >> "$GITHUB_ENV"
+          write_env() {
+            local key="$1"
+            local val="$2"
+            local delim
+            delim="EOF_$(openssl rand -hex 16)"
+            {
+              printf '%s<<%s\n' "$key" "$delim"
+              printf '%s\n' "$val"
+              printf '%s\n' "$delim"
+            } >> "$GITHUB_ENV"
+          }
+          if [ -n "$APPLE_CERTIFICATE_SECRET" ]; then
+            write_env "APPLE_CERTIFICATE" "$APPLE_CERTIFICATE_SECRET"
+            if [ -n "$APPLE_CERTIFICATE_PASSWORD_SECRET" ]; then
+              write_env "APPLE_CERTIFICATE_PASSWORD" "$APPLE_CERTIFICATE_PASSWORD_SECRET"
             fi
-            if [ "$HAS_APPLE_NOTARIZE" != "true" ]; then
+            if [ -n "$APPLE_SIGNING_IDENTITY_SECRET" ]; then
+              write_env "APPLE_SIGNING_IDENTITY" "$APPLE_SIGNING_IDENTITY_SECRET"
+            fi
+            if [ -n "$APPLE_ID_SECRET" ] && [ -n "$APPLE_PASSWORD_SECRET" ] && [ -n "$APPLE_TEAM_ID_SECRET" ]; then
+              write_env "APPLE_ID" "$APPLE_ID_SECRET"
+              write_env "APPLE_PASSWORD" "$APPLE_PASSWORD_SECRET"
+              write_env "APPLE_TEAM_ID" "$APPLE_TEAM_ID_SECRET"
+            else
               echo "::warning::APPLE_CERTIFICATE is set, but APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID are incomplete; macOS bundle will be signed without notarization."
             fi
           else
@@ -409,11 +431,6 @@ jobs:
       - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           args: ${{ matrix.args }}
