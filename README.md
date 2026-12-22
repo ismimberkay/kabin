@@ -34,6 +34,16 @@ Built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, **Vite**, and *
 
 ---
 
+## How Kabin Compares
+
+Other interpreting practice tools exist, including paid platforms and tools built for classroom assessment or AI scoring. Kabin focuses on free, open-source, local-first EN ↔ TR practice on desktop.
+
+### Free practice material
+
+- [EU Speech Repository](https://knowledge-centre-translation-interpretation.ec.europa.eu/en/training-tools-and-support/training-tools): speeches in over 30 languages for conference interpreting practice, provided by the European Commission.
+
+---
+
 ## Installation & Setup
 
 ### Prebuilt Binaries (GitHub Releases)
